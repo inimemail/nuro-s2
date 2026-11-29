@@ -25,17 +25,24 @@
         @error="onTurnstileError"
       />
     </div>
-    <div class="flex gap-3">
-    <input
-      v-model="verifyCode"
-      :data-testid="`${testIdPrefix}-create-account-verify-code`"
-      type="text"
+    <label :for="`${testIdPrefix}-create-account-verify-code`" class="block text-sm font-medium">
+      {{ t('auth.verificationCode') }}
+    </label>
+    <div class="flex items-stretch gap-2.5">
+      <input
+        :id="`${testIdPrefix}-create-account-verify-code`"
+        v-model="verifyCode"
+        :data-testid="`${testIdPrefix}-create-account-verify-code`"
+        :aria-describedby="`${testIdPrefix}-verify-code-hint`"
+        :aria-invalid="showInvalidCode"
+        type="text"
         inputmode="numeric"
-      maxlength="6"
-      class="input min-w-0 flex-1"
-      placeholder="123456"
-      :disabled="isSubmitting"
-    />
+        autocomplete="one-time-code"
+        maxlength="6"
+        class="input min-w-0 flex-1 tabular-nums"
+        placeholder="123456"
+        :disabled="isSubmitting"
+      />
       <button
         :data-testid="`${testIdPrefix}-create-account-send-code`"
         type="button"
@@ -52,10 +59,13 @@
         }}
       </button>
     </div>
-    <p v-if="sendCodeSuccess" class="text-sm text-green-600 dark:text-green-400">
+    <p v-if="showInvalidCode" :id="`${testIdPrefix}-verify-code-hint`" role="alert" class="text-sm text-red-600 dark:text-red-400">
+      {{ t('auth.invalidCode') }}
+    </p>
+    <p v-else-if="sendCodeSuccess" :id="`${testIdPrefix}-verify-code-hint`" role="status" class="text-sm text-green-600 dark:text-green-400">
       {{ t('auth.codeSentSuccess') }}
     </p>
-    <p v-else class="text-xs text-gray-500 dark:text-dark-400">
+    <p v-else :id="`${testIdPrefix}-verify-code-hint`" class="text-xs text-gray-500 dark:text-dark-400">
       {{ t('auth.verificationCodeHint') }}
     </p>
     <input
@@ -88,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TurnstileWidget from '@/components/TurnstileWidget.vue'
 import { getPublicSettings, sendPendingOAuthVerifyCode } from '@/api/auth'
@@ -119,6 +129,9 @@ const appStore = useAppStore()
 const email = ref('')
 const password = ref('')
 const verifyCode = ref('')
+const checkedCode = ref(false)
+const validCode = computed(() => /^\d{6}$/.test(verifyCode.value.trim()))
+const showInvalidCode = computed(() => checkedCode.value && !validCode.value)
 const invitationCode = ref('')
 const isSendingCode = ref(false)
 const sendCodeError = ref('')
@@ -244,9 +257,12 @@ async function handleSendCode() {
 
 function handleSubmit() {
   const trimmedEmail = email.value.trim()
-  if (!trimmedEmail || password.value.length < 6) {
+  if (props.isSubmitting || !trimmedEmail || password.value.length < 6 ||
+    (invitationCodeEnabled.value && !invitationCode.value.trim())) {
     return
   }
+  checkedCode.value = true
+  if (!validCode.value) return
 
   emit('submit', {
     email: trimmedEmail,

@@ -178,6 +178,11 @@ func openAIReasoningEffortToClaudeOutputEffort(effort string) string {
 // upstream model is known. GPT-5.6 accepts Anthropic's original max effort;
 // other models retain the existing converted value.
 func openAICompatAnthropicReasoningEffort(req *apicompat.AnthropicRequest, upstreamModel, convertedEffort string) string {
+	model := strings.ToLower(lastOpenAIModelSegment(upstreamModel))
+	if strings.HasPrefix(model, "deepseek-") && convertedEffort == "medium" &&
+		(req == nil || req.OutputConfig == nil || strings.TrimSpace(req.OutputConfig.Effort) == "") {
+		return "high"
+	}
 	if req == nil || req.OutputConfig == nil || !strings.EqualFold(strings.TrimSpace(req.OutputConfig.Effort), "max") {
 		return convertedEffort
 	}

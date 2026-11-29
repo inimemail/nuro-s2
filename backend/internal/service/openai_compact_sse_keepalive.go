@@ -6,19 +6,26 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 const openAICompactSSEKeepaliveKey = "openai_compact_sse_keepalive"
+const openAICompactSSEKeepaliveTotalsKey = "openai_compact_sse_keepalive_totals"
+
+type openAICompactSSEKeepaliveTotals struct {
+	bytes   atomic.Int64
+	started atomic.Bool
+}
 
 type openAICompactSSEKeepalive struct {
 	mu      sync.Mutex
 	writer  gin.ResponseWriter
 	started bool
 	stopped bool
-	bytes   int
+	totals  *openAICompactSSEKeepaliveTotals
 	stop    chan struct{}
 }
 
@@ -27,9 +34,16 @@ func StartOpenAICompactSSEKeepalive(c *gin.Context, interval time.Duration) func
 		return func() {}
 	}
 	originalWriter := c.Writer
+	value, _ := c.Get(openAICompactSSEKeepaliveTotalsKey)
+	totals, _ := value.(*openAICompactSSEKeepaliveTotals)
+	if totals == nil {
+		totals = &openAICompactSSEKeepaliveTotals{}
+		c.Set(openAICompactSSEKeepaliveTotalsKey, totals)
+	}
 	k := &openAICompactSSEKeepalive{
 		writer: originalWriter,
 		stop:   make(chan struct{}),
+		totals: totals,
 	}
 	c.Set(openAICompactSSEKeepaliveKey, k)
 	wrappedWriter := &openAICompactKeepaliveWriter{ResponseWriter: originalWriter, k: k}
@@ -78,11 +92,12 @@ func (k *openAICompactSSEKeepalive) beat() bool {
 		header.Set("X-Accel-Buffering", "no")
 		k.writer.WriteHeader(http.StatusOK)
 		k.started = true
+		k.totals.started.Store(true)
 	}
 	n, err := k.writer.Write([]byte(": keepalive\n\n"))
-	k.bytes += n
+	k.totals.bytes.Add(int64(n))
 	if err != nil {
-		k.stopped = true
+		k.markStoppedLocked()
 		return false
 	}
 	k.writer.Flush()
@@ -117,7 +132,7 @@ func StopOpenAICompactSSEKeepaliveCommitted(c *gin.Context) bool {
 	}
 	k.mu.Lock()
 	k.markStoppedLocked()
-	committed := k.started
+	committed := k.totals.started.Load()
 	k.mu.Unlock()
 	return committed
 }
@@ -140,7 +155,7 @@ func OpenAICompactKeepaliveAdjustedWrittenSize(c *gin.Context) int {
 	if size < 0 {
 		return size
 	}
-	if real := size - k.bytes; real > 0 {
+	if real := size - int(k.totals.bytes.Load()); real > 0 {
 		return real
 	}
 	return -1

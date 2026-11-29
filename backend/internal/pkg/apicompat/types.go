@@ -107,9 +107,10 @@ func (b AnthropicContentBlock) MarshalJSON() ([]byte, error) {
 
 // AnthropicImageSource describes the source data for an image content block.
 type AnthropicImageSource struct {
-	Type      string `json:"type"` // "base64"
+	Type      string `json:"type"` // "base64" or "url"
 	MediaType string `json:"media_type"`
 	Data      string `json:"data"`
+	URL       string `json:"url,omitempty"`
 }
 
 // AnthropicTool describes a tool available to the model.
@@ -199,6 +200,7 @@ type AnthropicCacheCreation struct {
 type AnthropicUsage struct {
 	InputTokens              int                     `json:"input_tokens"`
 	OutputTokens             int                     `json:"output_tokens"`
+	ThinkingTokens           *int                    `json:"thinking_tokens,omitempty"`
 	CacheCreationInputTokens int                     `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                     `json:"cache_read_input_tokens"`
 	CacheCreation            *AnthropicCacheCreation `json:"cache_creation,omitempty"`
@@ -258,6 +260,7 @@ func (usage *AnthropicUsage) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		InputTokens              anthropicUsageCount `json:"input_tokens"`
 		OutputTokens             anthropicUsageCount `json:"output_tokens"`
+		ThinkingTokens           anthropicUsageCount `json:"thinking_tokens"`
 		CacheCreationInputTokens anthropicUsageCount `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     anthropicUsageCount `json:"cache_read_input_tokens"`
 		CacheCreation            *struct {
@@ -276,6 +279,7 @@ func (usage *AnthropicUsage) UnmarshalJSON(data []byte) error {
 	*usage = AnthropicUsage{
 		InputTokens:                     decoded.InputTokens.value,
 		OutputTokens:                    decoded.OutputTokens.value,
+		ThinkingTokens:                  decoded.ThinkingTokens.pointer(),
 		CacheCreationInputTokens:        decoded.CacheCreationInputTokens.value,
 		CacheReadInputTokens:            decoded.CacheReadInputTokens.value,
 		PromptTokens:                    decoded.PromptTokens.value,
@@ -441,13 +445,19 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 	type alias ResponsesInputItem
 	var wire struct {
 		*alias
-		Output json.RawMessage `json:"output"`
+		Arguments json.RawMessage `json:"arguments"`
+		Output    json.RawMessage `json:"output"`
 	}
 	*i = ResponsesInputItem{}
 	wire.alias = (*alias)(i)
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	arguments, err := decodeResponsesToolArguments(wire.Arguments)
+	if err != nil {
+		return err
+	}
+	i.Arguments = arguments
 	output := bytes.TrimSpace(wire.Output)
 	if len(output) == 0 || bytes.Equal(output, []byte("null")) {
 		return nil
@@ -458,6 +468,19 @@ func (i *ResponsesInputItem) UnmarshalJSON(data []byte) error {
 	i.outputRaw = append([]byte(nil), output...)
 	i.Output = string(output)
 	return nil
+}
+
+func decodeResponsesToolArguments(raw json.RawMessage) (string, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if raw[0] == '{' {
+		return string(raw), nil
+	}
+	var arguments string
+	err := json.Unmarshal(raw, &arguments)
+	return arguments, err
 }
 
 func (i ResponsesInputItem) MarshalJSON() ([]byte, error) {
@@ -959,10 +982,11 @@ type ChatFunction struct {
 // ChatToolCall represents a tool call made by the assistant.
 // Index is only populated in streaming chunks (omitted in non-streaming responses).
 type ChatToolCall struct {
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     string           `json:"type,omitempty"` // "function"
-	Function ChatFunctionCall `json:"function"`
+	Index        *int             `json:"index,omitempty"`
+	ID           string           `json:"id,omitempty"`
+	Type         string           `json:"type,omitempty"` // "function"
+	Function     ChatFunctionCall `json:"function"`
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
 }
 
 // ChatFunctionCall contains the function name and arguments.

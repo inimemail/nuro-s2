@@ -57,7 +57,7 @@ export const buildUpstreamBillingGuardRefreshKey = (
 }
 
 export const buildPassiveAccountUsageRefreshKey = (
-  account: Pick<Account, 'id' | 'platform' | 'type' | 'updated_at' | 'last_used_at' | 'rate_limit_reset_at' | 'session_window_start' | 'session_window_end' | 'session_window_status' | 'extra'>
+  account: Pick<Account, 'id' | 'platform' | 'type' | 'updated_at' | 'last_used_at' | 'rate_limit_reset_at' | 'session_window_start' | 'session_window_end' | 'session_window_status' | 'extra' | 'credentials'>
 ): string => {
   if (account.platform === 'openai') return buildOpenAIUsageRefreshKey(account)
   const claude = account.platform === 'anthropic' && (account.type === 'oauth' || account.type === 'setup-token')
@@ -70,6 +70,6 @@ export const buildPassiveAccountUsageRefreshKey = (
       extra.session_window_utilization, extra.passive_usage_sampled_at,
       extra.passive_usage_7d_utilization, extra.passive_usage_7d_reset,
       extra.passive_usage_7d_oi_utilization, extra.passive_usage_7d_oi_reset,
-    ] : []),
+    ] : [account.credentials?.tier_id]),
   ])
 }

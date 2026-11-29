@@ -4602,6 +4602,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
 	}
 	body = normalizeDeepSeekResponsesRequestBody(account, body)
+	if account != nil && account.IsKimi() {
+		requestedModel := gjson.GetBytes(body, "model").String()
+		body = normalizeKimiK31ResponsesReasoning(account, body, resolveOpenAIForwardModel(account, requestedModel, ""))
+	}
 	startTime := time.Now()
 
 	restrictionResult := s.detectCodexClientRestriction(c, account, body)

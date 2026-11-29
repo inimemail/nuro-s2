@@ -373,9 +373,10 @@ type AccountUsageSummary struct {
 
 // AccountUsageStatsResponse represents the full usage statistics response for an account
 type AccountUsageStatsResponse struct {
-	History           []AccountUsageHistory `json:"history"`
-	Summary           AccountUsageSummary   `json:"summary"`
-	Models            []ModelStat           `json:"models"`
-	Endpoints         []EndpointStat        `json:"endpoints"`
-	UpstreamEndpoints []EndpointStat        `json:"upstream_endpoints"`
+	UpstreamErrorsByDay map[string]int64      `json:"upstream_errors_by_day,omitempty"`
+	History             []AccountUsageHistory `json:"history"`
+	Summary             AccountUsageSummary   `json:"summary"`
+	Models              []ModelStat           `json:"models"`
+	Endpoints           []EndpointStat        `json:"endpoints"`
+	UpstreamEndpoints   []EndpointStat        `json:"upstream_endpoints"`
 }

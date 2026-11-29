@@ -23,6 +23,15 @@
           formatNumber(props.stats.requests)
         }}</span>
       </div>
+      <div v-if="props.stats.upstream_errors != null" class="flex items-center gap-1.5">
+        <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.stats.upstreamErrors') }}</span>
+        <span
+          class="rounded px-1.5 font-medium tabular-nums"
+          :class="props.stats.upstream_errors > 0
+            ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+            : 'text-gray-500 dark:text-gray-400'"
+        >{{ formatNumber(props.stats.upstream_errors) }}</span>
+      </div>
       <!-- Tokens -->
       <div class="flex items-center gap-1">
         <span class="text-gray-500 dark:text-gray-400"

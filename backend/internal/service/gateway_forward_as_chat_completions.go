@@ -239,6 +239,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	} else {
 		result, handleErr = s.handleCCBufferedFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime)
 	}
+	if handleErr == nil && result != nil && !result.ClientDisconnect && !result.FailedOutcome && s.rateLimitService != nil && account.IsAnthropicOAuthOrSetupToken() {
+		s.rateLimitService.samplePassiveUsageFromHeaders(ctx, account, resp.Header)
+	}
 
 	return result, handleErr
 }
@@ -488,11 +491,6 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 			c.Writer.Flush()
 			return false
 		}
-		if firstChunk && anthropicCompatStartsRealOutput(event) {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
 
 		// Extract usage from message_delta
 		if event.Type == "message_delta" && event.Usage != nil {
@@ -522,6 +520,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	}
 
 	invalidStream := false
+	toolNames := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	var readErr error
 	for {
 		eventType, payload, err := nextAnthropicCompatFrame(pump, maxLineSize)
@@ -553,7 +552,12 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 			invalidStream = true
 			break
 		}
-		_ = processAnthropicEvent(&event)
+		if firstChunk && anthropicCompatStartsRealOutput(&event) {
+			firstChunk = false
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		toolNames.forward(&event, processAnthropicEvent)
 		if anthState.CompletedSent {
 			break
 		}

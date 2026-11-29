@@ -93,16 +93,16 @@
                   {{ proxy.account_count }}
                 </span>
                 <!-- Test result badges -->
-                <template v-if="testResults[proxy.id]">
+                <template v-if="currentTestResults[proxy.id]">
                   <span
-                    v-if="testResults[proxy.id].success"
+                    v-if="currentTestResults[proxy.id].success"
                     class="inline-flex flex-shrink-0 items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
                   >
-                    <span v-if="testResults[proxy.id].country">{{
-                      testResults[proxy.id].country
+                    <span v-if="currentTestResults[proxy.id].country">{{
+                      currentTestResults[proxy.id].country
                     }}</span>
-                    <span v-if="testResults[proxy.id].latency_ms"
-                      >{{ testResults[proxy.id].latency_ms }}ms</span
+                    <span v-if="currentTestResults[proxy.id].latency_ms"
+                      >{{ currentTestResults[proxy.id].latency_ms }}ms</span
                     >
                   </span>
                   <span
@@ -115,6 +115,10 @@
               </div>
               <div class="truncate text-xs text-gray-500 dark:text-gray-400">
                 {{ proxy.protocol }}://{{ proxy.host }}:{{ proxy.port }}
+              </div>
+              <div v-if="probeIP(proxy) || probeCheckedAt(proxy)" class="mt-1 flex flex-wrap gap-x-2 text-xs text-gray-500 dark:text-gray-400">
+                <span v-if="probeIP(proxy)" class="break-all font-mono">{{ probeIP(proxy) }}</span>
+                <span v-if="probeCheckedAt(proxy)">{{ t('admin.proxies.lastCheckedAt', { time: formatDateTimeToMinute(probeCheckedAt(proxy)) }) }}</span>
               </div>
             </div>
 
@@ -173,12 +177,15 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import Icon from '@/components/icons/Icon.vue'
 import type { Proxy } from '@/types'
+import { formatDateTimeToMinute } from '@/utils/format'
 
 const { t } = useI18n()
 
 interface ProxyTestResult {
   success: boolean
   message: string
+  checked_at?: string
+  proxyUpdatedAt: string
   latency_ms?: number
   ip_address?: string
   city?: string
@@ -209,6 +216,30 @@ const searchInputRef = ref<HTMLInputElement | null>(null)
 const testResults = reactive<Record<number, ProxyTestResult>>({})
 const testingProxyIds = reactive(new Set<number>())
 const batchTesting = ref(false)
+
+const currentTestResults = computed(() => {
+  const results: Record<number, ProxyTestResult> = {}
+  for (const proxy of props.proxies) {
+    const result = testResults[proxy.id]
+    if (result && result.proxyUpdatedAt === proxy.updated_at) results[proxy.id] = result
+  }
+  return results
+})
+
+const latestProbe = (proxy: Proxy) => {
+  const result = currentTestResults.value[proxy.id]
+  if (!result?.checked_at) return
+  const localTime = Date.parse(result.checked_at)
+  const listTime = Date.parse(proxy.latency_checked_at ?? '')
+  if (Number.isFinite(localTime) && (!Number.isFinite(listTime) || localTime >= listTime)) return result
+}
+
+const probeIP = (proxy: Proxy) => {
+  const result = latestProbe(proxy)
+  return result ? result.ip_address : proxy.ip_address
+}
+
+const probeCheckedAt = (proxy: Proxy) => latestProbe(proxy)?.checked_at ?? proxy.latency_checked_at
 
 const selectedProxy = computed(() => {
   if (props.modelValue === null) return null
@@ -262,12 +293,16 @@ watch(() => props.disabled, disabled => {
 const handleTestProxy = async (proxy: Proxy) => {
   if (testingProxyIds.has(proxy.id)) return
 
+  const proxyUpdatedAt = proxy.updated_at
   testingProxyIds.add(proxy.id)
   try {
     const result = await adminAPI.proxies.testProxy(proxy.id)
-    testResults[proxy.id] = result
+    testResults[proxy.id] = { ...result, proxyUpdatedAt }
   } catch (error: any) {
+    const previous = testResults[proxy.id]
     testResults[proxy.id] = {
+      ...(previous?.proxyUpdatedAt === proxyUpdatedAt ? previous : {}),
+      proxyUpdatedAt,
       success: false,
       message: error.response?.data?.detail || 'Test failed'
     }

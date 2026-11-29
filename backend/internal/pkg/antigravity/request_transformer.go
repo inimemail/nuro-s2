@@ -452,6 +452,7 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 	}
 
 	var toolMediaParts []GeminiPart
+	var toolResults []GeminiPart
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
@@ -529,7 +530,7 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			// 解析 content
 			resultContent := parseToolResultContent(block.Content, block.IsError)
 
-			parts = append(parts, GeminiPart{
+			toolResults = append(toolResults, GeminiPart{
 				FunctionResponse: &GeminiFunctionResponse{
 					Name: funcName,
 					Response: map[string]any{
@@ -540,13 +541,14 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			})
 			media := extractToolResultInlineParts(block.Content)
 			if len(multimodal) > 0 && multimodal[0] {
-				parts[len(parts)-1].FunctionResponse.Parts = media
+				toolResults[len(toolResults)-1].FunctionResponse.Parts = media
 			} else {
 				toolMediaParts = append(toolMediaParts, media...)
 			}
 		}
 	}
 
+	parts = append(toolResults, parts...)
 	parts = append(parts, toolMediaParts...)
 	return parts, strippedThinking, nil
 }

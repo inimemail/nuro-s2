@@ -673,6 +673,10 @@ func openAIGroupAllowsModelMismatchPriorityFallback(group *service.Group) bool {
 }
 
 func lockOpenAIModelRoutingFailoverPriority(current int, account *service.Account, failoverErr *service.UpstreamFailoverError, protectionEnabled bool, group *service.Group) int {
+	if current < 0 && account != nil && account.IsOpenAI() && failoverErr != nil &&
+		failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason && !openAIGroupAllowsModelMismatchPriorityFallback(group) {
+		return account.Priority
+	}
 	accountModelCapabilityError := failoverErr != nil && service.IsOpenAIPoolAccountModelCapabilityError(failoverErr.StatusCode, failoverErr.Message, failoverErr.ResponseBody)
 	if current >= 0 || (!protectionEnabled && !accountModelCapabilityError) || !isOpenAIPoolModelRoutingFailover(account, failoverErr) || openAIGroupAllowsModelMismatchPriorityFallback(group) {
 		return current

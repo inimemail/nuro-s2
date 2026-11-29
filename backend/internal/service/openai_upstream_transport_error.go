@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"syscall"
 	"time"
@@ -15,11 +16,15 @@ import (
 )
 
 const openAITransportErrorTempUnschedDuration = 10 * time.Minute
+const openAITransportReachabilityShortCooldown = 30 * time.Second
+
+var shortOpenAIReachabilityCooldownEnabled = strings.EqualFold(strings.TrimSpace(os.Getenv("GATEWAY_OPENAI_SHORT_REACHABILITY_COOLDOWN")), "true")
 
 var openAITransportFailoverBody = []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
 
 type openAITransportErrorClass struct {
 	Persistent bool
+	ProxyAuth  bool
 }
 
 var openAIPersistentTransportErrorMarkers = []string{
@@ -45,6 +50,9 @@ func classifyOpenAITransportError(err error) openAITransportErrorClass {
 		return openAITransportErrorClass{Persistent: true}
 	}
 	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "authentication failed") || strings.Contains(msg, "proxy authentication required") {
+		return openAITransportErrorClass{Persistent: true, ProxyAuth: true}
+	}
 	for _, marker := range openAIPersistentTransportErrorMarkers {
 		if strings.Contains(msg, marker) {
 			return openAITransportErrorClass{Persistent: true}
@@ -86,8 +94,12 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	// Pool accounts use their assignment/lease retry path. A transient or
 	// transport failure must not write account-level temporary unschedulable
 	// state that removes the whole pool from scheduling.
-	if classifyOpenAITransportError(err).Persistent && !account.IsPoolMode() {
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
+	if failure := classifyOpenAITransportError(err); failure.Persistent && !account.IsPoolMode() {
+		cooldown := openAITransportErrorTempUnschedDuration
+		if shortOpenAIReachabilityCooldownEnabled && account.IsOpenAI() && !failure.ProxyAuth {
+			cooldown = openAITransportReachabilityShortCooldown
+		}
+		s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, cooldown)
 	}
 	failoverErr := &UpstreamFailoverError{
 		StatusCode:   http.StatusBadGateway,
@@ -102,13 +114,17 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 }
 
 func (s *OpenAIGatewayService) tempUnscheduleOpenAITransportError(ctx context.Context, account *Account, safeErr string) {
+	s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportErrorTempUnschedDuration)
+}
+
+func (s *OpenAIGatewayService) tempUnscheduleOpenAITransportErrorFor(ctx context.Context, account *Account, safeErr string, cooldown time.Duration) {
 	if s == nil || account == nil {
 		return
 	}
 	if account.IsPoolMode() {
 		return
 	}
-	until := time.Now().Add(openAITransportErrorTempUnschedDuration)
+	until := time.Now().Add(cooldown)
 	reason := "upstream transport error (proxy/network): " + safeErr
 
 	s.BlockAccountScheduling(account, until, "transport_error")

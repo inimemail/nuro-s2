@@ -2944,6 +2944,20 @@
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </div>
         <div>
+          <label for="openai-image-input-models-edit" class="input-label">{{ t('admin.accounts.openai.imageInputModels') }}</label>
+          <textarea
+            id="openai-image-input-models-edit"
+            v-model="openAIImageInputModels"
+            class="input w-full resize-y font-mono text-sm"
+            rows="2"
+            spellcheck="false"
+            aria-describedby="openai-image-input-models-edit-hint"
+          />
+          <p id="openai-image-input-models-edit-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.imageInputModelsHint') }}
+          </p>
+        </div>
+        <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
@@ -4531,6 +4545,7 @@ const openAIResponsesPassthroughCompatEnabled = ref(false)
 const openAIResponsesArgumentsObjectCompatEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
+const openAIImageInputModels = ref('')
 const seedanceEnabled = ref(false)
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -5717,6 +5732,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
+      openAIImageInputModels.value = Array.isArray(extra?.image_input_models)
+        ? extra.image_input_models.filter((item): item is string => typeof item === 'string').join('\n')
+        : ''
       openaiAPIKeyPreambleFlushEnabled.value = extra?.openai_apikey_preamble_flush_enabled === true
       openaiAPIKeySSECommentPreflushEnabled.value = extra?.openai_apikey_sse_comment_preflush_enabled === true
       openaiAPIKeySafeTokenPlaceholderEnabled.value = extra?.openai_apikey_safe_token_placeholder_enabled === true
@@ -7540,6 +7558,13 @@ const handleSubmit = async () => {
         newExtra.openai_compact_mode = openAICompactMode.value
       }
       if (props.account.type === 'apikey') {
+        const imageInputModels = Array.from(new Set(openAIImageInputModels.value.split(/\r?\n/).map(model => model.trim()).filter(Boolean)))
+        if (imageInputModels.length > 64 || imageInputModels.some(model => model.length > 160)) {
+          throw new Error(t('admin.accounts.openai.imageInputModelsLimit'))
+        }
+        if (imageInputModels.length > 0 || 'image_input_models' in newExtra) {
+          newExtra.image_input_models = imageInputModels
+        }
         if (!openAITextGenerationCapabilityEnabled.value || openAIResponsesMode.value === 'auto') {
           delete newExtra.openai_responses_mode
         } else {

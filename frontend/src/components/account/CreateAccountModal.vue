@@ -4107,6 +4107,20 @@
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </p>
         <div>
+          <label for="openai-image-input-models-create" class="input-label">{{ t('admin.accounts.openai.imageInputModels') }}</label>
+          <textarea
+            id="openai-image-input-models-create"
+            v-model="openAIImageInputModels"
+            class="input w-full resize-y font-mono text-sm"
+            rows="2"
+            spellcheck="false"
+            aria-describedby="openai-image-input-models-create-hint"
+          />
+          <p id="openai-image-input-models-create-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.imageInputModelsHint') }}
+          </p>
+        </div>
+        <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
@@ -5258,6 +5272,7 @@ const openAIResponsesPassthroughCompatEnabled = ref(false)
 const openAIResponsesArgumentsObjectCompatEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
+const openAIImageInputModels = ref('')
 const seedanceEnabled = ref(false)
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -6444,6 +6459,7 @@ const resetForm = () => {
   openAIResponsesArgumentsObjectCompatEnabled.value = false
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
+  openAIImageInputModels.value = ''
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   seedanceEnabled.value = false
   openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
@@ -6709,6 +6725,16 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_compact_mode = openAICompactMode.value
   } else {
     delete extra.openai_compact_mode
+  }
+
+  if (isOpenAIAPIKeyCreate.value) {
+    const imageInputModels = Array.from(new Set(openAIImageInputModels.value.split(/\r?\n/).map(model => model.trim()).filter(Boolean)))
+    if (imageInputModels.length > 64 || imageInputModels.some(model => model.length > 160)) {
+      throw new Error(t('admin.accounts.openai.imageInputModelsLimit'))
+    }
+    if (imageInputModels.length > 0) {
+      extra.image_input_models = imageInputModels
+    }
   }
 
   if (

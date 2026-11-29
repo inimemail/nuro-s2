@@ -12,16 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCanonicalModelPricingSnapshotIncludesV0223Models(t *testing.T) {
+func TestCanonicalModelPricingSnapshot(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json"))
 	require.NoError(t, err)
 
 	digest := sha256.Sum256(data)
-	require.Equal(t, "6d7510692bf8761a65ce5ea8855fed99fd9648217a8d513db4ea3fca84d36ee9", hex.EncodeToString(digest[:]))
+	require.Equal(t, "703e0f2b427ab9bcaeb41f2f3b715bcd7ed3882c7869307f1e472b49a508e401", hex.EncodeToString(digest[:]))
 
 	var entries map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &entries))
-	require.Len(t, entries, 219)
+	require.Len(t, entries, 221)
+	require.Contains(t, entries, "k3.1-pro")
+	require.Contains(t, entries, "k3.1-pro-highspeed")
 }
 
 func TestParsePricingData_ParsesPriorityAndServiceTierFields(t *testing.T) {

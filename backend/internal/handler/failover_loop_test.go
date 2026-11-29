@@ -78,6 +78,17 @@ func TestLockOpenAIModelRoutingFailoverPriorityHonorsGroupToggle(t *testing.T) {
 	}
 	require.Equal(t, -1, lockOpenAIModelRoutingFailoverPriority(-1, account, accountCapabilityErr, false, openGroup))
 	require.Equal(t, account.Priority, lockOpenAIModelRoutingFailoverPriority(-1, account, accountCapabilityErr, false, strictGroup))
+
+	// The Responses bridge can reject a Chat-only account before sending a request.
+	// This branch also applies to accounts outside Pool mode.
+	account.Credentials = nil
+	chatOnlyErr := &service.UpstreamFailoverError{
+		StatusCode: http.StatusBadRequest,
+		Reason:     service.OpenAIResponsesToolsUnsupportedReason,
+	}
+	require.Equal(t, account.Priority, lockOpenAIModelRoutingFailoverPriority(-1, account, chatOnlyErr, false, strictGroup))
+	require.Equal(t, -1, lockOpenAIModelRoutingFailoverPriority(-1, account, chatOnlyErr, true, openGroup))
+	require.Equal(t, 1, lockOpenAIModelRoutingFailoverPriority(1, account, chatOnlyErr, true, strictGroup))
 }
 
 func TestFailoverClientGone(t *testing.T) {

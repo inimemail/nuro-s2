@@ -95,7 +95,7 @@ func TestOpenAIHTTPPassthroughRuleUsesOnlyLocalSnapshot(t *testing.T) {
 
 func TestOpenAIHTTPPassthroughCompactUsesSingleTerminal(t *testing.T) {
 	c, rec := newCompactBridgeTestContext(t, true)
-	keepalive := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{})}
+	keepalive := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{}), totals: &openAICompactSSEKeepaliveTotals{}}
 	c.Set(openAICompactSSEKeepaliveKey, keepalive)
 	require.True(t, keepalive.beat())
 	body := []byte(`{"response":{"id":"resp_safe","error":{"code":"  ","message":"{\"error\":{\"code\":\"slow_down\"}}"}}}`)
@@ -119,7 +119,7 @@ func TestOpenAIHTTPPassthroughCompactUsesSingleTerminal(t *testing.T) {
 
 func TestOpenAICompactCapacityFailureAfterRetries(t *testing.T) {
 	c, rec := newCompactBridgeTestContext(t, true)
-	keepalive := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{})}
+	keepalive := &openAICompactSSEKeepalive{writer: c.Writer, stop: make(chan struct{}), totals: &openAICompactSSEKeepaliveTotals{}}
 	c.Set(openAICompactSSEKeepaliveKey, keepalive)
 	require.True(t, keepalive.beat())
 	body := []byte(`{"response_id":"resp_private_identity","error":{"code":"server_is_overloaded","message":"private.example"}}`)

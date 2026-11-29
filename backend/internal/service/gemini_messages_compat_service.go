@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
@@ -1263,11 +1264,12 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			} else {
 				collectedBytes, _ := json.Marshal(collected)
 				claudeResp, usageObj2 := convertGeminiToClaudeMessage(collected, originalModel, collectedBytes, false)
+				if usageObj != nil {
+					usageObj2 = usageObj
+					claudeResp["usage"] = geminiClaudeUsagePayload(usageObj)
+				}
 				c.JSON(http.StatusOK, claudeResp)
 				usage = usageObj2
-				if usageObj != nil && (usageObj.InputTokens > 0 || usageObj.OutputTokens > 0) {
-					usage = usageObj
-				}
 			}
 		} else {
 			usage, neutralOutcome, err = s.handleNonStreamingResponse(c, resp, originalModel)
@@ -2425,6 +2427,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 	var firstTokenMs *int
 	var usage ClaudeUsage
+	var geminiUsage geminiUsageSnapshot
 	finishReason := ""
 	sawToolUse := false
 
@@ -2702,7 +2705,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			}
 		}
 
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
+		if u := geminiUsage.observe(unwrappedBytes); u != nil {
 			usage = *u
 		}
 		if streamWriter.err != nil {
@@ -2846,6 +2849,7 @@ func collectGeminiSSE(body io.Reader, isOAuth bool, observers ...func([]byte)) (
 	var lastWithParts map[string]any
 	var collectedTextParts []string // Collect all text parts for aggregation
 	usage := &ClaudeUsage{}
+	var geminiUsage geminiUsageSnapshot
 	sawTerminal := false
 	neutralOutcome := false
 
@@ -2892,7 +2896,7 @@ func collectGeminiSSE(body io.Reader, isOAuth bool, observers ...func([]byte)) (
 							neutralOutcome = true
 						}
 					}
-					if u := extractGeminiUsage(rawBytes); u != nil {
+					if u := geminiUsage.observe(rawBytes); u != nil {
 						usage = u
 					}
 					if parts := extractGeminiParts(parsed); len(parts) > 0 {
@@ -3190,6 +3194,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 	reader := bufio.NewReader(resp.Body)
 	usage := &ClaudeUsage{}
+	var geminiUsage geminiUsageSnapshot
 	var firstTokenMs *int
 	clientDisconnected := false
 	sawPayload := false
@@ -3272,7 +3277,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						}
 					}
 
-					if u := extractGeminiUsage(rawBytes); u != nil {
+					if u := geminiUsage.observe(rawBytes); u != nil {
 						usage = u
 					}
 
@@ -3485,13 +3490,14 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 		"content":       contentBlocks,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]any{
-			"input_tokens":  usage.InputTokens,
-			"output_tokens": usage.OutputTokens,
-		},
+		"usage":         geminiClaudeUsagePayload(usage),
 	}
 
 	return resp, usage
+}
+
+func geminiClaudeUsagePayload(usage *ClaudeUsage) map[string]any {
+	return map[string]any{"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens}
 }
 
 func isGeminiInlineImageMIMEType(mimeType string) bool {
@@ -3512,35 +3518,24 @@ func isValidGeminiInlineBase64(data string) bool {
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
-	usage := gjson.GetBytes(data, "usageMetadata")
-	if !usage.Exists() {
+	var usage geminiUsageSnapshot
+	return usage.observe(data)
+}
+
+type geminiUsageSnapshot struct {
+	antigravity.GeminiUsageSnapshot
+}
+
+func (snapshot *geminiUsageSnapshot) observe(data []byte) *ClaudeUsage {
+	usage, updated := snapshot.Observe(gjson.GetBytes(data, "usageMetadata"))
+	if !updated {
 		return nil
 	}
-	prompt := int(usage.Get("promptTokenCount").Int())
-	cand := int(usage.Get("candidatesTokenCount").Int())
-	cached := int(usage.Get("cachedContentTokenCount").Int())
-	thoughts := int(usage.Get("thoughtsTokenCount").Int())
-
-	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
-	imageTokens := 0
-	candidateDetails := usage.Get("candidatesTokensDetails")
-	if candidateDetails.Exists() {
-		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
-			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens = int(detail.Get("tokenCount").Int())
-				return false
-			}
-			return true
-		})
-	}
-
-	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
-	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去
 	return &ClaudeUsage{
-		InputTokens:          max(prompt-cached, 0),
-		OutputTokens:         cand + thoughts,
-		CacheReadInputTokens: cached,
-		ImageOutputTokens:    imageTokens,
+		InputTokens:          usage.InputTokens,
+		OutputTokens:         usage.OutputTokens,
+		CacheReadInputTokens: usage.CacheReadInputTokens,
+		ImageOutputTokens:    usage.ImageOutputTokens,
 	}
 }
 

@@ -340,6 +340,43 @@ func TestHandleSmartRetry_503_ShortDelay_SingleAccountRetry_NoRateLimit(t *testi
 		"should NOT set model rate limit for 503 in single account mode")
 }
 
+func TestHandleSmartRetry_QuotaAfterModelCapacityDoesNotRetrySameAccount(t *testing.T) {
+	const model = "gemini-review-quota-transition"
+	initialBody := []byte(`{"error":{"status":"UNAVAILABLE","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_CAPACITY_EXHAUSTED","metadata":{"model":"` + model + `"}}]}}`)
+	finalBody := `{"error":{"status":"RESOURCE_EXHAUSTED","message":"Resource has been exhausted","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"},{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNRELATED","metadata":{"model":"unrelated-model"}}]}}`
+	require.False(t, isURLLevelRateLimit([]byte(finalBody)))
+
+	upstream := &mockSmartRetryUpstream{
+		responses: []*http.Response{{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(finalBody)),
+		}},
+		errors: []error{nil},
+	}
+	repo := &stubAntigravityAccountRepo{}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	params := antigravityRetryLoopParams{
+		ctx:          ctx,
+		account:      &Account{ID: 81, Type: AccountTypeOAuth, Platform: PlatformAntigravity},
+		accessToken:  "token",
+		action:       "generateContent",
+		body:         []byte(`{}`),
+		httpUpstream: upstream,
+		accountRepo:  repo,
+	}
+	service := &AntigravityGatewayService{}
+	result := service.handleSmartRetry(params, &http.Response{StatusCode: http.StatusServiceUnavailable}, initialBody, "https://ag.test", 0, []string{"https://ag.test"})
+
+	require.NoError(t, result.err)
+	require.NotNil(t, result.switchError)
+	require.Equal(t, model, result.switchError.RateLimitedModel)
+	require.Nil(t, result.resp)
+	require.Len(t, upstream.calls, 1)
+	require.Len(t, repo.modelRateLimitCalls, 1)
+}
+
 // TestHandleSmartRetry_503_ShortDelay_NoSingleAccountRetry_SetsRateLimit
 // 对照组：503 + retryDelay < 7s + 无 SingleAccountRetry → 智能重试耗尽后照常设限流
 // 使用 RATE_LIMIT_EXCEEDED 而非 MODEL_CAPACITY_EXHAUSTED，因为后者走独立的 60 次重试路径
@@ -531,6 +568,62 @@ func TestHandleSingleAccountRetryInPlace_AllRetriesFail(t *testing.T) {
 	// 验证确实重试了指定次数
 	require.Len(t, upstream.calls, antigravitySingleAccountSmartRetryMaxAttempts,
 		"should have made exactly maxAttempts retry calls")
+}
+
+func TestHandleSingleAccountRetryInPlace_QuotaResponsePreservesBodyFraming(t *testing.T) {
+	const body = `{"error":{"status":"RESOURCE_EXHAUSTED","message":"Resource has been exhausted","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}]}}`
+	retryResponse := &http.Response{
+		Status:        "429 Too Many Requests",
+		StatusCode:    http.StatusTooManyRequests,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Length": {"9999"}, "Transfer-Encoding": {"chunked"}, "X-Test": {"quota"}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+	upstream := &mockSmartRetryUpstream{responses: []*http.Response{retryResponse}, errors: []error{nil}}
+	params := antigravityRetryLoopParams{
+		ctx:          ctxWithSingleAccountRetry(),
+		prefix:       "[test]",
+		account:      &Account{ID: 812, Type: AccountTypeOAuth, Platform: PlatformAntigravity, Concurrency: 1},
+		accessToken:  "token",
+		action:       "generateContent",
+		body:         []byte(`{"input":"test"}`),
+		httpUpstream: upstream,
+	}
+
+	result := (&AntigravityGatewayService{}).handleSingleAccountRetryInPlace(
+		params,
+		&http.Response{StatusCode: http.StatusServiceUnavailable},
+		[]byte(`{"error":{"status":"UNAVAILABLE"}}`),
+		"https://ag.test",
+		antigravitySmartRetryMinWait,
+		"gemini-review-quota",
+	)
+	require.Equal(t, smartRetryActionBreakWithResp, result.action)
+	require.NotNil(t, result.resp)
+	require.Equal(t, http.StatusTooManyRequests, result.resp.StatusCode)
+	require.Equal(t, "429 Too Many Requests", result.resp.Status)
+	require.Equal(t, int64(len(body)), result.resp.ContentLength)
+	require.Empty(t, result.resp.Header.Get("Content-Length"))
+	require.Empty(t, result.resp.Header.Get("Transfer-Encoding"))
+	require.Equal(t, "quota", result.resp.Header.Get("X-Test"))
+	actualBody, err := io.ReadAll(result.resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, string(actualBody))
+}
+
+func TestAntigravityRetryResponseBodyReadIsBoundedAndDetectsTruncation(t *testing.T) {
+	completeBody := strings.Repeat("x", antigravityRetryErrorBodyLimit)
+	body, complete := readAntigravityRetryErrorBody(&http.Response{Body: io.NopCloser(strings.NewReader(completeBody))})
+	require.True(t, complete)
+	require.Equal(t, completeBody, string(body))
+
+	oversizedBody := strings.Repeat("x", antigravityRetryErrorBodyLimit+1)
+	body, complete = readAntigravityRetryErrorBody(&http.Response{Body: io.NopCloser(strings.NewReader(oversizedBody))})
+	require.False(t, complete)
+	require.Len(t, body, antigravityRetryErrorBodyLimit)
 }
 
 // TestHandleSingleAccountRetryInPlace_WaitDurationClamped 等待时间被限制在 [min, max] 范围

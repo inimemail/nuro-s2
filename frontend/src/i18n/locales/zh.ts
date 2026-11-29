@@ -3275,6 +3275,7 @@ export default {
       action: {
         block: '拦截',
         keywordBlock: '关键词拦截',
+        imageSafety: '图片安全拒绝',
         error: '异常',
       },
     },
@@ -4264,6 +4265,9 @@ export default {
         responsesModeForceChatCompletions: '强制 Chat Completions',
         responsesModeTextDisabledHint: '未启用 Responses / Chat Completions 端点时，此设置不适用。',
         endpointCapabilities: '端点能力',
+        imageInputModels: '支持图片输入的模型',
+        imageInputModelsHint: '每行填写一个上游模型 ID。Codex 模型列表会标明这些模型支持图片输入。',
+        imageInputModelsLimit: '最多填写 64 个模型 ID，每个不超过 160 个字符。',
         endpointCapabilitiesDesc:
           '用于调度筛选。文本端点会跟随上方 Responses API 支持显示为 Responses、Chat Completions 或自动模式；Embeddings 独立控制 /v1/embeddings。',
         capabilityResponses: 'Responses',
@@ -5198,6 +5202,7 @@ export default {
       usageStatistics: '使用统计',
       last30DaysUsage: '近30天使用统计（日均基于实际使用天数）',
       stats: {
+        upstreamErrors: '上游错误',
         totalCost: '30天总费用',
         accumulatedCost: '累计成本',
         standardCost: '标准计费',
@@ -5378,6 +5383,7 @@ export default {
       batchTest: '批量测试',
       testFailed: '失败',
       latencyFailed: '链接失败',
+      lastCheckedAt: '检测于 {time}',
       batchTestEmpty: '暂无可测试的代理',
       batchTestDone: '批量测试完成，共测试 {count} 个代理',
       batchTestFailed: '批量测试失败',

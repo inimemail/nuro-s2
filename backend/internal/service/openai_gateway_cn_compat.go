@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // doOpenAIUpstream deliberately stays on the existing local transport. CN
@@ -166,6 +167,22 @@ func buildOpenAIResponsesURLForPlatform(platform string, base string) string {
 		return buildOpenAIEndpointURL(base, "/responses")
 	}
 	return buildOpenAIResponsesURL(base)
+}
+
+// Old Codex catalogs sent "none" as a placeholder for K3.1. Keep the
+// provider's default when that placeholder reaches its Responses endpoint.
+func normalizeKimiK31ResponsesReasoning(account *Account, body []byte, upstreamModel string) []byte {
+	if account == nil || !account.IsKimi() || !isKimiK31Model(upstreamModel) {
+		return body
+	}
+	for _, field := range []string{"reasoning.effort", "reasoning_effort"} {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, field).String()), "none") {
+			if normalized, err := sjson.DeleteBytes(body, field); err == nil {
+				body = normalized
+			}
+		}
+	}
+	return body
 }
 
 func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte {

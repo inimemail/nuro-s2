@@ -4083,6 +4083,50 @@ func (r *usageLogRepository) GetUpstreamEndpointStatsWithFilters(ctx context.Con
 	return r.getEndpointStatsByColumnWithFilters(ctx, "upstream_endpoint", startTime, endTime, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType)
 }
 
+// Counts use the final account attributed by Ops, with business-limit events excluded.
+const accountUpstreamErrorsFilter = "error_owner = 'provider' AND NOT is_business_limited"
+
+func (r *usageLogRepository) GetAccountUpstreamErrorCounts(ctx context.Context, accountIDs []int64, start time.Time) (map[int64]int64, error) {
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT account_id, COUNT(*) FROM ops_error_logs
+		WHERE account_id = ANY($1) AND created_at >= $2 AND `+accountUpstreamErrorsFilter+`
+		GROUP BY account_id`, pq.Array(accountIDs), start)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[int64]int64)
+	for rows.Next() {
+		var accountID, count int64
+		if err := rows.Scan(&accountID, &count); err != nil {
+			return nil, err
+		}
+		counts[accountID] = count
+	}
+	return counts, rows.Err()
+}
+
+func (r *usageLogRepository) GetAccountDailyUpstreamErrors(ctx context.Context, accountID int64, start, end time.Time) (map[string]int64, error) {
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT TO_CHAR(created_at, 'YYYY-MM-DD'), COUNT(*) FROM ops_error_logs
+		WHERE account_id = $1 AND created_at >= $2 AND created_at < $3 AND `+accountUpstreamErrorsFilter+`
+		GROUP BY 1`, accountID, start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int64)
+	for rows.Next() {
+		var day string
+		var count int64
+		if err := rows.Scan(&day, &count); err != nil {
+			return nil, err
+		}
+		counts[day] = count
+	}
+	return counts, rows.Err()
+}
+
 // GetAccountUsageStats returns comprehensive usage statistics for an account over a time range
 func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (resp *AccountUsageStatsResponse, err error) {
 	daysCount := int(endTime.Sub(startTime).Hours()/24) + 1

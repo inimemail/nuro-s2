@@ -909,6 +909,7 @@ export interface Proxy {
   latency_ms?: number
   latency_status?: 'success' | 'failed'
   latency_message?: string
+  latency_checked_at?: string
   ip_address?: string
   country?: string
   country_code?: string
@@ -954,6 +955,7 @@ export interface ProxyQualityCheckResult {
   failed_count: number
   challenge_count: number
   checked_at: number
+  latency_checked_at?: string
   items: ProxyQualityCheckItem[]
 }
 
@@ -1217,6 +1219,7 @@ export interface AccountGroupBinding {
 
 // Account Usage types
 export interface WindowStats {
+  upstream_errors?: number
   requests: number
   tokens: number
   cost: number // Account cost (account multiplier)
@@ -2117,6 +2120,7 @@ export interface AccountUsageSummary {
 }
 
 export interface AccountUsageStatsResponse {
+  upstream_errors_by_day?: Record<string, number>
   history: AccountUsageHistory[]
   summary: AccountUsageSummary
   models: ModelStat[]

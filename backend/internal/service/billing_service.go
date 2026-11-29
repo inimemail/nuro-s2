@@ -772,6 +772,16 @@ func (s *BillingService) initFallbackPricing() {
 	}
 
 	// ---- 月之暗面 Kimi（K 系列）----
+	s.fallbackPrices["k3.1-pro"] = &ModelPricing{
+		InputPricePerToken: 2e-6, OutputPricePerToken: 10e-6, CacheReadPricePerToken: 0.2e-6,
+		CacheCreationPricePerToken: 2e-6, CacheCreation5mPrice: 2e-6, CacheCreation1hPrice: 4e-6,
+		SupportsCacheBreakdown: true,
+	}
+	s.fallbackPrices["k3.1-pro-highspeed"] = &ModelPricing{
+		InputPricePerToken: 4e-6, OutputPricePerToken: 20e-6, CacheReadPricePerToken: 0.2e-6,
+		CacheCreationPricePerToken: 4e-6, CacheCreation5mPrice: 4e-6, CacheCreation1hPrice: 8e-6,
+		SupportsCacheBreakdown: true,
+	}
 	s.fallbackPrices["kimi-k3"] = &ModelPricing{
 		InputPricePerToken:     3e-6,
 		OutputPricePerToken:    15e-6,
@@ -1047,6 +1057,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 
 	if strings.Contains(modelLower, "kimi-for-coding") {
 		return s.fallbackPrices["kimi-for-coding"]
+	}
+	if isKimiK31Model(modelLower) {
+		return s.fallbackPrices[lastOpenAIModelSegment(strings.TrimSpace(modelLower))]
 	}
 	// kimi-k3[1m] is client-side context syntax, not a Kimi API model ID.
 	if modelLower == "kimi-k3" || strings.HasSuffix(modelLower, "/kimi-k3") ||

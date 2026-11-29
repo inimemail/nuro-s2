@@ -9,15 +9,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
+
+const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
+
+const OpenAIResponsesToolsUnsupportedMessage = "The selected model requires a Responses-capable account for tool calls"
 
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
@@ -96,11 +102,28 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, err
 	}
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
+	if err := openai.ValidateGPT62ModelRequest(upstreamModel, optionalStringValue(reasoningEffort)); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": err.Error()}})
+		return nil, err
+	}
+	if len(effectiveTools) > 0 && openai.RequiresResponsesForToolCalls(upstreamModel) && s.accountRepo != nil {
+		return nil, &UpstreamFailoverError{
+			StatusCode:                http.StatusBadRequest,
+			Scope:                     GatewayFailureScopeRequest,
+			Reason:                    OpenAIResponsesToolsUnsupportedReason,
+			NextAccountAction:         NextAccountRetry,
+			SkipPoolSoftCooldown:      true,
+			SkipSchedulePenalty:       true,
+			SkipStickySessionEviction: true,
+			SkipPromptCacheAvoidance:  true,
+		}
+	}
 	if err := validateNewModelChatReasoningTools(upstreamModel, optionalStringValue(reasoningEffort), len(effectiveTools) > 0); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": err.Error()}})
 		return nil, err
 	}
 	chatReq.Model = upstreamModel
+	applyAIStudioChatHistorySignatures(account, chatReq)
 	if clientStream {
 		chatReq.StreamOptions = &apicompat.ChatStreamOptions{IncludeUsage: true}
 	}
@@ -307,6 +330,30 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		result.UpstreamRequestBodyStarted = OpenAIUpstreamAttemptBodyStarted(attemptCtx)
 	}
 	return result, forwardErr
+}
+
+func applyAIStudioChatHistorySignatures(account *Account, request *apicompat.ChatCompletionsRequest) {
+	if account == nil || account.Type != AccountTypeAPIKey {
+		return
+	}
+	target, err := url.Parse(account.GetOpenAIBaseURL())
+	if err != nil || !strings.EqualFold(target.Scheme, "https") || target.User != nil ||
+		!strings.EqualFold(target.Hostname(), "generativelanguage.googleapis.com") ||
+		target.Port() != "" && target.Port() != "443" {
+		return
+	}
+	for i := range request.Messages {
+		message := &request.Messages[i]
+		if message.Role != "assistant" {
+			continue
+		}
+		for j := range message.ToolCalls {
+			call := &message.ToolCalls[j]
+			if len(call.ExtraContent) == 0 {
+				call.ExtraContent = json.RawMessage(`{"google":{"thought_signature":"` + geminiDummyThoughtSignature + `"}}`)
+			}
+		}
+	}
 }
 
 func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(

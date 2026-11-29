@@ -55,12 +55,21 @@ var openAIOAuthForeignModelPrefixes = []string{
 	"yi-",
 }
 
+func isKimiK31Model(model string) bool {
+	switch strings.ToLower(lastOpenAIModelSegment(strings.TrimSpace(model))) {
+	case "k3.1-pro", "k3.1-pro-highspeed":
+		return true
+	default:
+		return false
+	}
+}
+
 func isOpenAIOAuthServableModel(requestedModel string) bool {
 	model := strings.ToLower(lastOpenAIModelSegment(requestedModel))
 	if model == "" {
 		return true
 	}
-	if model == "k3" || model == "k3-256k" {
+	if model == "k3" || model == "k3-256k" || isKimiK31Model(model) {
 		return false
 	}
 	for _, prefix := range openAIOAuthForeignModelPrefixes {

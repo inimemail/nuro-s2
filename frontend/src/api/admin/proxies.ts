@@ -127,6 +127,7 @@ export async function toggleStatus(id: number, status: ProxyStatus): Promise<Pro
 export async function testProxy(id: number): Promise<{
   success: boolean
   message: string
+  checked_at?: string
   latency_ms?: number
   ip_address?: string
   city?: string
@@ -137,6 +138,7 @@ export async function testProxy(id: number): Promise<{
   const { data } = await apiClient.post<{
     success: boolean
     message: string
+    checked_at?: string
     latency_ms?: number
     ip_address?: string
     city?: string

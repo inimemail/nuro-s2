@@ -96,9 +96,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, parsed.Model, parsed.ModerationBody()); decision != nil && decision.Blocked {
-		h.errorResponse(c, contentModerationStatus(decision), contentModerationErrorCode(decision), decision.Message)
-		return
+	imageSafetyQueueLimit := 0
+	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, parsed.Model, parsed.ModerationBody()); decision != nil {
+		if decision.Blocked {
+			h.errorResponse(c, contentModerationStatus(decision), contentModerationErrorCode(decision), decision.Message)
+			return
+		}
+		imageSafetyQueueLimit = decision.ImageSafetyQueueLimit
 	}
 	imageReleaseFunc, acquired := h.acquireImageGenerationSlot(c, streamStarted)
 	if !acquired {
@@ -159,6 +163,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	var sameAccountRetryAccount *service.Account
 	var sameAccountRetryErr *service.UpstreamFailoverError
 	var lastFailoverErr *service.UpstreamFailoverError
+	var recordedImageSafety bool
 	modelRoutingLockedPriority := -1
 	settleFailover := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		sameAccountRetryAccountID = 0
@@ -350,6 +355,11 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						}
 						err = imageUpstreamErr.ToFailoverErrorWithModelLimitProtection(account, protectionEnabled)
 					} else {
+						if !recordedImageSafety && imageSafetyQueueLimit > 0 {
+							recordedImageSafety = true
+							input := buildContentModerationInput(c, apiKey, subject, service.ContentModerationProtocolOpenAIImages, parsed.Model, nil)
+							h.contentModerationService.RecordImageSafety(input, imageUpstreamErr, imageSafetyQueueLimit)
+						}
 						reqLog.Warn("openai.images.upstream_user_error",
 							zap.Int64("account_id", account.ID),
 							zap.Int("status_code", imageUpstreamErr.StatusCode),

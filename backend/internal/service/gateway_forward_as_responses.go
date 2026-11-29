@@ -242,6 +242,9 @@ func (s *GatewayService) ForwardAsResponses(
 	} else {
 		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, thinkingScope)
 	}
+	if handleErr == nil && result != nil && !result.ClientDisconnect && !result.FailedOutcome && s.rateLimitService != nil && account.IsAnthropicOAuthOrSetupToken() {
+		s.rateLimitService.samplePassiveUsageFromHeaders(ctx, account, resp.Header)
+	}
 
 	return result, handleErr
 }
@@ -587,6 +590,9 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if finalResp != nil && event.Usage.ThinkingTokens != nil {
+					finalResp.Usage.ThinkingTokens = event.Usage.ThinkingTokens
+				}
 			}
 			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
 				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
@@ -725,11 +731,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	// processEvent handles a single parsed Anthropic SSE event.
 	processEvent := func(event *apicompat.AnthropicStreamEvent) bool {
-		if firstChunk && anthropicCompatStartsRealOutput(event) {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
 
 		// Extract usage from message_delta
 		if event.Type == "message_delta" && event.Usage != nil {
@@ -779,6 +780,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	// Read Anthropic SSE events
 	invalidStream := false
+	toolNames := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	var readErr error
 	for {
 		eventType, payload, err := nextAnthropicCompatFrame(pump, maxLineSize)
@@ -810,7 +812,12 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			invalidStream = true
 			break
 		}
-		_ = processEvent(&event)
+		if firstChunk && anthropicCompatStartsRealOutput(&event) {
+			firstChunk = false
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		toolNames.forward(&event, processEvent)
 		if state.CompletedSent {
 			break
 		}

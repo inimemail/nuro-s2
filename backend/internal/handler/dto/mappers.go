@@ -571,6 +571,7 @@ func ProxyWithAccountCountFromServiceAdmin(p *service.ProxyWithAccountCount) *Ad
 	}
 	return &AdminProxyWithAccountCount{
 		AdminProxy:     *admin,
+		LatencyChecked: p.LatencyChecked,
 		AccountCount:   p.AccountCount,
 		LatencyMs:      p.LatencyMs,
 		LatencyStatus:  p.LatencyStatus,

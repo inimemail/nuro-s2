@@ -184,17 +184,26 @@
           </template>
 
           <template #cell-location="{ row }">
-            <div class="flex items-center gap-2">
-              <img
-                v-if="row.country_code"
-                :src="flagUrl(row.country_code)"
-                :alt="row.country || row.country_code"
-                class="h-4 w-6 rounded-sm"
-              />
-              <span v-if="formatLocation(row)" class="text-sm text-gray-700 dark:text-gray-200">
-                {{ formatLocation(row) }}
+            <div class="flex min-w-0 flex-col gap-1">
+              <div class="flex items-center gap-2">
+                <img
+                  v-if="row.country_code"
+                  :src="flagUrl(row.country_code)"
+                  :alt="row.country || row.country_code"
+                  class="h-4 w-6 shrink-0 rounded-sm"
+                />
+                <span v-if="formatLocation(row)" class="text-sm text-gray-700 dark:text-gray-200">
+                  {{ formatLocation(row) }}
+                </span>
+                <span v-else class="text-sm text-gray-400">-</span>
+              </div>
+              <span
+                v-if="row.ip_address"
+                class="max-w-48 truncate font-mono text-xs text-gray-500 dark:text-gray-400"
+                :title="`${t('admin.proxies.qualityExitIP')}: ${row.ip_address}`"
+              >
+                {{ row.ip_address }}
               </span>
-              <span v-else class="text-sm text-gray-400">-</span>
             </div>
           </template>
 
@@ -231,6 +240,13 @@
                 {{ row.latency_ms }}ms
               </span>
               <span v-else class="text-sm text-gray-400">-</span>
+              <time
+                v-if="row.latency_checked_at"
+                :datetime="row.latency_checked_at"
+                class="text-xs text-gray-500 dark:text-gray-400"
+              >
+                {{ t('admin.proxies.lastCheckedAt', { time: formatProxyDate(row.latency_checked_at) }) }}
+              </time>
               <div
                 v-if="typeof row.quality_checked === 'number'"
                 class="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400"
@@ -1215,7 +1231,30 @@ const loadProxies = async () => {
     if (currentAbortController.signal.aborted || abortController !== currentAbortController) {
       return
     }
-    proxies.value = response.items
+    const currentRows = new Map(proxies.value.map((proxy) => [proxy.id, proxy]))
+    proxies.value = response.items.map((proxy) => {
+      const current = currentRows.get(proxy.id)
+      if (!current || current.updated_at !== proxy.updated_at) return proxy
+      if (probeTimestamp(current.latency_checked_at) > probeTimestamp(proxy.latency_checked_at)) {
+        proxy.latency_checked_at = current.latency_checked_at
+        proxy.latency_status = current.latency_status
+        proxy.latency_ms = current.latency_ms
+        proxy.latency_message = current.latency_message
+        proxy.ip_address = current.ip_address
+        proxy.country = current.country
+        proxy.country_code = current.country_code
+        proxy.region = current.region
+        proxy.city = current.city
+      }
+      if (current.quality_checked && current.quality_checked > (proxy.quality_checked ?? 0)) {
+        proxy.quality_checked = current.quality_checked
+        proxy.quality_status = current.quality_status
+        proxy.quality_score = current.quality_score
+        proxy.quality_grade = current.quality_grade
+        proxy.quality_summary = current.quality_summary
+      }
+      return proxy
+    })
     pagination.total = response.total
     pagination.pages = response.pages
   } catch (error) {
@@ -1486,7 +1525,11 @@ const handleUpdateProxy = async () => {
       updateData.password = editForm.password.trim()
     }
 
-    await adminAPI.proxies.update(editingProxy.value.id, updateData)
+    const updated = await adminAPI.proxies.update(editingProxy.value.id, updateData)
+    const rowIndex = proxies.value.findIndex((proxy) => proxy.id === updated.id)
+    if (rowIndex >= 0) {
+      proxies.value[rowIndex] = { ...updated, account_count: proxies.value[rowIndex].account_count }
+    }
     appStore.showSuccess(t('admin.proxies.proxyUpdated'))
     closeEditModal()
     loadProxies()
@@ -1498,12 +1541,15 @@ const handleUpdateProxy = async () => {
   }
 }
 
+const probeTimestamp = (value?: string) => Date.parse(value ?? '') || 0
+
 const applyLatencyResult = (
   proxyId: number,
   result: {
     success: boolean
     latency_ms?: number
     message?: string
+    checked_at?: string
     ip_address?: string
     country?: string
     country_code?: string
@@ -1513,6 +1559,8 @@ const applyLatencyResult = (
 ) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
+  if (probeTimestamp(result.checked_at) < probeTimestamp(target.latency_checked_at)) return
+  target.latency_checked_at = result.checked_at
   if (result.success) {
     target.latency_status = 'success'
     target.latency_ms = result.latency_ms
@@ -1540,14 +1588,41 @@ const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality
   return 'healthy'
 }
 
+const proxyQualityCheckedAt = (result: ProxyQualityCheckResult) => {
+  if (result.latency_checked_at) return result.latency_checked_at
+  const time = new Date(result.checked_at * 1000)
+  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined
+}
+
 const applyQualityResult = (proxyId: number, result: ProxyQualityCheckResult) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
+  if (result.checked_at < (target.quality_checked ?? 0)) return
   target.quality_status = summarizeQualityStatus(result)
   target.quality_score = result.score
   target.quality_grade = result.grade
   target.quality_summary = result.summary
   target.quality_checked = result.checked_at
+}
+
+const applyQualityProbe = (proxyId: number, proxyVersion: string | undefined, result: ProxyQualityCheckResult) => {
+  const target = proxies.value.find((proxy) => proxy.id === proxyId)
+  if (!target || target.updated_at !== proxyVersion) return false
+
+  const baseStep = result.items.find((item) => item.target === 'base_connectivity')
+  if (baseStep) {
+    applyLatencyResult(proxyId, {
+      success: baseStep.status === 'pass',
+      checked_at: proxyQualityCheckedAt(result),
+      latency_ms: result.base_latency_ms,
+      message: result.summary,
+      ip_address: result.exit_ip,
+      country: result.country,
+      country_code: result.country_code
+    })
+  }
+  applyQualityResult(proxyId, result)
+  return true
 }
 
 const formatLocation = (proxy: Proxy) => {
@@ -1579,10 +1654,14 @@ const stopQualityCheckingProxy = (proxyId: number) => {
 }
 
 const runProxyTest = async (proxyId: number, notify: boolean) => {
+  if (testingProxyIds.value.has(proxyId)) return null
+  const proxyVersion = proxies.value.find((proxy) => proxy.id === proxyId)?.updated_at
   startTestingProxy(proxyId)
   try {
     const result = await adminAPI.proxies.testProxy(proxyId)
-    applyLatencyResult(proxyId, result)
+    if (proxies.value.find((proxy) => proxy.id === proxyId)?.updated_at === proxyVersion) {
+      applyLatencyResult(proxyId, result)
+    }
     if (notify) {
       if (result.success) {
         const message = result.latency_ms
@@ -1596,7 +1675,6 @@ const runProxyTest = async (proxyId: number, notify: boolean) => {
     return result
   } catch (error: any) {
     const message = error.response?.data?.detail || t('admin.proxies.failedToTest')
-    applyLatencyResult(proxyId, { success: false, message })
     if (notify) {
       appStore.showError(message)
     }
@@ -1612,25 +1690,14 @@ const handleTestConnection = async (proxy: Proxy) => {
 }
 
 const handleQualityCheck = async (proxy: Proxy) => {
+  const proxyVersion = proxy.updated_at
   startQualityCheckingProxy(proxy.id)
   try {
     const result = await adminAPI.proxies.checkProxyQuality(proxy.id)
+    if (!applyQualityProbe(proxy.id, proxyVersion, result)) return
     qualityReportProxy.value = proxy
     qualityReport.value = result
     showQualityReportDialog.value = true
-
-    const baseStep = result.items.find((item) => item.target === 'base_connectivity')
-    if (baseStep && baseStep.status === 'pass') {
-      applyLatencyResult(proxy.id, {
-        success: true,
-        latency_ms: result.base_latency_ms,
-        message: result.summary,
-        ip_address: result.exit_ip,
-        country: result.country,
-        country_code: result.country_code
-      })
-    }
-    applyQualityResult(proxy.id, result)
 
     appStore.showSuccess(
       t('admin.proxies.qualityCheckDone', { score: result.score, grade: result.grade })
@@ -1658,24 +1725,11 @@ const runBatchProxyQualityChecks = async (ids: number[]) => {
     while (index < ids.length) {
       const current = ids[index]
       index++
+      const proxyVersion = proxies.value.find((proxy) => proxy.id === current)?.updated_at
       startQualityCheckingProxy(current)
       try {
         const result = await adminAPI.proxies.checkProxyQuality(current)
-        const target = proxies.value.find((proxy) => proxy.id === current)
-        if (target) {
-          const baseStep = result.items.find((item) => item.target === 'base_connectivity')
-          if (baseStep && baseStep.status === 'pass') {
-            applyLatencyResult(current, {
-              success: true,
-              latency_ms: result.base_latency_ms,
-              message: result.summary,
-              ip_address: result.exit_ip,
-              country: result.country,
-              country_code: result.country_code
-            })
-          }
-        }
-        applyQualityResult(current, result)
+        applyQualityProbe(current, proxyVersion, result)
         if (result.challenge_count > 0) {
           challenge++
         } else if (result.failed_count > 0) {

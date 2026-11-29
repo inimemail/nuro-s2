@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -616,6 +617,7 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 	upstreamBody := body
 	if request.useAPIKeyUpstream {
 		body = convertOpenAIModelListToCodexManifest(body)
+		body = applyAccountImageInputCatalog(body, request.url, request.credentialAccount)
 	}
 	if err := validateCodexModelsManifestEnvelope(body); err != nil {
 		return nil, &codexModelsManifestUpstreamError{
@@ -764,6 +766,14 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 	for _, entry := range entries {
 		if id := strings.TrimSpace(entry.ID); id != "" {
 			model := map[string]any{"slug": id}
+			if isKimiK31Model(id) {
+				model["default_reasoning_level"] = "high"
+				model["supported_reasoning_levels"] = []map[string]string{
+					{"effort": "low", "description": "Faster reasoning"},
+					{"effort": "high", "description": "More thorough reasoning"},
+					{"effort": "max", "description": "Maximum reasoning"},
+				}
+			}
 			for key, value := range gpt62CodexCapabilities(id) {
 				model[key] = value
 			}
@@ -808,6 +818,73 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 	return converted
 }
 
+func applyAccountImageInputCatalog(body []byte, endpoint string, account *Account) []byte {
+	u, err := url.Parse(endpoint)
+	official := err == nil && u.Scheme == "https" && u.User == nil &&
+		strings.EqualFold(u.Hostname(), "api.commandcode.ai") && (u.Port() == "" || u.Port() == "443")
+	var declared map[string]struct{}
+	if account != nil && account.IsOpenAIApiKey() {
+		raw, _ := json.Marshal(account.Extra["image_input_models"])
+		var values []string
+		if json.Unmarshal(raw, &values) == nil && len(values) > 0 && len(values) <= 64 {
+			declared = make(map[string]struct{}, len(values))
+			for _, value := range values {
+				value = strings.ToLower(strings.TrimSpace(value))
+				if value != "" && len(value) <= 160 {
+					declared[value] = struct{}{}
+				}
+			}
+		}
+	}
+	if !official && len(declared) == 0 {
+		return body
+	}
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(body, &envelope) != nil {
+		return body
+	}
+	var models []map[string]json.RawMessage
+	if json.Unmarshal(envelope["models"], &models) != nil {
+		return body
+	}
+	changed := false
+	for _, model := range models {
+		var slug string
+		if json.Unmarshal(model["slug"], &slug) != nil {
+			continue
+		}
+		slug = strings.ToLower(strings.TrimSpace(slug))
+		_, explicit := declared[slug]
+		_, present := model["input_modalities"]
+		if !explicit && (present || !official || strings.TrimPrefix(slug, "deepseek/") != "deepseek-v4.1-flash") {
+			continue
+		}
+		var modalities []string
+		_ = json.Unmarshal(model["input_modalities"], &modalities)
+		if slices.Contains(modalities, "image") {
+			continue
+		}
+		if len(modalities) == 0 {
+			modalities = []string{"text"}
+		}
+		model["input_modalities"], _ = json.Marshal(append(modalities, "image"))
+		changed = true
+	}
+	if !changed {
+		return body
+	}
+	encoded, err := json.Marshal(models)
+	if err != nil {
+		return body
+	}
+	envelope["models"] = encoded
+	result, err := json.Marshal(envelope)
+	if err != nil {
+		return body
+	}
+	return result
+}
+
 func validateCodexModelsManifestEnvelope(body []byte) error {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
@@ -834,6 +911,11 @@ func validateCodexModelsManifestEnvelope(body []byte) error {
 func buildCodexModelsManifestCacheKey(request codexModelsManifestRequest) string {
 	hasher := sha256.New()
 	_, _ = fmt.Fprintf(hasher, "%d\n%d\n%s\n%s\n", request.accountID, request.credentialAccountID, request.proxyURL, request.url)
+	if request.useAPIKeyUpstream && request.credentialAccount != nil {
+		if declaration, err := json.Marshal(request.credentialAccount.Extra["image_input_models"]); err == nil && len(declaration) <= 16<<10 {
+			_, _ = fmt.Fprintf(hasher, "image_input_models:%s\n", declaration)
+		}
+	}
 	headerNames := make([]string, 0, len(request.headers))
 	for name := range request.headers {
 		headerNames = append(headerNames, name)

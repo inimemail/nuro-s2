@@ -71,7 +71,8 @@ func cnCodingPlanFrequency429(account *Account, body []byte, now time.Time) bool
 			return false
 		}
 	}
-	frequency := false
+	frequency := account.Platform == PlatformZhipu &&
+		gjson.GetBytes(body, "error.code").String() == "1305" && strings.Contains(text, "访问量过大")
 	for _, marker := range []string{"速率限制", "请求频率", "访问频率", "请求过于频繁", "请求太频繁", "too many requests", "rate limit exceeded", "rate_limit_exceeded", "ratelimit exceeded"} {
 		if strings.Contains(text, marker) {
 			frequency = true

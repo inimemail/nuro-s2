@@ -43,6 +43,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("NURO_BACKUP_DUMP_CHILD") != "" {
+		os.Exit(m.Run())
+	}
 	ctx := context.Background()
 
 	if err := timezone.Init("UTC"); err != nil {

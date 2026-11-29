@@ -615,6 +615,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	ccState.IncludeUsage = includeUsage
 
 	var usage ClaudeUsage
+	var geminiUsage geminiUsageSnapshot
 	var firstTokenMs *int
 	firstChunk := true
 	sawPayload := false
@@ -767,7 +768,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 								neutralOutcome = true
 							}
 						}
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := geminiUsage.observe(rawBytes); u != nil {
 							usage = *u
 						}
 

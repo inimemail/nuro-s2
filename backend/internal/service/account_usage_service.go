@@ -173,11 +173,12 @@ func NewUsageCache() *UsageCache {
 // standard_cost: 标准费用（total_cost，不含倍率）
 // user_cost: 用户/API Key 口径费用（actual_cost，受分组倍率影响）
 type WindowStats struct {
-	Requests     int64   `json:"requests"`
-	Tokens       int64   `json:"tokens"`
-	Cost         float64 `json:"cost"`
-	StandardCost float64 `json:"standard_cost"`
-	UserCost     float64 `json:"user_cost"`
+	UpstreamErrors *int64  `json:"upstream_errors,omitempty"`
+	Requests       int64   `json:"requests"`
+	Tokens         int64   `json:"tokens"`
+	Cost           float64 `json:"cost"`
+	StandardCost   float64 `json:"standard_cost"`
+	UserCost       float64 `json:"user_cost"`
 }
 
 // UsageProgress 使用量进度
@@ -194,8 +195,8 @@ type UsageProgress struct {
 
 // AntigravityModelQuota Antigravity 单个模型的配额信息
 type AntigravityModelQuota struct {
-	Utilization int    `json:"utilization"` // 使用率 0-100
-	ResetTime   string `json:"reset_time"`  // 重置时间 ISO8601
+	Utilization float64 `json:"utilization"` // 使用率 0-100
+	ResetTime   string  `json:"reset_time"`  // 重置时间 ISO8601
 }
 
 // AntigravityModelDetail Antigravity 单个模型的详细能力信息
@@ -2374,6 +2375,23 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 	}
 
 	startTime := timezone.Today()
+	defer func() {
+		reader, ok := s.usageLogRepo.(interface {
+			GetAccountUpstreamErrorCounts(context.Context, []int64, time.Time) (map[int64]int64, error)
+		})
+		if !ok {
+			return
+		}
+		statsCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		counts, err := reader.GetAccountUpstreamErrorCounts(statsCtx, uniqueIDs, startTime)
+		if err == nil {
+			for id, stats := range result {
+				count := counts[id]
+				stats.UpstreamErrors = &count
+			}
+		}
+	}()
 	if batchReader, ok := s.usageLogRepo.(accountWindowStatsBatchReader); ok {
 		statsByAccount, err := batchReader.GetAccountWindowStatsBatch(ctx, uniqueIDs, startTime)
 		if err == nil {
@@ -2514,6 +2532,15 @@ func (s *AccountUsageService) GetAccountUsageStats(ctx context.Context, accountI
 	stats, err := s.usageLogRepo.GetAccountUsageStats(ctx, accountID, startTime, endTime)
 	if err != nil {
 		return nil, fmt.Errorf("get account usage stats failed: %w", err)
+	}
+	if reader, ok := s.usageLogRepo.(interface {
+		GetAccountDailyUpstreamErrors(context.Context, int64, time.Time, time.Time) (map[string]int64, error)
+	}); ok && stats != nil {
+		statsCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if counts, err := reader.GetAccountDailyUpstreamErrors(statsCtx, accountID, startTime, endTime); err == nil {
+			stats.UpstreamErrorsByDay = counts
+		}
 	}
 	return stats, nil
 }

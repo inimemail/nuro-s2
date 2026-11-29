@@ -55,6 +55,7 @@ type ProxyWithAccountCount struct {
 	LatencyMs      *int64
 	LatencyStatus  string
 	LatencyMessage string
+	LatencyChecked *time.Time
 	IPAddress      string
 	Country        string
 	CountryCode    string

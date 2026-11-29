@@ -508,14 +508,18 @@ const chartColors = computed(() => ({
 
 // Line chart data
 const trendChartData = computed(() => {
-  if (!stats.value?.history?.length) return null
+  if (!stats.value) return null
+  const dailyErrors = stats.value.upstream_errors_by_day
+  const history = new Map(stats.value.history.map((entry) => [entry.date, entry]))
+  const dates = Array.from(new Set([...history.keys(), ...Object.keys(dailyErrors ?? {})])).sort()
+  if (!dates.length) return null
 
   return {
-    labels: stats.value.history.map((h) => h.label),
+    labels: dates.map((date) => history.get(date)?.label ?? date.slice(5).replace('-', '/')),
     datasets: [
       {
         label: t('usage.accountBilled') + ' (USD)',
-        data: stats.value.history.map((h) => h.actual_cost),
+        data: dates.map((date) => history.get(date)?.actual_cost ?? 0),
         borderColor: '#3b82f6',
         backgroundColor: 'rgba(59, 130, 246, 0.1)',
         fill: true,
@@ -524,7 +528,7 @@ const trendChartData = computed(() => {
       },
       {
         label: t('usage.userBilled') + ' (USD)',
-        data: stats.value.history.map((h) => h.user_cost),
+        data: dates.map((date) => history.get(date)?.user_cost ?? 0),
         borderColor: '#10b981',
         backgroundColor: 'rgba(16, 185, 129, 0.08)',
         fill: false,
@@ -534,13 +538,22 @@ const trendChartData = computed(() => {
       },
       {
         label: t('admin.accounts.stats.requests'),
-        data: stats.value.history.map((h) => h.requests),
+        data: dates.map((date) => history.get(date)?.requests ?? 0),
         borderColor: '#f97316',
         backgroundColor: 'rgba(249, 115, 22, 0.1)',
         fill: false,
         tension: 0.3,
         yAxisID: 'y1'
-      }
+      },
+      ...(dailyErrors ? [{
+        label: t('admin.accounts.stats.upstreamErrors'),
+        data: dates.map((date) => dailyErrors[date] ?? 0),
+        borderColor: '#a855f7',
+        borderDash: [4, 4],
+        pointRadius: 2,
+        fill: false,
+        yAxisID: 'y1'
+      }] : [])
     ]
   }
 })

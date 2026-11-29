@@ -1005,6 +1005,8 @@ frontend public_api
 backend edge_pool
     balance leastconn
     option httpchk GET /readyz
+    # Edge cannot decode compressed frames on its WebSocket fallback to Go.
+    http-request del-header Sec-WebSocket-Extensions if { hdr(Upgrade) -i websocket }
     http-response set-header Cache-Control "no-cache, no-transform"
     http-response set-header X-Accel-Buffering "no"
     http-check expect status 200
@@ -1112,6 +1114,9 @@ services:
       - GEMINI_CLI_OAUTH_CLIENT_SECRET=\${GEMINI_CLI_OAUTH_CLIENT_SECRET:-}
       - ANTIGRAVITY_OAUTH_CLIENT_SECRET=\${ANTIGRAVITY_OAUTH_CLIENT_SECRET:-}
       - ANTIGRAVITY_USER_AGENT_VERSION=\${ANTIGRAVITY_USER_AGENT_VERSION:-}
+      - GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS=\${GATEWAY_ANTIGRAVITY_GEMINI_OMIT_INCLUDE_THOUGHTS:-false}
+      - GATEWAY_OPENAI_SHORT_REACHABILITY_COOLDOWN=\${GATEWAY_OPENAI_SHORT_REACHABILITY_COOLDOWN:-false}
+      - OPENCODE_USER_AGENT_VERSION=\${OPENCODE_USER_AGENT_VERSION:-}
       - SECURITY_URL_ALLOWLIST_ENABLED=\${SECURITY_URL_ALLOWLIST_ENABLED:-false}
       - SECURITY_URL_ALLOWLIST_ALLOW_INSECURE_HTTP=\${SECURITY_URL_ALLOWLIST_ALLOW_INSECURE_HTTP:-false}
       - SECURITY_URL_ALLOWLIST_ALLOW_PRIVATE_HOSTS=\${SECURITY_URL_ALLOWLIST_ALLOW_PRIVATE_HOSTS:-false}

@@ -3,12 +3,24 @@ package service
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
 const openCodeSessionHeader = "X-OpenCode-Session"
+
+var openCodeUserAgent = resolveOpenCodeUserAgent(os.Getenv("OPENCODE_USER_AGENT_VERSION"))
+
+func resolveOpenCodeUserAgent(version string) string {
+	version = strings.TrimSpace(version)
+	if matched, _ := regexp.MatchString(`^[0-9]+\.[0-9]+\.[0-9]+$`, version); matched {
+		return "opencode/" + version
+	}
+	return "opencode/1.0.0"
+}
 
 // Forward the caller session only to the official OpenCode origin. This keeps
 // account-wide header overrides from leaking a conversation identifier to
@@ -50,7 +62,7 @@ func applyOpenCodeUpstreamUserAgent(account *Account, targetURL string, headers 
 		}
 	}
 	u, _ := url.Parse(targetURL)
-	ua := "opencode/1.0.0"
+	ua := openCodeUserAgent
 	if strings.EqualFold(u.Hostname(), "api.commandcode.ai") {
 		ua = safeCanonicalCodexUserAgent(currentCodexIdentityRuntime())
 	}

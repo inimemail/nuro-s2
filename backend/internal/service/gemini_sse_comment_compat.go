@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -14,15 +15,30 @@ import (
 //     事件直接报 "invalid stream chunk: :"，整个流中断；
 //   - python-genai：_api_client.py 把非 "data:" 行当作错误 JSON 拼接后 json.loads，同样抛错。
 //
-// js-genai 用的是规范的 event-stream 解析器，能正确忽略注释。Google 官方 API 从不下发注释行，
+// js-genai 自 1.32 起能正确忽略注释。Google 官方 API 从不下发注释行，
 // 所以这两个 SDK 从未处理过这种输入。识别依据是 SDK 固定携带的 User-Agent / X-Goog-Api-Client，
 // 形如 "google-genai-sdk/1.71.0 gl-go/go1.28 ..." 或 "google-genai-sdk/1.x gl-python/3.12"。
 func geminiClientRejectsSSEComments(clientHint string) bool {
 	hint := strings.ToLower(strings.TrimSpace(clientHint))
-	if !strings.Contains(hint, "google-genai-sdk/") {
+	_, sdk, ok := strings.Cut(hint, "google-genai-sdk/")
+	if !ok {
 		return false
 	}
-	return strings.Contains(hint, "gl-go/") || strings.Contains(hint, "gl-python/")
+	if strings.Contains(hint, "gl-go/") || strings.Contains(hint, "gl-python/") {
+		return true
+	}
+	if !strings.Contains(hint, "gl-node/") {
+		return false
+	}
+	version, _, _ := strings.Cut(sdk, " ")
+	majorText, remainder, ok := strings.Cut(version, ".")
+	if !ok {
+		return false
+	}
+	minorText, _, _ := strings.Cut(remainder, ".")
+	major, majorErr := strconv.ParseUint(majorText, 10, 32)
+	minor, minorErr := strconv.ParseUint(minorText, 10, 32)
+	return majorErr == nil && minorErr == nil && (major == 0 || major == 1 && minor < 32)
 }
 
 // downstreamRejectsSSEComments 从请求头识别下游客户端（同时看 User-Agent 与 X-Goog-Api-Client）。

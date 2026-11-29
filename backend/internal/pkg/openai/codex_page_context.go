@@ -15,7 +15,7 @@ var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_(
 // Desktop injects page snapshots as standalone outputs, without a model tool call.
 // Keep them as untrusted user text, including on history replay and mixed bootstrap turns.
 func NormalizeCodexPageContext(body []byte) ([]byte, bool) {
-	if (!bytes.Contains(body, []byte("codex_apps_open_page")) && !bytes.Contains(body, []byte("codex_apps_selected_page_part_")) && !bytes.Contains(body, []byte("browser_info")) && !bytes.Contains(body, []byte("goal_objective")) && !bytes.Contains(body, []byte("untrusted_context")) && !bytes.Contains(body, []byte("ide_context")) && !bytes.Contains(body, []byte("proposed_plan")) && !bytes.Contains(body, []byte("untrusted_content"))) || !HasUniqueJSONMembers(body) {
+	if (!bytes.Contains(body, []byte("codex_apps_open_page")) && !bytes.Contains(body, []byte("codex_apps_selected_page_part_")) && !bytes.Contains(body, []byte("browser_info")) && !bytes.Contains(body, []byte("terminal_info")) && !bytes.Contains(body, []byte("goal_objective")) && !bytes.Contains(body, []byte("untrusted_context")) && !bytes.Contains(body, []byte("ide_context")) && !bytes.Contains(body, []byte("proposed_plan")) && !bytes.Contains(body, []byte("untrusted_content"))) || !HasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -187,7 +187,7 @@ func validCodexPageSnapshot(text string) bool {
 
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "proposed_plan":
 		return output != ""

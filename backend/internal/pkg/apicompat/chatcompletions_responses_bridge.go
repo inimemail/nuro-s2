@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -306,12 +307,12 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 			}
 			continue
 		case "function_call":
-			arguments := rawString(item["arguments"])
+			arguments, decodeErr := decodeResponsesToolArguments(item["arguments"])
 			if strings.TrimSpace(arguments) == "" {
 				arguments = "{}"
 			}
 			callID := rawString(item["call_id"])
-			if !json.Valid([]byte(arguments)) {
+			if decodeErr != nil || !json.Valid([]byte(arguments)) {
 				if callID != "" {
 					invalidFunctionCallIDs[callID] = struct{}{}
 				} else {
@@ -427,6 +428,16 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 		message := ChatMessage{Role: role, Content: chatContent}
 		if role == "assistant" {
 			message.ReasoningContent = reasoningForAssistant()
+			if item["phase"] != nil && rawString(item["phase"]) == "commentary" && len(messages) > 0 {
+				previous := &messages[len(messages)-1]
+				if previous.Role == "assistant" && len(previous.ToolCalls) > 0 && isBlankChatContent(previous.Content) {
+					previous.Content = message.Content
+					if previous.ReasoningContent == "" {
+						previous.ReasoningContent = message.ReasoningContent
+					}
+					continue
+				}
+			}
 		}
 		messages = append(messages, message)
 		if role != "assistant" {
@@ -1182,6 +1193,9 @@ type ChatCompletionsToResponsesStreamState struct {
 	toolIsToolSearch   map[int]bool
 	toolNamespace      map[int]NamespacedToolName
 	toolAnnounced      map[int]bool
+	toolSlotsByIndex   map[int]int
+	toolSlotsByID      map[string]int
+	toolRoutingErr     error
 
 	FinishReason string
 	Usage        *ResponsesUsage
@@ -1200,6 +1214,8 @@ func NewChatCompletionsToResponsesStreamState(model string) *ChatCompletionsToRe
 		toolIsToolSearch: make(map[int]bool),
 		toolNamespace:    make(map[int]NamespacedToolName),
 		toolAnnounced:    make(map[int]bool),
+		toolSlotsByIndex: make(map[int]int),
+		toolSlotsByID:    make(map[string]int),
 	}
 }
 
@@ -1208,6 +1224,9 @@ func NewChatCompletionsToResponsesStreamState(model string) *ChatCompletionsToRe
 func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() error {
 	if state == nil {
 		return nil
+	}
+	if state.toolRoutingErr != nil {
+		return state.toolRoutingErr
 	}
 	for idx, toolCall := range state.ToolCalls {
 		if toolCall == nil || state.toolIsCustom[idx] || state.toolIsToolSearch[idx] {
@@ -1276,9 +1295,17 @@ func ChatCompletionsChunkToResponsesEvents(
 			}))
 		}
 		for _, toolCall := range choice.Delta.ToolCalls {
-			idx := 0
-			if toolCall.Index != nil {
-				idx = *toolCall.Index
+			if state.toolRoutingErr != nil {
+				break
+			}
+			if len(choice.Delta.ToolCalls) > 1 && toolCall.ID == "" && toolCall.Index == nil {
+				state.toolRoutingErr = errors.New("upstream tool delta cannot be assigned to a parallel tool call")
+				break
+			}
+			idx, err := state.toolCallSlot(toolCall, len(choice.Delta.ToolCalls) == 1)
+			if err != nil {
+				state.toolRoutingErr = err
+				break
 			}
 			stored, ok := state.ToolCalls[idx]
 			if !ok {
@@ -1321,6 +1348,45 @@ func ChatCompletionsChunkToResponsesEvents(
 	}
 
 	return events
+}
+
+func (state *ChatCompletionsToResponsesStreamState) toolCallSlot(toolCall ChatToolCall, singleDelta bool) (int, error) {
+	slot, hasID := state.toolSlotsByID[toolCall.ID]
+	if toolCall.Index != nil {
+		index := *toolCall.Index
+		if indexedSlot, ok := state.toolSlotsByIndex[index]; ok {
+			if (hasID && indexedSlot != slot) ||
+				(toolCall.ID != "" && state.ToolCalls[indexedSlot].ID != "" && state.ToolCalls[indexedSlot].ID != toolCall.ID) {
+				return 0, errors.New("conflicting upstream tool call index and ID")
+			}
+			slot = indexedSlot
+		} else {
+			if !hasID {
+				slot = len(state.ToolCalls)
+				// An arguments-only delta at index zero can introduce the index of the sole call.
+				if slot == 1 && len(state.toolSlotsByIndex) == 0 &&
+					((toolCall.ID != "" && state.ToolCalls[0].ID == "") ||
+						(singleDelta && index == 0 && toolCall.ID == "" && toolCall.Function.Name == "")) {
+					slot = 0
+				}
+			}
+			state.toolSlotsByIndex[index] = slot
+		}
+	} else if !hasID {
+		slot = len(state.ToolCalls)
+		if toolCall.ID == "" {
+			if slot > 1 {
+				return 0, errors.New("upstream tool delta cannot be assigned to a parallel tool call")
+			}
+			slot = 0
+		} else if slot == 1 && state.ToolCalls[0].ID == "" {
+			slot = 0
+		}
+	}
+	if toolCall.ID != "" {
+		state.toolSlotsByID[toolCall.ID] = slot
+	}
+	return slot, nil
 }
 
 // FinalizeChatCompletionsResponsesStream emits terminal Responses events.

@@ -3199,6 +3199,7 @@ export default {
       action: {
         block: 'Blocked',
         keywordBlock: 'Keyword Blocked',
+        imageSafety: 'Image safety rejection',
         error: 'Error',
       },
     },
@@ -4117,6 +4118,9 @@ export default {
         responsesModeTextDisabledHint:
           'Not applicable when the Responses / Chat Completions endpoint is not enabled.',
         endpointCapabilities: 'Endpoint capabilities',
+        imageInputModels: 'Models that accept images',
+        imageInputModelsHint: 'Enter one upstream model ID per line. These models will advertise image input to Codex.',
+        imageInputModelsLimit: 'Enter at most 64 model IDs, each no longer than 160 characters.',
         endpointCapabilitiesDesc:
           'Used by account routing. The text endpoint follows the Responses API support setting above and is shown as Responses, Chat Completions, or auto mode; Embeddings independently controls /v1/embeddings.',
         capabilityResponses: 'Responses',
@@ -5079,6 +5083,7 @@ export default {
       usageStatistics: 'Usage Statistics',
       last30DaysUsage: 'Last 30 days usage statistics (based on actual usage days)',
       stats: {
+        upstreamErrors: 'Upstream errors',
         totalCost: '30-Day Total Cost',
         accumulatedCost: 'Accumulated cost',
         standardCost: 'Standard',
@@ -5250,6 +5255,7 @@ export default {
       batchTest: 'Test All Proxies',
       testFailed: 'Failed',
       latencyFailed: 'Connection failed',
+      lastCheckedAt: 'Checked {time}',
       batchTestEmpty: 'No proxies available for testing',
       batchTestDone: 'Batch test completed for {count} proxies',
       batchTestFailed: 'Batch test failed',

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -56,6 +57,7 @@ const (
 	googleRPCTypeErrorInfo                = "type.googleapis.com/google.rpc.ErrorInfo"
 	googleRPCReasonModelCapacityExhausted = "MODEL_CAPACITY_EXHAUSTED"
 	googleRPCReasonRateLimitExceeded      = "RATE_LIMIT_EXCEEDED"
+	googleRPCReasonQuotaExhausted         = "QUOTA_EXHAUSTED"
 
 	// 单账号 503 退避重试：Service 层原地重试的最大次数
 	// 在 handleSmartRetry 中，对于 shouldRateLimitModel（长延迟 ≥ 7s）的情况，
@@ -73,6 +75,36 @@ const (
 	// MODEL_CAPACITY_EXHAUSTED 全局去重：重试全部失败后的 cooldown 时间
 	antigravityModelCapacityCooldown = 10 * time.Second
 )
+
+const antigravityRetryErrorBodyLimit = 64 << 10
+
+func readAntigravityRetryErrorBody(resp *http.Response) ([]byte, bool) {
+	if resp == nil || resp.Body == nil {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, antigravityRetryErrorBodyLimit+1))
+	if len(body) > antigravityRetryErrorBodyLimit {
+		return body[:antigravityRetryErrorBodyLimit], false
+	}
+	return body, err == nil
+}
+
+func bufferedAntigravityRetryResponse(resp *http.Response, body []byte) *http.Response {
+	header := resp.Header.Clone()
+	header.Del("Content-Length")
+	header.Del("Transfer-Encoding")
+	return &http.Response{
+		Status:        resp.Status,
+		StatusCode:    resp.StatusCode,
+		Proto:         resp.Proto,
+		ProtoMajor:    resp.ProtoMajor,
+		ProtoMinor:    resp.ProtoMinor,
+		Header:        header,
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       resp.Request,
+	}
+}
 
 // antigravityPassthroughErrorMessages 透传给客户端的错误消息白名单（小写）
 // 匹配时使用 strings.Contains，无需完全匹配
@@ -200,7 +232,7 @@ type smartRetryResult struct {
 // 将 429/503 限流处理逻辑抽取为独立函数，减少 antigravityRetryLoop 的复杂度
 func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParams, resp *http.Response, respBody []byte, baseURL string, urlIdx int, availableURLs []string) *smartRetryResult {
 	// "Resource has been exhausted" 是 URL 级别限流，切换 URL（仅 429）
-	if resp.StatusCode == http.StatusTooManyRequests && isURLLevelRateLimit(respBody) && urlIdx < len(availableURLs)-1 {
+	if resp.StatusCode == http.StatusTooManyRequests && urlIdx < len(availableURLs)-1 && isURLLevelRateLimit(respBody) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (429): %s -> %s", p.prefix, baseURL, availableURLs[urlIdx+1])
 		return &smartRetryResult{action: smartRetryActionContinueURL}
 	}
@@ -212,6 +244,9 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 	// 判断是否触发智能重试
 	shouldSmartRetry, shouldRateLimitModel, waitDuration, modelName, isModelCapacityExhausted := shouldTriggerAntigravitySmartRetry(p.account, respBody)
+	if shouldRateLimitModel && modelName == "" {
+		modelName = resolveFinalAntigravityModelKey(p.ctx, p.account, p.requestedModel)
+	}
 
 	// AI Credits 超量请求：
 	// 仅在上游明确返回免费配额耗尽时才允许切换到 credits。
@@ -271,6 +306,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 	if shouldSmartRetry {
 		var lastRetryResp *http.Response
 		var lastRetryBody []byte
+		var lastRetryBodyComplete bool
 
 		// MODEL_CAPACITY_EXHAUSTED 使用独立的重试参数（60 次，固定 1s 间隔）
 		maxAttempts := antigravitySmartRetryMaxAttempts
@@ -298,6 +334,8 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 		}
 
+		rateLimitDuration := waitDuration
+		var quotaResponse *http.Response
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			log.Printf("%s status=%d oauth_smart_retry attempt=%d/%d delay=%v model=%s account=%d",
 				p.prefix, resp.StatusCode, attempt, maxAttempts, waitDuration, modelName, p.account.ID)
@@ -350,21 +388,39 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 			lastRetryResp = retryResp
 			if retryResp != nil {
-				lastRetryBody, _ = io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
+				lastRetryBody, lastRetryBodyComplete = readAntigravityRetryErrorBody(retryResp)
 				_ = retryResp.Body.Close()
 			}
 
-			// 解析新的重试信息，用于下次重试的等待时间（MODEL_CAPACITY_EXHAUSTED 使用固定循环，跳过）
-			if !isModelCapacityExhausted && attempt < maxAttempts && lastRetryBody != nil {
-				newShouldRetry, _, newWaitDuration, _, _ := shouldTriggerAntigravitySmartRetry(p.account, lastRetryBody)
-				if newShouldRetry && newWaitDuration > 0 {
-					waitDuration = newWaitDuration
+			if retryResp.StatusCode == http.StatusTooManyRequests {
+				info := parseAntigravitySmartRetryInfo(lastRetryBody)
+				if info != nil && info.IsQuotaExhausted && (info.ModelName == "" || info.ModelName == modelName) &&
+					lastRetryBodyComplete {
+					quotaResponse = bufferedAntigravityRetryResponse(retryResp, lastRetryBody)
+					if info.HasRetryDelay || isModelCapacityExhausted {
+						rateLimitDuration = info.RetryDelay
+					}
+					break
+				}
+				if !isModelCapacityExhausted && info != nil && !info.IsQuotaExhausted && info.ModelName == modelName {
+					if info.HasRetryDelay {
+						rateLimitDuration = info.RetryDelay
+					}
+					if info.RetryDelay >= antigravityRateLimitThreshold {
+						break
+					}
+					waitDuration = info.RetryDelay
+					if waitDuration < antigravitySmartRetryMinWait {
+						waitDuration = antigravitySmartRetryMinWait
+					}
 				}
 			}
 		}
 
 		// 所有重试都失败
-		rateLimitDuration := waitDuration
+		if err := p.ctx.Err(); err != nil {
+			return &smartRetryResult{action: smartRetryActionBreakWithResp, err: err}
+		}
 		if rateLimitDuration <= 0 {
 			rateLimitDuration = antigravityDefaultRateLimitDuration
 		}
@@ -375,7 +431,7 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 		// MODEL_CAPACITY_EXHAUSTED：模型容量不足，切换账号无意义
 		// 直接返回上游错误响应，不设置模型限流，不切换账号
-		if isModelCapacityExhausted {
+		if isModelCapacityExhausted && quotaResponse == nil {
 			// 设置 cooldown，让后续请求快速失败，避免重复重试
 			if modelName != "" {
 				modelCapacityExhaustedMu.Lock()
@@ -396,7 +452,9 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 		// 单账号 503 退避重试模式：智能重试耗尽后不设限流、不切换账号，
 		// 直接返回 503 让 Handler 层的单账号退避循环做最终处理。
-		if resp.StatusCode == http.StatusServiceUnavailable && isSingleAccountRetry(p.ctx) {
+		if quotaResponse != nil {
+			resp = quotaResponse
+		} else if resp.StatusCode == http.StatusServiceUnavailable && isSingleAccountRetry(p.ctx) {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d smart_retry_exhausted_single_account attempts=%d model=%s account=%d body=%s (return 503 directly)",
 				p.prefix, resp.StatusCode, antigravitySmartRetryMaxAttempts, modelName, p.account.ID, truncateForLog(retryBody, 200))
 			return &smartRetryResult{
@@ -479,6 +537,7 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 
 	var lastRetryResp *http.Response
 	var lastRetryBody []byte
+	var lastRetryBodyComplete bool
 	totalWaited := time.Duration(0)
 
 	for attempt := 1; attempt <= antigravitySingleAccountSmartRetryMaxAttempts; attempt++ {
@@ -536,8 +595,18 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 			_ = lastRetryResp.Body.Close()
 		}
 		lastRetryResp = retryResp
-		lastRetryBody, _ = io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
+		lastRetryBody, lastRetryBodyComplete = readAntigravityRetryErrorBody(retryResp)
 		_ = retryResp.Body.Close()
+
+		if retryResp.StatusCode == http.StatusTooManyRequests {
+			if info := parseAntigravitySmartRetryInfo(lastRetryBody); info != nil && info.IsQuotaExhausted &&
+				lastRetryBodyComplete {
+				return &smartRetryResult{
+					action: smartRetryActionBreakWithResp,
+					resp:   bufferedAntigravityRetryResponse(retryResp, lastRetryBody),
+				}
+			}
+		}
 
 		// 解析新的重试信息，更新下次等待时间
 		if attempt < antigravitySingleAccountSmartRetryMaxAttempts && lastRetryBody != nil {
@@ -843,8 +912,11 @@ func shouldRetryAntigravityError(statusCode int) bool {
 func isURLLevelRateLimit(body []byte) bool {
 	// 快速检查：包含 "Resource has been exhausted" 且不包含 "capacity on this model"
 	bodyStr := string(body)
-	return strings.Contains(bodyStr, "Resource has been exhausted") &&
-		!strings.Contains(bodyStr, "capacity on this model")
+	if !strings.Contains(bodyStr, "Resource has been exhausted") || strings.Contains(bodyStr, "capacity on this model") {
+		return false
+	}
+	info := parseAntigravitySmartRetryInfo(body)
+	return info == nil || !info.IsQuotaExhausted
 }
 
 // isAntigravityConnectionError 判断是否为连接错误（网络超时、DNS 失败、连接拒绝）
@@ -1262,6 +1334,9 @@ func (s *AntigravityGatewayService) buildClaudeTestRequestWithPrompt(projectID, 
 
 func (s *AntigravityGatewayService) getClaudeTransformOptions(ctx context.Context) antigravity.TransformOptions {
 	opts := antigravity.DefaultTransformOptions()
+	if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(group) {
+		opts.EnableMCPXML = group.MCPXMLInject
+	}
 	if s.settingService == nil {
 		return opts
 	}
@@ -2776,6 +2851,8 @@ type antigravitySmartRetryInfo struct {
 	RetryDelay               time.Duration // 重试延迟时间
 	ModelName                string        // 限流的模型名称（如 "claude-sonnet-4-5"）
 	IsModelCapacityExhausted bool          // 是否为模型容量不足（MODEL_CAPACITY_EXHAUSTED）
+	IsQuotaExhausted         bool
+	HasRetryDelay            bool
 }
 
 // parseAntigravitySmartRetryInfo 解析 Google RPC RetryInfo 和 ErrorInfo 信息
@@ -2824,6 +2901,8 @@ func parseAntigravitySmartRetryInfo(body []byte) *antigravitySmartRetryInfo {
 	var modelName string
 	var hasRateLimitExceeded bool      // 429 需要此 reason
 	var hasModelCapacityExhausted bool // 503 需要此 reason
+	var hasQuotaExhausted bool
+	var quotaModelName string
 
 	for _, d := range details {
 		dm, ok := d.(map[string]any)
@@ -2835,9 +2914,11 @@ func parseAntigravitySmartRetryInfo(body []byte) *antigravitySmartRetryInfo {
 
 		// 从 ErrorInfo 提取模型名称和 reason
 		if atType == googleRPCTypeErrorInfo {
+			var detailModel string
 			if meta, ok := dm["metadata"].(map[string]any); ok {
 				if model, ok := meta["model"].(string); ok {
-					modelName = model
+					detailModel = strings.TrimSpace(model)
+					modelName = detailModel
 				}
 			}
 			// 检查 reason
@@ -2847,6 +2928,12 @@ func parseAntigravitySmartRetryInfo(body []byte) *antigravitySmartRetryInfo {
 				}
 				if reason == googleRPCReasonRateLimitExceeded {
 					hasRateLimitExceeded = true
+				}
+				if reason == googleRPCReasonQuotaExhausted {
+					hasQuotaExhausted = true
+					if detailModel != "" {
+						quotaModelName = detailModel
+					}
 				}
 			}
 			continue
@@ -2872,27 +2959,35 @@ func parseAntigravitySmartRetryInfo(body []byte) *antigravitySmartRetryInfo {
 	// 验证条件
 	// 情况1: RESOURCE_EXHAUSTED 需要有 RATE_LIMIT_EXCEEDED reason
 	// 情况2: UNAVAILABLE 需要有 MODEL_CAPACITY_EXHAUSTED reason
-	if isResourceExhausted && !hasRateLimitExceeded {
+	if isResourceExhausted && !hasRateLimitExceeded && !hasQuotaExhausted {
 		return nil
 	}
 	if isUnavailable && !hasModelCapacityExhausted {
 		return nil
 	}
 
-	// 必须有模型名才返回有效结果
-	if modelName == "" {
+	isQuotaExhausted := isResourceExhausted && hasQuotaExhausted
+	if isQuotaExhausted {
+		modelName = quotaModelName
+	}
+	// An account quota rejection can omit the model. The caller can use the
+	// resolved request model in this case.
+	if modelName == "" && !isQuotaExhausted {
 		return nil
 	}
 
 	// 如果上游未提供 retryDelay，使用默认限流时间
-	if retryDelay <= 0 {
+	hasRetryDelay := retryDelay > 0
+	if !hasRetryDelay {
 		retryDelay = antigravityDefaultRateLimitDuration
 	}
 
 	return &antigravitySmartRetryInfo{
 		RetryDelay:               retryDelay,
 		ModelName:                modelName,
-		IsModelCapacityExhausted: hasModelCapacityExhausted,
+		IsModelCapacityExhausted: isUnavailable && hasModelCapacityExhausted,
+		IsQuotaExhausted:         isQuotaExhausted,
+		HasRetryDelay:            hasRetryDelay,
 	}
 }
 
@@ -2922,7 +3017,7 @@ func shouldTriggerAntigravitySmartRetry(account *Account, respBody []byte) (shou
 	// RATE_LIMIT_EXCEEDED（账号级限流）：
 	// retryDelay >= 阈值：直接限流模型，不重试
 	// 注意：如果上游未提供 retryDelay，parseAntigravitySmartRetryInfo 已设置为默认 30s
-	if info.RetryDelay >= antigravityRateLimitThreshold {
+	if info.IsQuotaExhausted || info.RetryDelay >= antigravityRateLimitThreshold {
 		return false, true, info.RetryDelay, info.ModelName, false
 	}
 
@@ -2982,7 +3077,7 @@ func (s *AntigravityGatewayService) handleModelRateLimit(p *handleModelRateLimit
 	}
 
 	// RATE_LIMIT_EXCEEDED: < antigravityRateLimitThreshold: 等待后重试
-	if info.RetryDelay < antigravityRateLimitThreshold {
+	if !info.IsQuotaExhausted && info.RetryDelay < antigravityRateLimitThreshold {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d model_rate_limit_wait model=%s wait=%v",
 			p.prefix, p.statusCode, info.ModelName, info.RetryDelay)
 		return &handleModelRateLimitResult{
@@ -3289,6 +3384,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	usage := &ClaudeUsage{}
+	var geminiUsage geminiUsageSnapshot
 	var firstTokenMs *int
 
 	type scanEvent struct {
@@ -3437,7 +3533,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				payload = string(inner)
 
 				// 解析 usage
-				if u := extractGeminiUsage(inner); u != nil {
+				if u := geminiUsage.observe(inner); u != nil {
 					usage = u
 				}
 				var parsed map[string]any
@@ -3538,6 +3634,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
 	usage := &ClaudeUsage{}
+	var geminiUsage geminiUsageSnapshot
 	var firstTokenMs *int
 	var last map[string]any
 	var lastWithParts map[string]any
@@ -3647,7 +3744,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			last = parsed
 
 			// 提取 usage
-			if u := extractGeminiUsage(inner); u != nil {
+			if u := geminiUsage.observe(inner); u != nil {
 				usage = u
 			}
 
@@ -4035,6 +4132,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(resp *http.Respo
 
 	var firstTokenMs *int
 	var observedUsage *ClaudeUsage
+	var geminiUsage geminiUsageSnapshot
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
@@ -4143,8 +4241,8 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(resp *http.Respo
 				continue
 			}
 
-			if metadata, ok := parsed["usageMetadata"].(map[string]any); ok && len(metadata) > 0 {
-				observedUsage = extractGeminiUsage(inner)
+			if u := geminiUsage.observe(inner); u != nil {
+				observedUsage = u
 			}
 			if extractGeminiFinishReason(parsed) == "MALFORMED_FUNCTION_CALL" {
 				return nil, &antigravityStreamResult{usage: observedUsage, firstTokenMs: firstTokenMs, upstreamError: true}, antigravity.ErrMalformedFunctionCall
@@ -4197,6 +4295,10 @@ returnResponse:
 		finalResponse = mergeCollectedPartsToResponse(finalResponse, collectedParts)
 	}
 
+	if observedUsage != nil {
+		finalResponse["usageMetadata"] = geminiUsage.Metadata()
+	}
+
 	// 序列化为 JSON（Gemini 格式）
 	geminiBody, err := json.Marshal(finalResponse)
 	if err != nil {
@@ -4246,6 +4348,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 
 	var firstTokenMs *int
 	var observedUsage *ClaudeUsage
+	var geminiUsage geminiUsageSnapshot
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
@@ -4350,8 +4453,8 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 				firstTokenMs = &ms
 			}
 
-			if metadata, ok := parsed["usageMetadata"].(map[string]any); ok && len(metadata) > 0 {
-				observedUsage = extractGeminiUsage(inner)
+			if u := geminiUsage.observe(inner); u != nil {
+				observedUsage = u
 			}
 			if extractGeminiFinishReason(parsed) == "MALFORMED_FUNCTION_CALL" {
 				return &antigravityStreamResult{usage: observedUsage, firstTokenMs: firstTokenMs, upstreamError: true}, s.writeClaudeError(c, http.StatusBadGateway, "malformed_function_call", "Upstream returned an invalid tool call")
@@ -4394,6 +4497,10 @@ returnResponse:
 	// 将收集的所有 parts 合并到最终响应中
 	if len(collectedParts) > 0 {
 		finalResponse = mergeCollectedPartsToResponse(finalResponse, collectedParts)
+	}
+
+	if observedUsage != nil {
+		finalResponse["usageMetadata"] = geminiUsage.Metadata()
 	}
 
 	// 序列化为 JSON（Gemini 格式）

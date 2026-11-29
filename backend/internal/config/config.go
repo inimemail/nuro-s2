@@ -1094,7 +1094,8 @@ type GatewayConfig struct {
 	MaxSameAccountRetriesGemini *int `mapstructure:"max_same_account_retries_gemini"`
 
 	// Antigravity 429 fallback 限流时间（分钟），解析重置时间失败时使用
-	AntigravityFallbackCooldownMinutes int `mapstructure:"antigravity_fallback_cooldown_minutes"`
+	AntigravityFallbackCooldownMinutes   int  `mapstructure:"antigravity_fallback_cooldown_minutes"`
+	AntigravityGeminiOmitIncludeThoughts bool `mapstructure:"antigravity_gemini_omit_include_thoughts"`
 
 	// Scheduling: 账号调度相关配置
 	Scheduling GatewaySchedulingConfig `mapstructure:"scheduling"`
@@ -2811,6 +2812,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.image_tasks.max_unfinished_tasks", 100000)
 	viper.SetDefault("gateway.image_tasks.cleanup_batch_size", 1000)
 	viper.SetDefault("gateway.antigravity_fallback_cooldown_minutes", 1)
+	viper.SetDefault("gateway.antigravity_gemini_omit_include_thoughts", false)
 	viper.SetDefault("gateway.antigravity_extra_retries", 10)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
 	viper.SetDefault("gateway.upstream_response_read_max_bytes", DefaultUpstreamResponseReadMaxBytes)
