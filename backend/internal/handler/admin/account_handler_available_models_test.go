@@ -40,11 +40,13 @@ func setupAvailableModelsRouter(adminSvc service.AdminService) *gin.Engine {
 }
 
 type syncUpstreamHTTPUpstream struct {
-	resp *http.Response
-	err  error
+	resp    *http.Response
+	err     error
+	request *http.Request
 }
 
 func (u *syncUpstreamHTTPUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	u.request = req
 	if u.err != nil {
 		return nil, u.err
 	}
@@ -72,7 +74,54 @@ func setupSyncUpstreamModelsRouter(adminSvc service.AdminService, upstream servi
 	)
 	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, accountTestSvc, nil, nil, nil, nil, nil)
 	router.POST("/api/v1/admin/accounts/:id/models/sync-upstream", handler.SyncUpstreamModels)
+	router.POST("/api/v1/admin/accounts/models/sync-upstream-preview", handler.SyncUpstreamModelsPreview)
 	return router
+}
+
+func TestAccountHandlerSyncUpstreamModelsPreviewUsesDraftConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload string
+		wantURL string
+	}{
+		{
+			name:    "Anthropic bearer and headers",
+			payload: `{"platform":"anthropic","type":"apikey","base_url":"https://relay.example/v1","api_key":"fixture","anthropic_apikey_auth_scheme":"authorization_bearer","header_override_enabled":true,"header_overrides":{"X-Fixture":"enabled"}}`,
+			wantURL: "https://relay.example/v1/models",
+		},
+		{
+			name:    "adaptive Command Code chat endpoint and headers",
+			payload: `{"platform":"command_code","type":"apikey","base_url":"https://legacy.example/v1","api_protocol":"adaptive","api_base_urls":{"chat_completions":"https://chat.example/v1"},"api_key":"fixture","header_override_enabled":true,"header_overrides":{"X-Fixture":"enabled"}}`,
+			wantURL: "https://chat.example/v1/models",
+		},
+		{
+			name:    "invalid header rejected before contacting upstream",
+			payload: `{"platform":"anthropic","type":"apikey","base_url":"https://relay.example/v1","api_key":"fixture","header_override_enabled":true,"header_overrides":{"Host":"invalid"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &syncUpstreamHTTPUpstream{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture-model"}]}`)),
+			}}
+			router := setupSyncUpstreamModelsRouter(newStubAdminService(), upstream)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/models/sync-upstream-preview", strings.NewReader(tc.payload))
+			router.ServeHTTP(rec, req)
+			if tc.wantURL == "" {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Nil(t, upstream.request)
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "fixture-model")
+			require.NotNil(t, upstream.request)
+			require.Equal(t, tc.wantURL, upstream.request.URL.String())
+			require.Equal(t, "Bearer fixture", upstream.request.Header.Get("Authorization"))
+			require.Empty(t, upstream.request.Header.Get("X-Api-Key"))
+			require.Equal(t, []string{"enabled"}, upstream.request.Header["x-fixture"])
+		})
+	}
 }
 
 func TestAccountHandlerGetAvailableModels_OpenAIOAuthUsesExplicitModelMapping(t *testing.T) {

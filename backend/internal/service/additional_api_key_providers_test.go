@@ -42,6 +42,37 @@ func TestAdditionalProviderProtocolAndPlatformIsolation(t *testing.T) {
 	require.Equal(t, APIProtocolChatCompletions, account.additionalProviderProtocol("vendor/model", APIProtocolResponses))
 }
 
+func TestCommandCodeFixedProtocolAndMultipleRuleProtocols(t *testing.T) {
+	account := &Account{Platform: PlatformCommandCode, Type: AccountTypeAPIKey, Credentials: map[string]any{
+		"api_key": "fixture", "api_protocol": APIProtocolAdaptive,
+		"api_base_urls": map[string]any{
+			APIProtocolChatCompletions: "https://chat.example/v1",
+			APIProtocolAnthropic:       "https://messages.example/v1",
+			APIProtocolResponses:       "https://responses.example/v1",
+		},
+		"protocol_rules": []any{map[string]any{
+			"pattern": "fixture-*", "protocol": APIProtocolResponses,
+			"protocols": []any{APIProtocolResponses, APIProtocolChatCompletions},
+		}},
+	}}
+	require.NoError(t, validateAdditionalProviderAccount(account))
+	require.Equal(t, APIProtocolChatCompletions, account.additionalProviderProtocol("fixture-model", APIProtocolChatCompletions))
+	require.Equal(t, APIProtocolResponses, account.additionalProviderProtocol("fixture-model", APIProtocolAnthropic))
+	require.Equal(t, APIProtocolAnthropic, account.additionalProviderProtocol("anthropic/claude-existing", APIProtocolResponses))
+	require.Equal(t, APIProtocolResponses, account.additionalProviderProtocol("openai/gpt-existing", APIProtocolResponses))
+	require.Equal(t, "https://messages.example", account.GetAnthropicProtocolBaseURL())
+	require.Equal(t, "https://responses.example/v1", account.additionalProviderBaseURL(APIProtocolResponses))
+	require.NoError(t, NormalizeOpenCodeProtocolRulesCredentials(account.Credentials))
+	require.Equal(t, APIProtocolChatCompletions, account.additionalProviderProtocol("fixture-model", APIProtocolChatCompletions))
+	account.Credentials["api_protocol"] = APIProtocolAnthropic
+	account.Credentials["base_url"] = "https://pinned.example/v1"
+	require.Equal(t, APIProtocolAnthropic, account.additionalProviderProtocol("fixture-model", APIProtocolResponses))
+	require.Equal(t, "https://pinned.example", account.GetAnthropicProtocolBaseURL())
+	require.Empty(t, account.additionalProviderOfficialHost())
+	account.Platform = PlatformCline
+	require.Error(t, validateAdditionalProviderAccount(account))
+}
+
 func TestAdditionalProviderClineWalletIsolation(t *testing.T) {
 	account := &Account{
 		Platform: PlatformCline, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,

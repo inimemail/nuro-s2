@@ -67,7 +67,7 @@ import type { UpstreamGroupPreview } from '@/api/admin/accounts'
 import Icon from '@/components/icons/Icon.vue'
 import { extractApiErrorCode } from '@/utils/apiError'
 
-const props = defineProps<{ accountId: number; name: string; notes?: string | null; disabled?: boolean }>()
+const props = defineProps<{ accountId: number; name: string; notes?: string | null; disabled?: boolean; readOnOpen?: boolean }>()
 const emit = defineEmits<{ fill: [field: 'name' | 'notes', value: string] }>()
 const { t } = useI18n()
 
@@ -115,6 +115,9 @@ function fillField(field: 'name' | 'notes', value: string) {
   if (!props.disabled && value !== props[field]) emit('fill', field, value)
 }
 
-watch(() => props.accountId, reset, { flush: 'sync' })
+watch(() => [props.accountId, props.readOnOpen] as const, () => {
+  reset()
+  if (props.readOnOpen) void readGroup()
+}, { immediate: true })
 onBeforeUnmount(reset)
 </script>

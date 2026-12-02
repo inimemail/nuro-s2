@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -62,6 +63,10 @@ func (s *UpstreamBillingProbeService) PreviewGroup(ctx context.Context, accountI
 	if isOfficialUpstreamBillingPreviewTarget(baseURL, target.Hostname()) {
 		return BillingGroupInfo{}, nil
 	}
+	return s.readUpstreamBillingGroup(ctx, account, target)
+}
+
+func (s *UpstreamBillingProbeService) readUpstreamBillingGroup(ctx context.Context, account *Account, target *url.URL) (BillingGroupInfo, error) {
 	reply, err := s.fetchBilling(ctx, account, true)
 	if ctx.Err() != nil {
 		return BillingGroupInfo{}, errUpstreamGroupPreviewFailed
@@ -79,6 +84,48 @@ func (s *UpstreamBillingProbeService) PreviewGroup(ctx context.Context, accountI
 	info.Name = filterUpstreamBillingGroupText(info.Name, account, target)
 	info.Description = filterUpstreamBillingGroupText(info.Description, account, target)
 	return info, nil
+}
+
+type upstreamBillingGroupWriter interface {
+	UpdateUpstreamBillingGroup(context.Context, *Account, *UpstreamBillingProbeSnapshot, BillingGroupInfo) error
+}
+
+func (s *UpstreamBillingProbeService) syncUpstreamBillingGroup(ctx context.Context, account *Account, snapshot *UpstreamBillingProbeSnapshot) {
+	target := upstreamBillingGroupSyncTarget(account)
+	writer, ok := s.accountRepo.(upstreamBillingGroupWriter)
+	if target == nil || !ok {
+		return
+	}
+	// Publish billing and scheduler state before reading optional metadata.
+	// Use the preview slots so slow relays cannot occupy every billing probe slot.
+	select {
+	case s.groupPreviewSlots <- struct{}{}:
+		defer func() { <-s.groupPreviewSlots }()
+	default:
+		return
+	}
+	groupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	group, err := s.readUpstreamBillingGroup(groupCtx, account, target)
+	if err == nil && (group.Name != "" || group.Description != "") {
+		_ = writer.UpdateUpstreamBillingGroup(groupCtx, account, snapshot, group)
+	}
+}
+
+func upstreamBillingGroupSyncTarget(account *Account) *url.URL {
+	if account == nil || !account.IsUpstreamBillingProbeEnabled() || account.IsCredentialShadow() || account.IsImagePoolMode() {
+		return nil
+	}
+	if enabled, _ := account.Extra[UpstreamBillingGroupSyncExtraKey].(bool); !enabled {
+		return nil
+	}
+	baseURL := strings.TrimSpace(account.GetCredential("base_url"))
+	target, err := url.Parse(baseURL)
+	if err != nil || target.Hostname() == "" || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
+		isOfficialUpstreamBillingPreviewTarget(baseURL, target.Hostname()) {
+		return nil
+	}
+	return target
 }
 
 func isOfficialUpstreamBillingPreviewTarget(baseURL, hostname string) bool {

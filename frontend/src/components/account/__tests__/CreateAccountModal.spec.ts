@@ -89,6 +89,7 @@ const BaseDialogStub = defineComponent({
 const ModelWhitelistSelectorStub = defineComponent({
   name: 'ModelWhitelistSelector',
   props: {
+    syncCredentials: Object,
     modelValue: {
       type: Array,
       default: () => []
@@ -178,12 +179,27 @@ describe('CreateAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('saves the upstream request ID with an API key account', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="platform-button-cline"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-tour="account-form-name"]').setValue('Cline relay')
+    await wrapper.get('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]').setValue('fixture-key')
+    await wrapper.get('[data-testid="upstream-request-id-header"]').setValue('X-Relay-Request-ID')
+    await wrapper.get('#create-account-form').trigger('submit')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+      extra: expect.objectContaining({ upstream_request_id_header: 'X-Relay-Request-ID' })
+    }))
+    wrapper.unmount()
+  })
+
   it('clears the previous provider key on switching and keeps all platform choices', async () => {
     const wrapper = mountModal()
     const picker = wrapper.get('[data-tour="account-form-platform"]')
     expect(picker.findAll('button').map(button => button.text())).toEqual([
-      'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok', 'TypeSafe', 'Kimi', 'Zhipu',
-      'DeepSeek', 'MiniMax', 'OpenCode Go', 'Command Code', 'Cline'
+      'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok', 'TypeSafe / Jev', 'Kimi', 'Zhipu GLM',
+      'DeepSeek', 'MiniMax', 'OpenCode', 'Command Code', 'Cline'
     ])
     await picker.findAll('button').find(button => button.text() === 'Command Code')!.trigger('click')
     const password = () => wrapper.get<HTMLInputElement>('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]')
@@ -192,6 +208,30 @@ describe('CreateAccountModal', () => {
     expect(password().element.value).toBe('')
     expect(picker.get('[aria-pressed="true"]').text()).toBe('Cline')
     expect(wrapper.findAll('details summary').some(summary => summary.text() === 'admin.accounts.openCode.rules')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('saves a pinned Command Code protocol with independent endpoints', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="platform-button-command_code"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="provider-endpoint-chat_completions"]').setValue('https://chat.example/v1')
+    await wrapper.get('[data-testid="provider-endpoint-responses"]').setValue('https://responses.example/v1')
+    await wrapper.get('[data-testid="provider-protocol-responses"]').trigger('click')
+    expect(wrapper.find('[data-testid="provider-endpoint-anthropic"]').exists()).toBe(false)
+    await wrapper.get('input[data-tour="account-form-name"]').setValue('Command Code')
+    await wrapper.get('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]').setValue('fixture-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.lastCall?.[0]?.credentials).toMatchObject({
+      api_protocol: 'responses',
+      base_url: 'https://responses.example/v1',
+      api_base_urls: {
+        chat_completions: 'https://chat.example/v1',
+        anthropic: 'https://api.commandcode.ai/provider',
+        responses: 'https://responses.example/v1'
+      }
+    })
     wrapper.unmount()
   })
 
@@ -207,6 +247,12 @@ describe('CreateAccountModal', () => {
     await wrapper.get('input[data-tour="account-form-name"]').setValue('Anthropic Bearer Key')
     await wrapper.get('input[placeholder="sk-ant-..."]').setValue('sk-ant-test')
     await wrapper.get('[data-testid="anthropic-apikey-auth-scheme-select"]').setValue('authorization_bearer')
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('syncCredentials')).toMatchObject({
+      platform: 'anthropic',
+      type: 'apikey',
+      api_key: 'sk-ant-test',
+      anthropic_apikey_auth_scheme: 'authorization_bearer'
+    })
     await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
 
@@ -272,7 +318,7 @@ describe('CreateAccountModal', () => {
   it('uses the TypeSafe base URL and API key defaults', async () => {
     const wrapper = mountModal()
 
-    await wrapper.findAll('button').find((button) => button.text().trim() === 'TypeSafe')!.trigger('click')
+    await wrapper.get('[data-testid="platform-button-typesafe"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('input[placeholder="https://api.typesafe.ai"]')).toBeTruthy()

@@ -61,6 +61,10 @@ func validateAdditionalProviderAccount(account *Account) error {
 	if account.additionalProviderAPIKey() == "" {
 		return infraerrors.BadRequest("INVALID_PROVIDER_ACCOUNT", "This platform requires an API Key account with a nonempty key")
 	}
+	if mode := strings.TrimSpace(account.GetCredential("api_protocol")); mode != "" && mode != APIProtocolAdaptive &&
+		mode != APIProtocolChatCompletions && (account.Platform != PlatformCommandCode || !isNativeProviderProtocol(mode)) {
+		return infraerrors.BadRequest("INVALID_PROVIDER_PROTOCOL", "The platform does not support this protocol")
+	}
 	if rules := account.Credentials[openCodeGoProtocolRulesKey]; account.Platform == PlatformCommandCode && rules != nil {
 		if _, err := parseOpenCodeProtocolRules(rules); err != nil {
 			return infraerrors.BadRequest("INVALID_PROVIDER_PROTOCOL_RULES", err.Error())
@@ -79,11 +83,21 @@ func (a *Account) additionalProviderAPIKey() string {
 func (a *Account) additionalProviderBaseURL(protocol string) string {
 	base := strings.TrimRight(strings.TrimSpace(a.GetCredential("base_url")), "/")
 	if a.Platform == PlatformCommandCode {
+		mode := strings.TrimSpace(a.GetCredential("api_protocol"))
+		if mode == protocol && base != "" {
+			if protocol == APIProtocolAnthropic {
+				return strings.TrimSuffix(base, "/v1")
+			}
+			return base
+		}
 		if configured := strings.TrimRight(strings.TrimSpace(cnStringMap(a.Credentials["api_base_urls"])[protocol]), "/"); configured != "" {
 			if protocol == APIProtocolAnthropic {
 				return strings.TrimSuffix(configured, "/v1")
 			}
 			return configured
+		}
+		if isNativeProviderProtocol(mode) && additionalProviderOfficialHost(a.Platform, base) != "" {
+			base = ""
 		}
 	}
 	if a.Platform == PlatformCline {
@@ -106,11 +120,14 @@ func (a *Account) additionalProviderBaseURL(protocol string) string {
 
 func (a *Account) additionalProviderProtocol(model, inbound string) string {
 	if a.Platform == PlatformCommandCode {
+		if protocol := strings.TrimSpace(a.GetCredential("api_protocol")); isNativeProviderProtocol(protocol) {
+			return protocol
+		}
 		if rawRules := a.Credentials[openCodeGoProtocolRulesKey]; rawRules != nil {
 			if rules, err := parseOpenCodeProtocolRules(rawRules); err == nil {
 				for _, rule := range rules {
 					if openCodePatternMatches(rule.Pattern, model) {
-						return rule.Protocol
+						return rule.selectProtocol(inbound)
 					}
 				}
 			}

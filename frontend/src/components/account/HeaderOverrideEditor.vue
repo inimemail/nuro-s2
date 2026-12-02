@@ -45,6 +45,8 @@
     {{ t('admin.accounts.headerOverride.fillTemplate') }}
   </button>
 
+  <HeaderOverrideJsonTools :rows="rows" @update:rows="emit('update:rows', $event)" />
+
   <p class="text-xs text-gray-500 dark:text-gray-400">
     {{ t('admin.accounts.headerOverride.emptyValueHint') }}
   </p>
@@ -52,6 +54,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { getHeaderOverrideTemplate, type HeaderOverrideRow } from './credentialsBuilder'

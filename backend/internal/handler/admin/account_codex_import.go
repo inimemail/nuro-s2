@@ -140,6 +140,10 @@ func (h *AccountHandler) ImportCodexSession(c *gin.Context) {
 		return
 	}
 
+	if err := service.ValidateUpstreamRequestIDHeaderExtra(req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	entries, err := parseCodexSessionImportEntries(req)
 	if err != nil {
 		response.BadRequest(c, err.Error())

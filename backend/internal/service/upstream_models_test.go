@@ -160,6 +160,50 @@ func TestBuildUpstreamModelsRequestsForAPIKeyAccounts(t *testing.T) {
 	require.Equal(t, "antigravity-key", antigravityReq.Header.Get("x-api-key"))
 }
 
+func TestBuildUpstreamModelsRequestsUseFixedProviderProtocol(t *testing.T) {
+	t.Parallel()
+	svc := &AccountTestService{cfg: upstreamModelSyncTestConfig()}
+	for _, test := range []struct {
+		platform, protocol, url string
+	}{
+		{PlatformCommandCode, APIProtocolAnthropic, "https://active.example/v1/models"},
+		{PlatformCommandCode, APIProtocolResponses, "https://active.example/v1/models"},
+		{PlatformKimi, APIProtocolAnthropic, "https://active.example/v1/models"},
+		{PlatformDeepSeek, APIProtocolResponses, "https://active.example/v1/models"},
+	} {
+		t.Run(test.platform+"/"+test.protocol, func(t *testing.T) {
+			account := &Account{Platform: test.platform, Type: AccountTypeAPIKey, Credentials: map[string]any{
+				"api_key": "fixture-key", "api_protocol": test.protocol, "base_url": "https://active.example",
+				"api_base_urls": map[string]string{APIProtocolChatCompletions: "https://inactive.example/v1"},
+			}}
+			req, err := svc.buildUpstreamModelsRequest(context.Background(), account)
+			require.NoError(t, err)
+			require.Equal(t, test.url, req.URL.String())
+			require.True(t, HTTPUpstreamRedirectsDisabled(req.Context()))
+			if test.protocol == APIProtocolAnthropic {
+				require.Equal(t, "fixture-key", req.Header.Get("x-api-key"))
+				require.Empty(t, req.Header.Get("Authorization"))
+				require.Equal(t, "2023-06-01", req.Header.Get("anthropic-version"))
+			} else {
+				require.Equal(t, "Bearer fixture-key", req.Header.Get("Authorization"))
+			}
+		})
+	}
+}
+
+func TestFetchUpstreamSupportedModelsRejectsUnresolvedProviderProxy(t *testing.T) {
+	t.Parallel()
+	proxyID := int64(7)
+	upstream := &httpUpstreamRecorder{}
+	svc := &AccountTestService{cfg: upstreamModelSyncTestConfig(), httpUpstream: upstream}
+	_, err := svc.FetchUpstreamSupportedModels(context.Background(), &Account{
+		Platform: PlatformCommandCode, Type: AccountTypeAPIKey, ProxyID: &proxyID,
+		Credentials: map[string]any{"api_key": "fixture-key"},
+	})
+	require.ErrorContains(t, err, "Account proxy is unavailable")
+	require.Nil(t, upstream.lastReq)
+}
+
 func TestBuildAntigravityAPIKeyModelsRequestRejectsOfficialCloudCodeBase(t *testing.T) {
 	t.Parallel()
 

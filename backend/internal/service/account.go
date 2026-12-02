@@ -1803,6 +1803,9 @@ func (a *Account) IsAnthropicUpstreamStrongIsolationEnabled() bool {
 }
 
 func (a *Account) MatchesOpenAIImagePoolRequest(ctx context.Context, requestedModel string, requiredImageCapability OpenAIImagesCapability) bool {
+	if !a.supportsOpenAIImageAccountSize(ctx) {
+		return false
+	}
 	if a != nil && requiredImageCapability != "" && isGeminiCompatibleImageModel(a.GetMappedModel(requestedModel)) && a.Type != AccountTypeAPIKey {
 		return false
 	}

@@ -774,6 +774,7 @@ var ProviderSet = wire.NewSet(
 	ProvideGrokQuotaService,
 	ProvideCNProviderQuotaService,
 	ProvideOpenCodeGoUsageService,
+	ProvideClaudeResetCreditService,
 	ProvideCNProviderBalanceService,
 	ProvideClaudeTokenProvider,
 	NewAntigravityGatewayService,
@@ -920,4 +921,10 @@ func ProvideRequestBodyBudget(cfg *config.Config) *pkghttputil.BodyBudget {
 		return nil
 	}
 	return pkghttputil.NewBodyBudget(cfg.Server.RequestBodyMemoryBudget)
+}
+
+func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeTokenProvider, proxies ProxyRepository, idem *IdempotencyCoordinator, locks LeaderLockCache) *ClaudeResetCreditService {
+	svc := NewClaudeResetCreditService(accounts, tokens, proxies)
+	svc.ConfigureRedemption(idem, locks)
+	return svc
 }

@@ -95,14 +95,15 @@ func TestGrokCatalogDiagnosticsAreSourceAndTimeBounded(t *testing.T) {
 	result := BuildGrokCatalogDiagnostics(account, now)
 	require.Equal(t, "success", result.Status)
 	require.Equal(t, []GrokModelDiagnostic{
-		{Model: "absent", Status: "not_listed"}, {Model: "alias", Status: "unverifiable"},
-		{Model: "image", Status: "out_of_scope"}, {Model: "listed", Status: "listed"},
+		{Model: "absent", Target: "grok-absent", Status: "not_listed"}, {Model: "alias", Target: "custom", Status: "unverifiable"},
+		{Model: "image", Target: "grok-image", Status: "out_of_scope"}, {Model: "listed", Target: "grok-listed", Status: "listed"},
 	}, result.Models)
 	require.Equal(t, "stale", BuildGrokCatalogDiagnostics(account, now.Add(25*time.Hour)).Status)
 	account.Credentials["base_url"] = "https://changed.example.test/v1"
 	result = BuildGrokCatalogDiagnostics(account, now)
 	require.Equal(t, "source_changed", result.Status)
 	require.Zero(t, result.CatalogCount)
+	require.Equal(t, []string{"grok-listed"}, result.CatalogModels)
 	for _, model := range result.Models {
 		require.NotEqual(t, "listed", model.Status)
 		require.NotEqual(t, "not_listed", model.Status)

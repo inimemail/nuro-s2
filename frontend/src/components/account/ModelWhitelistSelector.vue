@@ -168,12 +168,8 @@ const props = defineProps<{
   platforms?: string[]
   accountId?: number
   syncActive?: boolean
-  syncCredentials?: {
-    platform: string
-    type: string
-    base_url?: string
-    api_key: string
-  }
+  syncCredentials?: SyncUpstreamPreviewParams
+  syncPreviewError?: string
 }>()
 
 const emit = defineEmits<{
@@ -205,7 +201,10 @@ const normalizedPlatforms = computed(() => {
   )
 })
 
-const upstreamSyncPlatforms = new Set(['anthropic', 'openai', 'gemini', 'antigravity', 'command_code', 'cline'])
+const upstreamSyncPlatforms = new Set([
+  'anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu',
+  'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'
+])
 const canSyncUpstream = computed(() => {
   if (props.accountId) {
     if (normalizedPlatforms.value.length === 0) return true
@@ -302,7 +301,11 @@ const invalidateUpstreamSync = () => {
   isSyncingUpstream.value = false
   pendingUpstreamModels.value = []
 }
-watch(() => [props.accountId, props.platform, props.platforms, props.syncActive, props.syncCredentials], invalidateUpstreamSync, { deep: true, flush: 'sync' })
+watch(
+  () => [props.accountId, props.platform, props.platforms, props.syncActive, props.syncCredentials, props.syncPreviewError],
+  invalidateUpstreamSync,
+  { deep: true, flush: 'sync' }
+)
 onBeforeUnmount(invalidateUpstreamSync)
 
 const applyUpstreamModels = (models = pendingUpstreamModels.value) => {
@@ -323,6 +326,10 @@ const applyUpstreamModels = (models = pendingUpstreamModels.value) => {
 const syncUpstreamModels = async () => {
   if (isSyncingUpstream.value || props.syncActive === false) return
   if (!props.accountId && !props.syncCredentials) return
+  if (!props.accountId && props.syncPreviewError) {
+    appStore.showError(props.syncPreviewError)
+    return
+  }
   const generation = ++syncGeneration
   const controller = new AbortController()
   syncController = controller

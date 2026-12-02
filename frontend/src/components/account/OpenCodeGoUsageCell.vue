@@ -1,5 +1,6 @@
 <template>
-  <div v-if="eligible" class="w-48 max-w-full rounded-lg border border-gray-200/80 bg-gray-50/70 p-2.5 dark:border-dark-600 dark:bg-dark-800/50">
+  <div v-if="eligible" class="max-w-full rounded-lg border border-gray-200/80 bg-gray-50/70 dark:border-dark-600 dark:bg-dark-800/50"
+    :class="expanded ? 'w-full p-4' : 'w-48 p-2.5'">
     <div class="mb-2 flex items-center justify-between gap-2">
       <span class="text-[11px] font-semibold text-gray-700 dark:text-gray-200">OpenCode <span class="text-primary-600 dark:text-primary-400">Go</span></span>
       <button type="button" class="rounded-md p-1 text-gray-500 transition hover:bg-white hover:text-primary-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-40 dark:hover:bg-dark-700" :disabled="busy" :title="t('openCodeUsage.refresh')" :aria-label="t('openCodeUsage.refresh')" @click="run('refresh')">
@@ -19,7 +20,7 @@
     </div>
     <p class="mt-2 text-[9px] text-gray-400" :title="snapshot?.fetched_at ? formatTime(snapshot.fetched_at) : ''">{{ snapshot?.fetched_at ? t('openCodeUsage.updated', { time: formatTime(snapshot.fetched_at) }) : t('openCodeUsage.notFetched') }}</p>
     <p v-if="error || snapshot?.error" class="mt-2 break-words rounded-md bg-amber-50 px-2 py-1.5 text-[10px] leading-relaxed text-amber-700 dark:bg-amber-900/20 dark:text-amber-300" role="status">{{ error || snapshot?.error }}</p>
-    <details class="mt-2 border-t border-gray-200 pt-2 text-[10px] dark:border-dark-600">
+    <details :open="expanded || undefined" class="mt-2 border-t border-gray-200 pt-2 text-[10px] dark:border-dark-600">
       <summary class="cursor-pointer text-gray-500 hover:text-primary-600 dark:text-gray-400">{{ t('openCodeUsage.preferences') }}<span v-if="state?.auto_refresh" class="ml-1 text-primary-600">· {{ t('openCodeUsage.auto') }}</span></summary>
       <div class="mt-2 space-y-2">
         <label class="flex items-center gap-2 text-gray-700 dark:text-gray-300"><input v-model="autoRefresh" type="checkbox" :disabled="busy || !state" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" />{{ t('openCodeUsage.accountAuto') }}</label>
@@ -44,7 +45,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { isOpenCodeUsageAccount, openCodeUsageAPI, type OpenCodeUsageState } from '@/api/admin/opencodeUsage'
 import type { Account } from '@/types'
-const props = defineProps<{ account: Account }>()
+const props = defineProps<{ account: Account; expanded?: boolean }>()
 const { t, locale } = useI18n()
 const eligible = computed(() => isOpenCodeUsageAccount(props.account))
 const state = ref<OpenCodeUsageState | null>(null)

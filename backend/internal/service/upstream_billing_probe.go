@@ -26,6 +26,7 @@ import (
 
 const (
 	UpstreamBillingProbeExtraKey           = "upstream_billing_probe"
+	UpstreamBillingGroupSyncExtraKey       = "upstream_billing_group_sync_enabled"
 	UpstreamBillingProbeEnabledExtraKey    = "upstream_billing_probe_enabled"
 	UpstreamBillingRateSyncEnabledExtraKey = "upstream_billing_rate_sync_enabled"
 	// ManualUpstreamMultiplierExtraKey is used only when the upstream probe has
@@ -740,6 +741,7 @@ func (s *UpstreamBillingProbeService) probe(ctx context.Context, account *Accoun
 			"new_rate_multiplier", *syncRate,
 		)
 	}
+	s.syncUpstreamBillingGroup(ctx, account, snapshot)
 	return snapshot, nil
 }
 

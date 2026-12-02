@@ -102,14 +102,16 @@ func (s *AccountTestService) persistGrokCatalog(ctx context.Context, account *Ac
 
 type GrokModelDiagnostic struct {
 	Model  string `json:"model"`
+	Target string `json:"target"`
 	Status string `json:"status"`
 }
 type GrokCatalogDiagnostics struct {
-	Status       string                `json:"status"`
-	AttemptedAt  time.Time             `json:"attempted_at"`
-	SucceededAt  *time.Time            `json:"succeeded_at,omitempty"`
-	CatalogCount int                   `json:"catalog_count"`
-	Models       []GrokModelDiagnostic `json:"models"`
+	Status        string                `json:"status"`
+	AttemptedAt   time.Time             `json:"attempted_at"`
+	SucceededAt   *time.Time            `json:"succeeded_at,omitempty"`
+	CatalogCount  int                   `json:"catalog_count"`
+	CatalogModels []string              `json:"catalog_models,omitempty"`
+	Models        []GrokModelDiagnostic `json:"models"`
 }
 
 // Pure projection: no token refresh, supplier request, DB write or background task.
@@ -121,6 +123,7 @@ func BuildGrokCatalogDiagnostics(account *Account, now time.Time) GrokCatalogDia
 	snapshot := decodeGrokCatalog(account.Extra[GrokModelCatalogExtraKey])
 	result.AttemptedAt = snapshot.AttemptedAt
 	result.SucceededAt = snapshot.SucceededAt
+	result.CatalogModels = snapshot.Models
 	valid := snapshot.Scope == GrokCatalogScope(account) && snapshot.SucceededAt != nil && !snapshot.SucceededAt.After(now) && now.Sub(*snapshot.SucceededAt) <= 24*time.Hour && !snapshot.AttemptedAt.After(now)
 	if valid {
 		result.Status = snapshot.Status
@@ -148,7 +151,7 @@ func BuildGrokCatalogDiagnostics(account *Account, now time.Time) GrokCatalogDia
 				state = "not_listed"
 			}
 		}
-		result.Models = append(result.Models, GrokModelDiagnostic{Model: requested, Status: state})
+		result.Models = append(result.Models, GrokModelDiagnostic{Model: requested, Target: target, Status: state})
 	}
 	sort.Slice(result.Models, func(i, j int) bool { return result.Models[i].Model < result.Models[j].Model })
 	return result

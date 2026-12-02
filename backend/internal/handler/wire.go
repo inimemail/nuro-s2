@@ -48,6 +48,7 @@ func ProvideAdminHandlers(
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	openCodeGoUsage *service.OpenCodeGoUsageService,
+	claudeResetCredits *service.ClaudeResetCreditService,
 	compositeRouteHandler *admin.CompositeRouteHandler,
 	cnProviderQuota *service.CNProviderQuotaService,
 	cnProviderBalance *service.CNProviderBalanceService,
@@ -56,6 +57,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	accountHandler.SetOllamaCloudUsageService(ollamaCloudUsage)
 	accountHandler.SetOpenCodeGoUsageService(openCodeGoUsage)
+	accountHandler.SetClaudeResetCreditService(claudeResetCredits)
 	accountHandler.SetCNProviderServices(cnProviderQuota, cnProviderBalance)
 	userHandler.SetStepUpServices(totpService, userService)
 	return &AdminHandlers{

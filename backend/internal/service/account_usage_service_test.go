@@ -393,7 +393,7 @@ func TestQueryOpenAIWhamUsagePassesThroughInvites(t *testing.T) {
 			t.Fatalf("chatgpt-account-id = %q, want chatgpt-acc", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"rate_limit_reset_credits":{"available_count":0},"invites":{"created":1,"limit":3,"redeemed":0,"pendingCount":1,"pendingEmails":["friend@example.com"],"slotsLeft":2}}`))
+		_, _ = w.Write([]byte(`{"credits":{"has_credits":true,"unlimited":false,"balance":"10.250"},"rate_limit_reset_credits":{"available_count":0},"invites":{"created":1,"limit":3,"redeemed":0,"pendingCount":1,"pendingEmails":["friend@example.com"],"slotsLeft":2}}`))
 	}))
 	defer upstream.Close()
 
@@ -417,6 +417,9 @@ func TestQueryOpenAIWhamUsagePassesThroughInvites(t *testing.T) {
 	if usagePath != "/usage" {
 		t.Fatalf("usage path = %q, want /usage", usagePath)
 	}
+	if usage.Credits == nil || usage.Credits.Balance == nil || *usage.Credits.Balance != "10.250" {
+		t.Fatalf("credits balance did not retain upstream decimal precision: %#v", usage.Credits)
+	}
 	if usage.Invites == nil {
 		t.Fatal("expected invites to be passed through")
 	}
@@ -431,7 +434,7 @@ func TestQueryOpenAIWhamUsagePassesThroughInvites(t *testing.T) {
 func TestQueryOpenAIWhamUsageNormalizesInviteSlotsLeft(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"rate_limit_reset_credits":{"available_count":0},"invites":{"created":1,"limit":3,"redeemed_count":0,"pending_count":1,"pending_emails":["friend@example.com"]}}`))
+		_, _ = w.Write([]byte(`{"credits":{"has_credits":true,"unlimited":false,"balance":true},"rate_limit_reset_credits":{"available_count":0},"invites":{"created":1,"limit":3,"redeemed_count":0,"pending_count":1,"pending_emails":["friend@example.com"]}}`))
 	}))
 	defer upstream.Close()
 
@@ -451,6 +454,9 @@ func TestQueryOpenAIWhamUsageNormalizesInviteSlotsLeft(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("queryOpenAIWhamUsage() error = %v", err)
+	}
+	if usage.Credits != nil {
+		t.Fatalf("malformed optional credits must be omitted, got %#v", usage.Credits)
 	}
 	if usage.Invites == nil {
 		t.Fatal("expected invites to be passed through")

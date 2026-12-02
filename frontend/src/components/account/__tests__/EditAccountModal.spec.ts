@@ -488,6 +488,44 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.manual_upstream_multiplier).toBeNull()
   })
 
+  it.each([
+    'https://gemini-relay.example/v1beta',
+    'https://generativelanguage.googleapis.com'
+  ])('preserves the existing Gemini tier when editing an unrelated field at %s', async (baseURL) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'gemini' as const,
+      credentials: { api_key: 'test-key', base_url: baseURL, tier_id: 'AISTUDIO_PAID' }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-tour="edit-account-form-name"]').setValue('Renamed Gemini')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(account.id, expect.objectContaining({
+      name: 'Renamed Gemini',
+      credentials: expect.objectContaining({ tier_id: 'AISTUDIO_PAID' })
+    }))
+    wrapper.unmount()
+  })
+
+  it('reads the primary OpenCode protocol from a legacy protocol list', async () => {
+    const account = buildKimiResponsesAccount()
+    account.platform = 'opencode_go'
+    account.credentials = {
+      api_key: 'test-key',
+      base_url: 'https://opencode.ai/zen/go/v1',
+      protocol_rules: [{ pattern: 'gpt-*', protocols: ['responses', 'chat_completions'] }]
+    }
+    account.extra = { cn_api_mode: 'adaptive' }
+    const wrapper = mountModal(account)
+    expect(wrapper.getComponent(OpenCodeSettings).props('rules')).toEqual([
+      { pattern: 'gpt-*', protocol: 'responses', protocols: ['chat_completions'] }
+    ])
+    wrapper.unmount()
+  })
+
   it('round-trips OpenCode mode and rules and can restore default rules', async () => {
     const account = buildKimiResponsesAccount()
     account.platform = 'opencode_go'

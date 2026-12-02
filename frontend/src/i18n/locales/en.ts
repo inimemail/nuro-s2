@@ -3475,7 +3475,52 @@ export default {
 
     // Accounts
     accounts: {
+      antigravityProjectIdLabel: 'Antigravity project ID',
+      antigravityProjectIdHint: 'Leave blank to let OAuth discover the project.',
+      claudeResetCredits: {
+        count: 'Resets',
+        countTooltipLoad: 'Check remaining Claude resets (read-only, never consumes one)',
+        countTooltipRefresh: 'Refresh remaining Claude resets (read-only, never consumes one)',
+        fetched: 'Checked at {time}',
+        error: 'Could not check reset credits',
+        ineligible: 'This account cannot use resets right now',
+        cooldown: 'Cooldown until {time}',
+        expiresAt: 'Expires {time}',
+        expiresAtFull: 'Reset credit expires at: {time}',
+        clears: 'Clears windows: {windows}',
+        notUsableNow: 'Not usable now',
+        requiresLimit: 'Usable only after hitting a limit',
+        reset: 'Reset',
+        resetTooltipNeedQuery: 'Check the count first; reset is available once a usable credit is found',
+        resetTooltipNone: 'No reset can be used right now',
+        resetTooltipReady: 'Consume 1 reset to clear limit windows (asks for confirmation)',
+        confirmTitle: 'Confirm Claude Reset',
+        confirmMessage: 'This will consume 1 reset credit to immediately restore the {windows} window(s) ({count} remaining). This action cannot be undone. Continue?',
+        windows: {
+          fiveHour: '5h',
+          sevenDay: '7d',
+          sevenDayOverage: '7d overage'
+        },
+        outcome: {
+          reset: 'Reset applied; cleared: {windows}',
+          alreadyUsed: 'This reset was already used; refreshing to confirm',
+          cooldown: 'Resets are cooling down; try again later',
+          cooldownUntil: 'Resets are cooling down until {time}',
+          notLimited: 'Not at a limit, so nothing was reset and no credit was used',
+          ineligible: 'This account cannot use resets right now',
+          unknown: 'Result unconfirmed; further redemption is blocked for now. Check again later',
+          unavailable: 'Reset service is temporarily unavailable; retry after a while',
+          inProgress: 'This reset request is still processing; check again shortly',
+          retryBackoff: 'This reset request just failed; retry after a moment',
+          busy: 'Another reset is in progress; try again later',
+          notAvailable: 'No reset can be used right now; no credit was used',
+          failed: 'Reset request failed'
+        }
+      },
       additionalProviders: {
+        endpoints: 'Protocol endpoints',
+        alsoSupports: 'Also supports',
+        clineAdaptive: 'Uses the Cline Chat Completions endpoint and translates other incoming protocols.',
         addSuggestedModels: 'Add suggested models',
         baseUrlHint: 'Leave blank to use the provider’s official API endpoint.',
         rulesHint: 'Rules match upstream model names in order and support a trailing *. Other models use the provider catalog or the default routing rules.',
@@ -3513,6 +3558,9 @@ export default {
       dataImportTitle: 'Import Data',
       dataImportHint: 'Upload the exported JSON file to import accounts and proxies.',
       dataImportWarning: 'Import will create new accounts/proxies; groups must be bound manually. Ensure existing data does not conflict.',
+      dataImportParseFailedFile: 'Failed to parse {name}',
+      dataImportInvalidFile: '{name} is not a supported data export file',
+      dataImportIgnoredFiles: 'Ignored {count} non-JSON file(s)',
       dataImportFile: 'Data file',
       dataImportButton: 'Start Import',
       dataImporting: 'Importing...',
@@ -3646,6 +3694,7 @@ export default {
         viewTempUnschedDetails: 'View temp unschedulable details'
       },
       columns: {
+        id: 'Account ID',
         name: 'Name',
         platformType: 'Platform/Type',
         platform: 'Platform',
@@ -3669,6 +3718,12 @@ export default {
         actions: 'Actions'
       },
       upstreamBilling: {
+        batchCompleted: 'Probed {count} account(s)',
+        batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed',
+        batchLimit: 'A batch can probe at most 20 accounts',
+        noEligibleAccounts: 'Select API key accounts',
+        autoSyncGroup: 'Auto-sync upstream group name and notes',
+        autoSyncGroupHint: 'A successful probe replaces the local name and notes with any text the upstream provides. Account rate sync is controlled separately.',
         groupPreview: {
           title: 'Upstream group',
           read: 'Read group',
@@ -3890,6 +3945,7 @@ export default {
       bulkSchedulablePartial: 'Scheduling updated partially: {success} succeeded, {failed} failed',
       bulkSchedulableResultUnknown: 'Bulk scheduling result incomplete. Please retry or refresh.',
       bulkActions: {
+        probeUpstreamBilling: 'Probe Upstream Rate',
         title: 'Account bulk actions',
         selected: '{count} account(s) selected',
         selectedAll: 'All {count} filtered account(s) selected',
@@ -4028,6 +4084,13 @@ export default {
         baseUrlHint: 'Leave default for official OpenAI API',
         apiKeyHint: 'Your OpenAI API Key',
         oauthPassthrough: 'Auto passthrough (auth only)',
+        flattenNamespaces: 'Flatten tool namespaces',
+        flattenNamespacesDesc: 'For OAuth accounts that need legacy Responses tool names.',
+        imageSizeTiers: 'Image size tiers',
+        imageSizeTiersAtLeastOne: 'Keep at least one tier',
+        imageSizeTiersDesc: 'Allow selected size tiers when an /images request specifies a size. Selecting all tiers removes the restriction.',
+        imagesUrlToB64Json: 'Backfill Base64 images',
+        imagesUrlToB64JsonDesc: 'When the upstream returns only an image URL, download it and fill b64_json.',
         passthroughModelFilter: 'Passthrough model filter',
         passthroughModelFilterUnchanged: 'Keep each account’s setting',
         passthroughModelFilterDesc: 'When enabled, account selection applies the account’s existing model restrictions. Passthrough forwards the requested model name.',
@@ -4258,6 +4321,11 @@ export default {
       modelCapabilityOutput: 'Max output {count}',
       syncUpstreamModels: 'Sync upstream supported models',
       grokCatalog: {
+        lastAttempt: 'Last attempt {time}',
+        lastSuccess: 'Last success {time}',
+        upstreamList: 'Upstream models ({count})',
+        historicalList: 'Previous upstream models ({count})',
+        draft: 'Diagnostics use saved account settings. Sync updates the upstream catalog and preserves model drafts.',
         "title": "Grok model catalog diagnostics",
         "hint": "Reads saved snapshots only. No upstream requests. Sync models manually to inspect mapping differences.",
         "inspect": "Inspect saved catalog",
@@ -4453,7 +4521,34 @@ export default {
       interceptWarmupRequests: 'Intercept Warmup Requests',
       interceptWarmupRequestsDesc:
         'When enabled, warmup requests like title generation will return mock responses without consuming upstream tokens',
+      upstreamRequestIdHeader: 'Upstream ID',
+      upstreamRequestIdHeaderPlaceholder: 'Leave empty to record nothing',
+      upstreamRequestIdHeaderHelp: {
+        intro: 'Name of the response header in which the direct upstream declares its request ID. The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
+        examplesTitle: 'Common values',
+        sub2apiNote: 'Matches the request ID column of its usage log',
+        official: '{platform} official API'
+      },
+      codexCreditBalance: {
+        failed: 'Could not refresh the Codex balance',
+        label: 'Credits',
+        hint: 'Refresh Codex balance and reset credits',
+        unlimited: 'Unlimited',
+        available: 'Available'
+      },
+      priorityQuick: {
+        raise: 'Raise priority (value -1)',
+        lower: 'Lower priority (value +1)',
+        editHint: 'Click to type a value; lower is used first',
+        failed: 'Failed to update priority'
+      },
       headerOverride: {
+        importJson: 'Import JSON',
+        importJsonApply: 'Parse & Fill',
+        importJsonCancel: 'Cancel',
+        importJsonHint: 'Paste a flat JSON object (header name → value). Parsing replaces the current rows.',
+        importJsonInvalid: 'Invalid JSON: expected a flat object of header name → string value',
+        copyJson: 'Copy as JSON',
         title: 'Header Override',
         hint: 'Override same-named request headers on forwarding (case-insensitive)',
         info: 'Applies to outbound requests of this account only: configured headers override client/gateway-generated headers of the same name before forwarding. Auth headers (authorization, x-api-key) and connection-control headers cannot be overridden.',
@@ -4753,6 +4848,11 @@ export default {
           deviceUserCode: 'Device Code',
           deviceCodeHint: 'The device code usually expires in {seconds} seconds.',
           deviceCodeSecurityNotice: 'Device codes can be stolen by phishing. Never share this code; enter it only on your own OpenAI/Codex login page.',
+          codexPAT: {
+            label: 'Codex Personal Access Token',
+            token: 'Personal access token',
+            failed: 'Could not verify the Codex personal access token'
+          },
           codexSessionAuth: 'Codex JSON / AT Batch Input',
           codexSessionDesc: 'Paste Codex JSON or an accessToken. Accounts use the step 1 settings.',
           codexSessionInputLabel: 'Codex JSON or accessToken',

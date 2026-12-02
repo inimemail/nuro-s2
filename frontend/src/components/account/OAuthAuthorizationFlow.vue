@@ -103,6 +103,10 @@
                 t('admin.accounts.oauth.openai.codexSessionAuth')
               }}</span>
             </label>
+            <label v-if="showCodexPatOption" class="flex cursor-pointer items-center gap-2">
+              <input v-model="inputMethod" type="radio" value="codex_pat" class="text-blue-600 focus:ring-blue-500" />
+              <span class="text-sm text-blue-900 dark:text-blue-200">{{ t('admin.accounts.oauth.openai.codexPAT.label') }}</span>
+            </label>
             <label v-if="showAgentIdentityOption" class="flex cursor-pointer items-center gap-2">
               <input
                 v-model="inputMethod"
@@ -399,6 +403,21 @@
               }}
             </button>
           </div>
+        </div>
+
+        <div v-if="inputMethod === 'codex_pat'" class="space-y-3 rounded-lg border border-blue-300 bg-white/80 p-4 dark:border-blue-600 dark:bg-dark-800">
+          <label class="block space-y-2">
+            <span class="input-label">{{ t('admin.accounts.oauth.openai.codexPAT.token') }}</span>
+            <input v-model="codexPATInput" type="password" placeholder="at-…" autocomplete="off" maxlength="4096" class="input font-mono" :disabled="loading" />
+          </label>
+          <button
+            type="button"
+            class="btn btn-primary w-full"
+            :disabled="loading || !codexPATInput.trim()"
+            @click="emit('import-codex-pat', codexPATInput.trim())"
+          >
+            {{ t(loading ? 'admin.accounts.oauth.openai.validating' : 'admin.accounts.oauth.openai.codexSessionImportAndCreate') }}
+          </button>
         </div>
 
         <!-- Cookie Auto-Auth Form -->
@@ -798,6 +817,7 @@ interface Props {
   showDeviceCodeOption?: boolean
   showSessionTokenOption?: boolean
   showAccessTokenOption?: boolean
+  showCodexPatOption?: boolean
   showCodexSessionImportOption?: boolean
   showAgentIdentityOption?: boolean
   platform?: AccountPlatform // Platform type for different UI/text
@@ -837,6 +857,7 @@ const emit = defineEmits<{
   'start-device-auth': []
   'validate-session-token': [sessionToken: string]
   'import-access-token': [accessToken: string]
+  'import-codex-pat': [token: string]
   'import-codex-session': [content: string]
   'update:inputMethod': [method: AuthInputMethod]
 }>()
@@ -881,12 +902,13 @@ const sessionKeyInput = ref('')
 const refreshTokenInput = ref('')
 const sessionTokenInput = ref('')
 const codexSessionInput = ref('')
+const codexPATInput = ref('')
 const showHelpDialog = ref(false)
 const oauthState = ref('')
 const projectId = ref('')
 
 // Computed: show method selection when either cookie or refresh token option is enabled
-const showMethodSelection = computed(() => props.showCookieOption || props.showRefreshTokenOption || props.showMobileRefreshTokenOption || props.showDeviceCodeOption || props.showSessionTokenOption || props.showAccessTokenOption || props.showCodexSessionImportOption || props.showAgentIdentityOption)
+const showMethodSelection = computed(() => props.showCookieOption || props.showRefreshTokenOption || props.showMobileRefreshTokenOption || props.showDeviceCodeOption || props.showSessionTokenOption || props.showAccessTokenOption || props.showCodexSessionImportOption || props.showAgentIdentityOption || props.showCodexPatOption)
 
 // Clipboard
 const { copied, copyToClipboard } = useClipboard()
@@ -1021,6 +1043,7 @@ defineExpose({
     refreshTokenInput.value = ''
     sessionTokenInput.value = ''
     codexSessionInput.value = ''
+    codexPATInput.value = ''
     inputMethod.value = 'manual'
     showHelpDialog.value = false
   }

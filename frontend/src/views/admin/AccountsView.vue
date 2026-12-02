@@ -220,7 +220,9 @@
           :all-results-selected="allResultsSelected"
           @delete="handleBulkDelete"
           @reset-status="handleBulkResetStatus"
+          :probing-upstream-billing="bulkProbingUpstreamBilling"
           @refresh-token="handleBulkRefreshToken"
+          @probe-upstream-billing="handleBulkProbeUpstreamBilling"
           @edit-selected="openBulkEditSelected"
           @edit-filtered="openBulkEditFiltered"
           @clear="clearSelection"
@@ -255,26 +257,41 @@
           <template #cell-select="{ row }">
             <input type="checkbox" :checked="isSelected(row.id)" @change="toggleSel(row.id)" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" />
           </template>
+          <template #cell-id="{ value }">
+            <span class="font-mono text-xs tabular-nums text-gray-600 dark:text-gray-300">{{ value }}</span>
+          </template>
           <template #cell-name="{ row, value }">
             <div class="flex flex-col">
-              <HelpTooltip
-                v-if="accountHomepageUrl(row)"
-                :content="accountHomepageUrl(row)"
-                width-class="w-max max-w-sm break-all"
-                class="-ml-1 self-start"
-              >
-                <template #trigger>
-                  <a
-                    :href="accountHomepageUrl(row)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
-                  >
-                    {{ value }}
-                  </a>
-                </template>
-              </HelpTooltip>
-              <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <div class="flex min-w-0 items-center gap-1.5">
+                <HelpTooltip
+                  v-if="accountHomepageUrl(row)"
+                  :content="accountHomepageUrl(row)"
+                  width-class="w-max max-w-sm break-all"
+                  class="-ml-1 self-start"
+                >
+                  <template #trigger>
+                    <a
+                      :href="accountHomepageUrl(row)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
+                    >
+                      {{ value }}
+                    </a>
+                  </template>
+                </HelpTooltip>
+                <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <button
+                  v-if="row.type === 'apikey' && !row.parent_account_id && !isImagePoolModeAccount(row) && !getAdditionalProvider(row.platform)"
+                  type="button"
+                  class="shrink-0 rounded p-1 text-primary-600 hover:bg-primary-50 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-primary-400 dark:hover:bg-primary-900/30"
+                  :title="t('admin.accounts.upstreamBilling.groupPreview.title')"
+                  :aria-label="t('admin.accounts.upstreamBilling.groupPreview.title')"
+                  @click.stop="handleEdit(row, true)"
+                >
+                  <Icon name="sync" size="xs" />
+                </button>
+              </div>
               <span
                 v-if="row.extra?.email_address || row.extra?.email || row.credentials?.email"
                 class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
@@ -401,8 +418,8 @@
               @probe="handleProbeUpstreamBilling(row)"
             />
           </template>
-          <template #cell-priority="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300">{{ value }}</span>
+          <template #cell-priority="{ row }">
+            <AccountPriorityCell :key="row.id" :account="row" @updated="handleAccountPriorityUpdated" @error="appStore.showError" />
           </template>
           <template #cell-last_used_at="{ value }">
             <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatRelativeTime(value) }}</span>
@@ -451,7 +468,7 @@
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
     <CreateAccountModal v-if="showCreate" :show="showCreate" :proxies="proxies" :groups="groups" :gateway-api-key-first-token-timeout-stages="gatewayAPIKeyFirstTokenTimeoutStages" :gateway-o-auth-first-token-timeout-stages="gatewayOAuthFirstTokenTimeoutStages" @close="showCreate = false" @created="reload" />
-    <EditAccountModal v-if="showEdit" :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" :gateway-api-key-first-token-timeout-stages="gatewayAPIKeyFirstTokenTimeoutStages" :gateway-o-auth-first-token-timeout-stages="gatewayOAuthFirstTokenTimeoutStages" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <EditAccountModal v-if="showEdit" :show="showEdit" :read-upstream-group-on-open="readUpstreamGroupOnEdit" :account="edAcc" :proxies="proxies" :groups="groups" :gateway-api-key-first-token-timeout-stages="gatewayAPIKeyFirstTokenTimeoutStages" :gateway-o-auth-first-token-timeout-stages="gatewayOAuthFirstTokenTimeoutStages" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal v-if="showReAuth" :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal v-if="showTest" :show="showTest" :account="testingAcc" @close="closeTestModal" @account-updated="handleAccountUpdated" />
     <AccountStatsModal v-if="showStats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -510,6 +527,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
+import AccountPriorityCell from '@/components/account/AccountPriorityCell.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
@@ -525,6 +543,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { buildPassiveAccountUsageRefreshKey, buildUpstreamBillingGuardRefreshKey } from '@/utils/accountUsageRefresh'
 import { isImagePoolModeAccount, isPoolModeAccount } from '@/utils/accountPoolMode'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
+import { getAdditionalProvider } from '@/utils/additionalProviders'
 import { accountHomepageUrl } from '@/utils/accountHomepage'
 import { resolveGrokMediaEligibility } from '@/utils/grokMediaEligibility'
 import { resolveOpenAICompactState } from '@/utils/openaiCompact'
@@ -622,6 +641,7 @@ const selShadowModes = computed<boolean[]>(() => {
 })
 const showCreate = ref(false)
 const showEdit = ref(false)
+const readUpstreamGroupOnEdit = ref(false)
 const showSync = ref(false)
 const showImportData = ref(false)
 const showExportDataDialog = ref(false)
@@ -647,6 +667,7 @@ const scheduleAcc = ref<Account | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
 const togglingSchedulable = ref<number | null>(null)
 const probingUpstreamBillingIDs = ref(new Set<number>())
+const bulkProbingUpstreamBilling = ref(false)
 const upstreamBillingProbeSettings = reactive({ enabled: false, interval_seconds: 5 })
 const upstreamBillingSettingsSaving = ref(false)
 const menu = reactive<{show:boolean, acc:Account|null, pos:{top:number, left:number}|null}>({ show: false, acc: null, pos: null })
@@ -657,7 +678,7 @@ const showCreateShadowDialog = ref(false)
 const showAccountToolsDropdown = ref(false)
 const accountToolsDropdownRef = ref<HTMLElement | null>(null)
 const hiddenColumns = reactive<Set<string>>(new Set())
-const DEFAULT_HIDDEN_COLUMNS = ['today_stats', 'proxy', 'notes', 'priority', 'rate_multiplier']
+const DEFAULT_HIDDEN_COLUMNS = ['id', 'today_stats', 'proxy', 'notes', 'priority', 'rate_multiplier']
 const HIDDEN_COLUMNS_KEY = 'account-hidden-columns'
 
 let accountToolsChunksWarmed = false
@@ -1653,6 +1674,7 @@ const allColumns = computed(() => {
   const c = [
     { key: 'select', label: '', sortable: false },
     { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
+    { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
     { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
     { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
     { key: 'prompt_cache_boost', label: t('admin.accounts.columns.promptCacheBoost'), sortable: false },
@@ -1794,8 +1816,32 @@ const upstreamStrongIsolationMeta = (account: Account) => {
   }
 }
 
-const handleEdit = (a: Account) => { warmAccountEditorChunks(); edAcc.value = a; showEdit.value = true }
-const openCreateAccount = () => { warmAccountEditorChunks(); showCreate.value = true }
+const handleEdit = (a: Account, readUpstreamGroup = false) => {
+  readUpstreamGroupOnEdit.value = readUpstreamGroup
+  warmAccountEditorChunks()
+  edAcc.value = a
+  showEdit.value = true
+  void refreshProxyCounts()
+}
+let proxyCountsRequest = 0
+let latestProxyCounts = 0
+const refreshProxyCounts = async () => {
+  const request = ++proxyCountsRequest
+  try {
+    const result = await adminAPI.proxies.getAllWithCount()
+    if (!disposed && Array.isArray(result) && request > latestProxyCounts) {
+      latestProxyCounts = request
+      proxies.value = result
+    }
+  } catch {
+    // The regular proxy list remains available when counts cannot be loaded.
+  }
+}
+const openCreateAccount = () => {
+  warmAccountEditorChunks()
+  showCreate.value = true
+  void refreshProxyCounts()
+}
 const openMenu = (a: Account, e: MouseEvent) => {
   warmAccountRowActionChunks()
   menu.acc = a
@@ -2265,6 +2311,10 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
 }
+const handleAccountPriorityUpdated = (id: number, priority: number) => {
+  const current = accounts.value.find(account => account.id === id)
+  if (current) handleAccountUpdated({ ...current, priority })
+}
 const handleProbeUpstreamBilling = async (account: Account) => {
   if (probingUpstreamBillingIDs.value.has(account.id)) return
   probingUpstreamBillingIDs.value = new Set(probingUpstreamBillingIDs.value).add(account.id)
@@ -2289,6 +2339,54 @@ const handleProbeUpstreamBilling = async (account: Account) => {
     probingUpstreamBillingIDs.value = next
   }
 }
+const handleBulkProbeUpstreamBilling = async () => {
+  if (bulkProbingUpstreamBilling.value) return
+  const ids = selIds.value.filter(id => !probingUpstreamBillingIDs.value.has(id))
+  if (!ids.length) {
+    appStore.showInfo(t('admin.accounts.upstreamBilling.noEligibleAccounts'))
+    return
+  }
+  if (ids.length > 20) {
+    appStore.showError(t('admin.accounts.upstreamBilling.batchLimit'))
+    return
+  }
+  bulkProbingUpstreamBilling.value = true
+  probingUpstreamBillingIDs.value = new Set([...probingUpstreamBillingIDs.value, ...ids])
+  try {
+    const results = await adminAPI.accounts.probeUpstreamBillingBatch(ids)
+    if (disposed) return
+    let success = 0
+    for (const { account_id, snapshot } of results) {
+      if (!snapshot) continue
+      if (snapshot.status === 'ok') success++
+      const current = accounts.value.find(account => account.id === account_id)
+      if (!current) continue
+      const currentProbe = current.extra?.upstream_billing_probe
+      if (currentProbe && Date.parse(currentProbe.last_attempt_at) > Date.parse(snapshot.last_attempt_at)) continue
+      const rate = current.extra?.upstream_billing_probe_enabled === true && current.extra.upstream_billing_rate_sync_enabled === true
+        ? snapshot.synced_rate_multiplier ?? current.rate_multiplier
+        : current.rate_multiplier
+      patchAccountInList({
+        ...current,
+        rate_multiplier: rate,
+        extra: { ...current.extra, upstream_billing_probe: snapshot }
+      })
+    }
+    if (success < ids.length) {
+      appStore.showError(t('admin.accounts.upstreamBilling.batchPartial', { success, failed: ids.length - success }))
+    } else {
+      appStore.showSuccess(t('admin.accounts.upstreamBilling.batchCompleted', { count: success }))
+    }
+  } catch {
+    if (!disposed) appStore.showError(t('admin.accounts.upstreamBilling.probeFailed'))
+  } finally {
+    const pending = new Set(probingUpstreamBillingIDs.value)
+    for (const id of ids) pending.delete(id)
+    probingUpstreamBillingIDs.value = pending
+    bulkProbingUpstreamBilling.value = false
+  }
+}
+
 const loadUpstreamBillingProbeSettings = async () => {
   try {
     const settings = await adminAPI.accounts.getUpstreamBillingProbeSettings()
@@ -2533,7 +2631,11 @@ const handleClickOutside = (event: MouseEvent) => {
 
 onMounted(async () => {
   const references = Promise.all([adminAPI.proxies.getAll(), adminAPI.groups.getAll()])
-    .then(([p, g]) => { if (!disposed) { proxies.value = p; groups.value = g } })
+    .then(([p, g]) => {
+      if (disposed) return
+      if (latestProxyCounts === 0) proxies.value = p
+      groups.value = g
+    })
     .catch(error => console.error('Failed to load proxies/groups:', error))
   await Promise.all([loadPoolSoftCooldownSettings(), loadUpstreamBillingProbeSettings()])
   if (disposed) return

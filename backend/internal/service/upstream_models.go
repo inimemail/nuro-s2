@@ -136,6 +136,10 @@ func (s *AccountTestService) fetchUpstreamSupportedModels(ctx context.Context, a
 		return s.fetchVertexGeminiUpstreamModels(ctx, account)
 	}
 
+	if (account.IsCNProvider() || IsAdditionalAPIKeyProvider(account.Platform)) &&
+		account.ProxyID != nil && (account.Proxy == nil || account.Proxy.ID != *account.ProxyID) {
+		return nil, newUpstreamModelSyncConfigError("Account proxy is unavailable", nil)
+	}
 	started := time.Now().UTC()
 	req, err := s.buildUpstreamModelsRequest(ctx, account)
 	if err != nil {
@@ -240,7 +244,7 @@ func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, acc
 		return s.buildAntigravityAPIKeyModelsRequest(ctx, account)
 	case account.IsGrok():
 		return s.buildGrokUpstreamModelsRequest(ctx, account)
-	case account.IsOpenAI() || IsAdditionalAPIKeyProvider(account.Platform):
+	case account.IsOpenAI() || account.IsCNProvider() || IsAdditionalAPIKeyProvider(account.Platform):
 		return s.buildOpenAIUpstreamModelsRequest(ctx, account)
 	case account.IsGemini():
 		return s.buildGeminiUpstreamModelsRequest(ctx, account)
@@ -422,16 +426,28 @@ func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Contex
 			fmt.Sprintf("Unsupported OpenAI account type for upstream model sync: %s", account.Type), nil,
 		)
 	}
-	apiKey := strings.TrimSpace(account.GetOpenAIApiKey())
-	if IsAdditionalAPIKeyProvider(account.Platform) {
-		apiKey = account.additionalProviderAPIKey()
+	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
+	if account.IsCNProvider() || IsAdditionalAPIKeyProvider(account.Platform) {
 		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 	}
 	if apiKey == "" {
 		return nil, newUpstreamModelSyncConfigError("No OpenAI API key is available", nil)
 	}
 
-	baseURL := account.GetOpenAIBaseURL()
+	protocol := APIProtocolChatCompletions
+	baseURL := account.GetOpenAIFormatBaseURL()
+	switch {
+	case account.IsCNProvider():
+		if mode := account.GetAPIProtocol(); isNativeProviderProtocol(mode) {
+			protocol = mode
+		}
+		baseURL = account.GetCNProtocolBaseURL(protocol)
+	case account.Platform == PlatformCommandCode:
+		if mode := strings.TrimSpace(account.GetCredential("api_protocol")); isNativeProviderProtocol(mode) {
+			protocol = mode
+		}
+		baseURL = account.additionalProviderBaseURL(protocol)
+	}
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://api.openai.com"
 	}
@@ -445,7 +461,12 @@ func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Contex
 		return nil, newUpstreamModelSyncConfigError("Invalid OpenAI model list URL", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if protocol == APIProtocolAnthropic {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		setAnthropicAPIKeyAuthHeader(req.Header, account, apiKey)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
 	// 账号级请求头覆写：模型列表探测与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Header)
 	return req, nil

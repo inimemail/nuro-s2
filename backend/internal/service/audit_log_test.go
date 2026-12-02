@@ -27,13 +27,15 @@ func (r *auditRetentionRepoStub) DeleteBefore(_ context.Context, cutoff time.Tim
 }
 
 func TestRedactAuditBodyRecursive(t *testing.T) {
-	raw := []byte(`{"name":"account","password":"pw","verify_code":"123456","invitation_code":"invite","pkey":"merchant-secret","apiV3Key":"wx-secret","credentials":{"access_token":"token-value","agent_private_key":"private-value","base_url":"https://example.invalid"},"items":[{"apiKey":"secret"}]}`)
+	raw := []byte(`{"name":"account","password":"pw","verify_code":"123456","invitation_code":"invite","pkey":"merchant-secret","apiV3Key":"wx-secret","credentials":{"access_token":"token-value","agent_private_key":"private-value","base_url":"https://example.invalid","header_overrides":{"x-relay-auth":"opaque-value"}},"items":[{"apiKey":"secret"}]}`)
 	redacted := RedactAuditBody(raw, "application/json")
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(redacted), &got))
 	require.Equal(t, "***", got["password"])
 	credentials := got["credentials"].(map[string]any)
 	require.Equal(t, "***", credentials["access_token"])
+	require.Equal(t, "***", credentials["header_overrides"])
+	require.NotContains(t, redacted, "opaque-value")
 	require.Equal(t, "https://example.invalid", credentials["base_url"])
 	require.NotContains(t, redacted, "token-value")
 	require.NotContains(t, redacted, "secret")

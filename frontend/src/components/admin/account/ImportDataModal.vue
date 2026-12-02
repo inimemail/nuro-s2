@@ -19,15 +19,19 @@
       <div>
         <label class="input-label">{{ t('admin.accounts.dataImportFile') }}</label>
         <div
-          class="flex items-center justify-between gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-3 dark:border-dark-600 dark:bg-dark-800"
+          class="flex items-center justify-between gap-3 rounded-lg border border-dashed bg-gray-50 px-4 py-3 transition-colors dark:bg-dark-800"
+          :class="dragOver ? 'border-primary-500' : 'border-gray-300 dark:border-dark-600'"
+          @dragover.prevent="dragOver = !importing"
+          @dragleave="dragOver = false"
+          @drop.prevent="handleDrop"
         >
           <div class="min-w-0">
-            <div class="truncate text-sm text-gray-700 dark:text-dark-200">
-              {{ fileName || t('admin.accounts.dataImportSelectFile') }}
+            <div class="truncate text-sm text-gray-700 dark:text-dark-200" :title="fileNames">
+              {{ selectedFilesLabel || t('admin.accounts.dataImportSelectFile') }}
             </div>
             <div class="text-xs text-gray-500 dark:text-dark-400">JSON (.json)</div>
           </div>
-          <button type="button" class="btn btn-secondary shrink-0" @click="openFilePicker">
+          <button type="button" class="btn btn-secondary shrink-0" :disabled="importing" @click="openFilePicker">
             {{ t('common.chooseFile') }}
           </button>
         </div>
@@ -36,6 +40,8 @@
           type="file"
           class="hidden"
           accept="application/json,.json"
+          multiple
+          :disabled="importing"
           @change="handleFileChange"
         />
       </div>
@@ -75,7 +81,7 @@
           class="btn btn-primary"
           type="submit"
           form="import-data-form"
-          :disabled="importing"
+          :disabled="importing || !files.length"
         >
           {{ importing ? t('admin.accounts.dataImporting') : t('admin.accounts.dataImportButton') }}
         </button>
@@ -89,8 +95,9 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { adminAPI } from '@/api/admin'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import { useAppStore } from '@/stores/app'
-import type { AdminDataImportResult } from '@/types'
+import type { AdminDataImportResult, AdminDataPayload } from '@/types'
 
 interface Props {
   show: boolean
@@ -108,11 +115,16 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 const importing = ref(false)
-const file = ref<File | null>(null)
+const files = ref<File[]>([])
+const dragOver = ref(false)
+const hasPendingChanges = ref(false)
 const result = ref<AdminDataImportResult | null>(null)
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const fileName = computed(() => file.value?.name || '')
+const fileNames = computed(() => files.value.map(file => file.name).join(', '))
+const selectedFilesLabel = computed(() => files.value.length > 1
+  ? t('admin.accounts.selectedCount', { count: files.value.length })
+  : fileNames.value)
 
 const errorItems = computed(() => result.value?.errors || [])
 
@@ -120,7 +132,9 @@ watch(
   () => props.show,
   (open) => {
     if (open) {
-      file.value = null
+      files.value = []
+      dragOver.value = false
+      hasPendingChanges.value = false
       result.value = null
       if (fileInput.value) {
         fileInput.value.value = ''
@@ -136,11 +150,31 @@ const openFilePicker = () => {
 
 const handleFileChange = (event: Event) => {
   const target = event.target as HTMLInputElement
-  file.value = target.files?.[0] || null
+  selectFiles(target.files)
+  target.value = ''
+}
+
+const selectFiles = (selected: FileList | null) => {
+  if (importing.value || !selected?.length) return
+  const incoming = Array.from(selected)
+  const accepted = incoming.filter(file => file.name.toLowerCase().endsWith('.json') || file.type === 'application/json')
+  if (accepted.length !== incoming.length) {
+    appStore.showWarning(t('admin.accounts.dataImportIgnoredFiles', { count: incoming.length - accepted.length }))
+  }
+  if (accepted.length) {
+    files.value = accepted
+    result.value = null
+  }
+}
+
+const handleDrop = (event: DragEvent) => {
+  dragOver.value = false
+  selectFiles(event.dataTransfer?.files ?? null)
 }
 
 const handleClose = () => {
   if (importing.value) return
+  if (hasPendingChanges.value) emit('imported')
   emit('close')
 }
 
@@ -162,16 +196,46 @@ const readFileAsText = async (sourceFile: File): Promise<string> => {
   })
 }
 
+const isAccountData = (payload: unknown): payload is AdminDataPayload => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  const { type, version, proxies, accounts } = payload as Record<string, unknown>
+  return (type == null || type === '' || type === 'sub2api-data' || type === 'sub2api-bundle') &&
+    (version == null || version === 0 || version === 1) &&
+    Array.isArray(proxies) && Array.isArray(accounts)
+}
+
 const handleImport = async () => {
-  if (!file.value) {
+  if (importing.value) return
+  if (!files.value.length) {
     appStore.showError(t('admin.accounts.dataImportSelectFile'))
     return
   }
 
   importing.value = true
   try {
-    const text = await readFileAsText(file.value)
-    const dataPayload = JSON.parse(text)
+    const payloads: AdminDataPayload[] = []
+    for (const file of files.value) {
+      let payload: unknown
+      try {
+        payload = JSON.parse(await readFileAsText(file))
+      } catch {
+        appStore.showError(files.value.length === 1
+          ? t('admin.accounts.dataImportParseFailed')
+          : t('admin.accounts.dataImportParseFailedFile', { name: file.name }))
+        return
+      }
+      if (!isAccountData(payload)) {
+        appStore.showError(t('admin.accounts.dataImportInvalidFile', { name: file.name }))
+        return
+      }
+      payloads.push(payload)
+    }
+    const first = payloads[0]
+    const dataPayload: AdminDataPayload = payloads.length === 1 ? first : {
+      ...first,
+      proxies: payloads.flatMap(payload => payload.proxies),
+      accounts: payloads.flatMap(payload => payload.accounts)
+    }
 
     const res = await adminAPI.accounts.importData({
       data: dataPayload,
@@ -179,6 +243,8 @@ const handleImport = async () => {
     })
 
     result.value = res
+    hasPendingChanges.value ||= res.account_created > 0 || res.proxy_created > 0
+    files.value = []
 
     const msgParams: Record<string, unknown> = {
       account_created: res.account_created,
@@ -193,12 +259,8 @@ const handleImport = async () => {
       appStore.showSuccess(t('admin.accounts.dataImportSuccess', msgParams))
       emit('imported')
     }
-  } catch (error: any) {
-    if (error instanceof SyntaxError) {
-      appStore.showError(t('admin.accounts.dataImportParseFailed'))
-    } else {
-      appStore.showError(error?.message || t('admin.accounts.dataImportFailed'))
-    }
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.dataImportFailed')))
   } finally {
     importing.value = false
   }

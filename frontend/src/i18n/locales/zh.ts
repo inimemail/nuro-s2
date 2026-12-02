@@ -3549,7 +3549,52 @@ export default {
 
     // Accounts Management
     accounts: {
+      antigravityProjectIdLabel: 'Antigravity 项目 ID',
+      antigravityProjectIdHint: '留空时由 OAuth 流程自动识别项目。',
+      claudeResetCredits: {
+        count: '次数',
+        countTooltipLoad: '点击查询 Claude 剩余重置次数（只读，不会消耗）',
+        countTooltipRefresh: '点击刷新 Claude 剩余重置次数（只读，不会消耗）',
+        fetched: '查询时间：{time}',
+        error: '无法查询重置次数',
+        ineligible: '此账号当前不可使用重置',
+        cooldown: '冷却至 {time}',
+        expiresAt: '到期 {time}',
+        expiresAtFull: '重置次数到期时间：{time}',
+        clears: '可清除窗口：{windows}',
+        notUsableNow: '暂不可用',
+        requiresLimit: '需达到限额后才能使用',
+        reset: '重置',
+        resetTooltipNeedQuery: '请先点「次数」查询；查询到可用的重置后才能使用',
+        resetTooltipNone: '当前没有可立即使用的重置',
+        resetTooltipReady: '消耗 1 次重置，清除限额窗口（需确认）',
+        confirmTitle: '确认使用 Claude 重置',
+        confirmMessage: '将消耗 1 次重置次数，立即恢复 {windows} 窗口，剩余 {count} 次。此操作不可撤销，确定继续吗？',
+        windows: {
+          fiveHour: '5h',
+          sevenDay: '7d',
+          sevenDayOverage: '7d 超额'
+        },
+        outcome: {
+          reset: '重置成功，已清除：{windows}',
+          alreadyUsed: '该重置已被使用，正在刷新确认',
+          cooldown: '重置处于冷却中，请稍后再试',
+          cooldownUntil: '重置处于冷却中，冷却至 {time}',
+          notLimited: '当前未达到限额，无需重置，未消耗次数',
+          ineligible: '此账号当前不可使用重置',
+          unknown: '结果未确认，已阻止再次兑换，请稍后查询',
+          unavailable: '重置服务暂时不可用，未确认消耗，请稍后再试',
+          inProgress: '该重置请求仍在处理中，请稍后查询结果',
+          retryBackoff: '该重置请求刚刚失败，请稍后再试',
+          busy: '另一个重置正在进行中，请稍后再试',
+          notAvailable: '当前没有可立即使用的重置，未消耗次数',
+          failed: '重置请求失败'
+        }
+      },
       additionalProviders: {
+        endpoints: '协议端点',
+        alsoSupports: '也支持',
+        clineAdaptive: '统一发往 Cline 的 Chat Completions 端点，其他入站协议由网关转换。',
         addSuggestedModels: '添加示例模型',
         baseUrlHint: '留空时使用该平台的官方 API 地址。',
         rulesHint: '按顺序匹配上游模型名，支持末尾 *。未命中的模型按供应商目录或默认规则选择协议。',
@@ -3587,6 +3632,9 @@ export default {
       dataImportTitle: '导入数据',
       dataImportHint: '上传导出的 JSON 文件以批量导入账号与代理。',
       dataImportWarning: '导入将创建新账号与代理，分组需手工绑定；请确认已有数据不会冲突。',
+      dataImportParseFailedFile: '文件 {name} 解析失败',
+      dataImportInvalidFile: '文件 {name} 不是受支持的导出数据文件',
+      dataImportIgnoredFiles: '已忽略 {count} 个非 JSON 文件',
       dataImportFile: '数据文件',
       dataImportButton: '开始导入',
       dataImporting: '导入中...',
@@ -3663,6 +3711,7 @@ export default {
       failedToToggleSchedulable: '切换调度状态失败',
       groupCountTotal: '共 {count} 个分组',
       columns: {
+        id: '账号ID',
         name: '名称',
         platformType: '平台/类型',
         platform: '平台',
@@ -3686,6 +3735,12 @@ export default {
         actions: '操作'
       },
       upstreamBilling: {
+        batchCompleted: '已完成 {count} 个账号的倍率探测',
+        batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个',
+        batchLimit: '每次最多探测 20 个账号',
+        noEligibleAccounts: '请选择 API Key 账号',
+        autoSyncGroup: '自动同步上游分组名称与备注',
+        autoSyncGroupHint: '成功探测后，上游提供的名称和描述会覆盖本地名称与备注。账号倍率由单独的开关控制。',
         groupPreview: {
           title: '上游分组',
           read: '读取分组',
@@ -4040,6 +4095,7 @@ export default {
       bulkSchedulablePartial: '部分调度更新成功：成功 {success} 个，失败 {failed} 个',
       bulkSchedulableResultUnknown: '批量调度结果不完整，请稍后重试或刷新列表',
       bulkActions: {
+        probeUpstreamBilling: '探测上游倍率',
         title: '账号批量操作',
         selected: '已选择 {count} 个账号',
         selectedAll: '已选择全部 {count} 个筛选结果',
@@ -4180,6 +4236,13 @@ export default {
         baseUrlHint: '留空使用官方 OpenAI API',
         apiKeyHint: '您的 OpenAI API Key',
         oauthPassthrough: '自动透传（仅替换认证）',
+        flattenNamespaces: '摊平工具命名空间',
+        flattenNamespacesDesc: '仅适用于 OAuth。为需要旧格式的客户端转换 Responses 工具命名空间。',
+        imageSizeTiers: '生图尺寸档位',
+        imageSizeTiersAtLeastOne: '至少保留一个档位',
+        imageSizeTiersDesc: '为明确指定尺寸的 /images 请求选择本账号可以处理的档位。三档全选时不限。',
+        imagesUrlToB64Json: '生图结果回填 Base64',
+        imagesUrlToB64JsonDesc: '上游仅返回图片 URL 时，由网关下载并填充 b64_json。',
         passthroughModelFilter: '透传模型筛选',
         passthroughModelFilterUnchanged: '保留各账号的设置',
         passthroughModelFilterDesc: '开启后，透传选号依据账号已有的模型限制。转发时仍使用请求模型名。',
@@ -4402,6 +4465,11 @@ export default {
       modelCapabilityOutput: '最大输出 {count}',
       syncUpstreamModels: '同步上游支持的模型',
       grokCatalog: {
+        lastAttempt: '最近尝试 {time}',
+        lastSuccess: '最近成功 {time}',
+        upstreamList: '上游模型（{count}）',
+        historicalList: '历史上游模型（{count}）',
+        draft: '诊断以已保存的账号配置为准。同步会更新上游目录，并保留当前模型编辑草稿。',
         "title": "Grok 模型目录诊断",
         "hint": "仅读取已保存的目录快照，不访问上游。手动同步模型后可查看映射差异。",
         "inspect": "检查已存目录",
@@ -4587,7 +4655,34 @@ export default {
       errorCodeExists: '该错误码已被选中',
       interceptWarmupRequests: '拦截预热请求',
       interceptWarmupRequestsDesc: '启用后，标题生成等预热请求将返回 mock 响应，不消耗上游 token',
+      upstreamRequestIdHeader: '上游ID',
+      upstreamRequestIdHeaderPlaceholder: '留空不记录',
+      upstreamRequestIdHeaderHelp: {
+        intro: '填写直接上游在响应头中声明请求标识的头名，记录到用量明细的“上游ID”列；留空则不记录。',
+        examplesTitle: '常见取值',
+        sub2apiNote: '对应对方用量明细的请求ID列',
+        official: '{platform} 官方 API'
+      },
+      codexCreditBalance: {
+        failed: '查询 Codex 点数失败',
+        label: '点数',
+        hint: '查询 Codex 点数余额和重置次数',
+        unlimited: '无限',
+        available: '可用'
+      },
+      priorityQuick: {
+        raise: '提高优先级（数值 -1）',
+        lower: '降低优先级（数值 +1）',
+        editHint: '点击直接输入；数值越小越优先',
+        failed: '更新优先级失败'
+      },
       headerOverride: {
+        importJson: 'JSON 导入',
+        importJsonApply: '解析并填入',
+        importJsonCancel: '取消',
+        importJsonHint: '粘贴扁平 JSON 对象（请求头名 → 值），解析后将整体替换当前列表。',
+        importJsonInvalid: 'JSON 格式不正确：需要"请求头名 → 字符串值"的扁平对象',
+        copyJson: '复制为 JSON',
         title: '请求头覆写',
         hint: '转发时用配置值覆盖同名请求头（不区分大小写）',
         info: '仅对本账号的出站请求生效：配置的请求头会在转发前覆盖客户端/网关生成的同名头。认证头（authorization、x-api-key）与连接控制头不允许覆写。',
@@ -4881,6 +4976,11 @@ export default {
           deviceUserCode: '设备代码',
           deviceCodeHint: '设备码通常在 {seconds} 秒后过期。',
           deviceCodeSecurityNotice: '设备代码可能被网络钓鱼攻击窃取。请勿分享设备代码；只在您自己的 OpenAI/Codex 登录页面输入。',
+          codexPAT: {
+            label: 'Codex 个人访问令牌',
+            token: '个人访问令牌',
+            failed: '验证 Codex 个人访问令牌失败'
+          },
           codexSessionAuth: 'Codex JSON / AT 批量输入',
           codexSessionDesc: '粘贴 Codex JSON 或 accessToken，按第一步配置创建账号。',
           codexSessionInputLabel: 'Codex JSON 或 accessToken',

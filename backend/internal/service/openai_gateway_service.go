@@ -4595,6 +4595,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	clearOpenAIResponsesNamespaceNames(c)
 	additionalProvider := account != nil && IsAdditionalAPIKeyProvider(account.Platform)
 	if additionalProvider {
+		s.refreshCommandCodeModelCatalog(account)
 		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		account = account.forAdditionalProviderForward(ctx, model)
@@ -4616,7 +4617,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return nil, err
 		}
-		switch account.ResolveOpenCodeGoUpstreamProtocol(resolveOpenAIForwardModel(account, reqModel, "")) {
+		switch account.ResolveOpenCodeGoUpstreamProtocol(resolveOpenAIForwardModel(account, reqModel, ""), APIProtocolResponses) {
 		case APIProtocolAnthropic:
 			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
 		case APIProtocolChatCompletions:
@@ -6522,7 +6523,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		baseURL := account.GetOpenAIBaseURL()
 		if account.IsOpenCodeGo() {
 			requestedModel, _, _ := extractOpenAIRequestMetaFromBody(body)
-			if account.ResolveOpenCodeGoUpstreamProtocol(requestedModel) == APIProtocolResponses {
+			if account.ResolveOpenCodeGoUpstreamProtocol(requestedModel, APIProtocolResponses) == APIProtocolResponses {
 				baseURL = account.GetCNProtocolBaseURL(APIProtocolResponses)
 			}
 		}

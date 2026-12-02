@@ -131,6 +131,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 ) (*OpenAIForwardResult, error) {
 	beginUpstreamResponseModelObservation(c)
 	if IsAdditionalAPIKeyProvider(account.Platform) {
+		s.refreshCommandCodeModelCatalog(account)
 		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 		requested := gjson.GetBytes(body, "model").String()
 		account = account.forAdditionalProviderForward(ctx, requested)
@@ -152,7 +153,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return nil, err
 		}
-		switch account.ResolveOpenCodeGoUpstreamProtocol(model) {
+		switch account.ResolveOpenCodeGoUpstreamProtocol(model, APIProtocolChatCompletions) {
 		case APIProtocolAnthropic:
 			return s.forwardChatCompletionsViaNativeAnthropic(ctx, c, account, body, defaultMappedModel)
 		case APIProtocolChatCompletions:

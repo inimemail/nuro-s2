@@ -359,6 +359,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUp m
 		accounts.GET("", h.Admin.Account.List)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
+		accounts.GET("/:id/claude/reset-credits", h.Admin.Account.ClaudeResetCredits)
+		accounts.POST("/:id/claude/reset-credits/redeem", h.Admin.Account.RedeemClaudeResetCredit)
 		accounts.GET("/:id/opencode-go-usage", h.Admin.Account.OpenCodeGoUsage)
 		accounts.PATCH("/:id/opencode-go-usage", h.Admin.Account.OpenCodeGoUsage)
 		accounts.POST("/:id/opencode-go-usage/refresh", h.Admin.Account.OpenCodeGoUsage)
@@ -454,6 +456,7 @@ func registerOpenAIOAuthRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		openai.POST("/generate-auth-url", h.Admin.OpenAIOAuth.GenerateAuthURL)
 		openai.POST("/exchange-code", h.Admin.OpenAIOAuth.ExchangeCode)
+		openai.POST("/verify-codex-pat", h.Admin.OpenAIOAuth.VerifyCodexPAT)
 		openai.POST("/device-auth/start", h.Admin.OpenAIOAuth.StartDeviceAuth)
 		openai.POST("/device-auth/exchange", h.Admin.OpenAIOAuth.ExchangeDeviceAuth)
 		openai.POST("/refresh-token", h.Admin.OpenAIOAuth.RefreshToken)

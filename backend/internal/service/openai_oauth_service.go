@@ -446,6 +446,10 @@ func (s *OpenAIOAuthService) RefreshAccountToken(ctx context.Context, account *A
 		return nil, err
 	}
 
+	if account.GetCredential("auth_mode") == OpenAICodexPATAuthMode {
+		return verifyOpenAICodexPAT(ctx, account.GetCredential("access_token"), proxyURL)
+	}
+
 	refreshToken := account.GetCredential("refresh_token")
 	if refreshToken == "" {
 		accessToken := account.GetCredential("access_token")

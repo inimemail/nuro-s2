@@ -26,19 +26,29 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
       <UpstreamGroupPreviewControl
-        v-if="show && account.type === 'apikey' && !isSparkShadowAccount && !isImagePoolModeAccount(account)"
+        v-if="show && account.type === 'apikey' && !isSparkShadowAccount && !isImagePoolModeAccount(account) && !getAdditionalProvider(account.platform)"
         :key="getUpstreamGroupPreviewKey(account)"
         :account-id="account.id"
+        :read-on-open="readUpstreamGroupOnOpen"
         :name="form.name"
         :notes="form.notes"
         :disabled="upstreamGroupPreviewDisabled"
         @fill="(field, value) => { if (!upstreamGroupPreviewDisabled) form[field] = value }"
       />
 
+      <div v-if="showUpstreamBillingProbeConfig && (upstreamBillingAutoProbeEnabled || upstreamGroupSyncEnabled) && !isImagePoolModeAccount(account)" class="flex items-start justify-between gap-4 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <div>
+          <p class="input-label mb-0">{{ t('admin.accounts.upstreamBilling.autoSyncGroup') }}</p>
+          <p class="input-hint">{{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}</p>
+        </div>
+        <Toggle v-model="upstreamGroupSyncEnabled" :disabled="!upstreamBillingAutoProbeEnabled && !upstreamGroupSyncEnabled" :aria-label="t('admin.accounts.upstreamBilling.autoSyncGroup')" />
+      </div>
+
       <!-- API Key fields (only for apikey type) -->
       <div v-if="account.type === 'apikey'" class="space-y-4">
+        <ProviderConnectionFields v-if="getAdditionalProvider(account.platform)" :platform="account.platform" v-model="additionalConnection" />
         <GeminiCacheCapabilityFields v-if="account.platform === 'gemini'" v-model:enabled="geminiCacheEnabled" v-model:ttl="geminiCacheTTL" :base-url="editBaseUrl" :pool="poolModeEnabled" />
-        <div v-if="!isCNProvider || cnApiMode !== 'adaptive'">
+        <div v-if="!getAdditionalProvider(account.platform) && (!isCNProvider || cnApiMode !== 'adaptive')">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="editBaseUrl"
@@ -92,10 +102,6 @@
             </div>
           </div>
         </div>
-        <details v-if="account.platform === 'command_code'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
-          <summary class="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</summary>
-          <OpenCodeSettings class="mt-3" mode="go" v-model:rules="openCodeRules" adaptive command-code />
-        </details>
         <div v-if="isCNProvider && cnApiMode === 'adaptive'" class="rounded-lg border border-sky-200 bg-sky-50/70 p-3 dark:border-sky-800/50 dark:bg-sky-900/10">
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-200"><Icon name="swap" size="sm" />{{ t('admin.accounts.cnProviders.adaptiveEndpoints', '自适应协议端点') }}</div>
           <p class="mb-3 text-xs leading-5 text-sky-700/80 dark:text-sky-300/80">{{ t('admin.accounts.cnProviders.adaptiveEndpointsDesc', '根据下游请求协议选择对应端点，未填写时使用供应商默认地址。') }}</p>
@@ -109,6 +115,15 @@
             </label>
           </div>
         </div>
+        <OpenCodeGoUsageCell v-if="show && account.platform === 'opencode_go' && openCodeMode === 'go'" :account="account" expanded />
+        <label v-if="account.platform === 'gemini' && isOfficialGeminiBaseURL(editBaseUrl)" class="block">
+          <span class="input-label">{{ t('admin.accounts.gemini.tier.label') }}</span>
+          <select v-model="editGeminiAIStudioTier" class="input" @change="geminiAIStudioTierChanged = true">
+            <option value="aistudio_free">{{ t('admin.accounts.gemini.tier.aiStudio.free') }}</option>
+            <option value="aistudio_paid">{{ t('admin.accounts.gemini.tier.aiStudio.paid') }}</option>
+          </select>
+          <span class="input-hint">{{ t('admin.accounts.gemini.tier.aiStudioHint') }}</span>
+        </label>
         <div v-if="isCNProvider" class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600">
           <OpenCodeSettings v-if="account?.platform === 'opencode_go'" :mode="openCodeMode" v-model:rules="openCodeRules" :adaptive="cnApiMode === 'adaptive'" @update:mode="selectOpenCodeMode" />
           <div v-else>
@@ -418,6 +433,9 @@
             </div>
             <button
               type="button"
+              role="switch"
+              :aria-checked="headerOverrideEnabled"
+              :aria-label="t('admin.accounts.headerOverride.title')"
               @click="headerOverrideEnabled = !headerOverrideEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -494,7 +512,7 @@
                 + {{ t('admin.accounts.headerOverride.fillTemplate') }}
               </button>
             </div>
-
+            <HeaderOverrideJsonTools :rows="headerOverrideRows" @update:rows="headerOverrideRows = $event" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.headerOverride.emptyValueHint') }}
             </p>
@@ -1668,7 +1686,7 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account.platform" :account-id="account.platform === 'gemini' && !isGeminiVertexApiKey && editVertexAuthMode === 'service_account' ? account.id : undefined" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -2037,10 +2055,17 @@
         </div>
       </div>
 
-      <GrokModelDiagnostics v-if="account.platform === 'grok'" :account-id="account.id" :active="show" />
+      <GrokModelDiagnostics v-if="account.platform === 'grok'" :account-id="account.id" :active="show"
+        :draft-changed="grokModelDraftChanged" @synced="showGrokCatalogSyncResult" />
 
       <!-- Antigravity model restriction (applies to all antigravity types) -->
       <!-- Antigravity 只支持模型映射模式，不支持白名单模式 -->
+      <label v-if="account.platform === 'antigravity' && account.type === 'oauth'" class="block">
+        <span class="input-label">{{ t('admin.accounts.antigravityProjectIdLabel') }}</span>
+        <input v-model.trim="antigravityProjectId" type="text" class="input font-mono" autocomplete="off" />
+        <span class="input-hint">{{ t('admin.accounts.antigravityProjectIdHint') }}</span>
+      </label>
+
       <div v-if="account.platform === 'antigravity'" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <label class="input-label">{{ t('admin.accounts.modelRestriction') }}</label>
 
@@ -2351,6 +2376,8 @@
         <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
       </div>
 
+      <UpstreamRequestIdHeaderField v-model="upstreamRequestIdHeader" :platform="account.platform" :type="account.type" />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -2451,6 +2478,25 @@
         </div>
       </div>
 
+      <div v-if="account.platform === 'openai' && !isSparkShadowAccount && (account.type === 'oauth' || account.type === 'apikey')" class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label v-if="account.type === 'oauth'" class="flex items-start gap-3">
+          <input v-model="openaiFlattenNamespacesEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-flatten-namespaces" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.flattenNamespaces') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.flattenNamespacesDesc') }}</span>
+          </span>
+        </label>
+        <label v-if="account.type === 'apikey'" class="flex items-start gap-3">
+          <input v-model="openAIImagesURLToBase64Enabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-images-url-to-base64" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.imagesUrlToB64Json') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.imagesUrlToB64JsonDesc') }}</span>
+          </span>
+        </label>
+      </div>
+
+      <OpenAIImageSizeTiersField v-if="account.platform === 'openai' && !isSparkShadowAccount" v-model="openAIImageSizeTiers" class="border-t border-gray-200 pt-4 dark:border-dark-600" />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'apikey') && !isSparkShadowAccount"
@@ -2479,6 +2525,14 @@
             />
           </button>
         </div>
+
+        <label v-if="openaiPassthroughEnabled && !isImagePoolModeAccount(account)" class="mt-3 flex items-start gap-3">
+          <input v-model="openaiPassthroughModelFilterEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-passthrough-model-filter" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.passthroughModelFilter') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.passthroughModelFilterDesc') }}</span>
+          </span>
+        </label>
 
         <div
           v-if="(account?.type === 'oauth' || account?.type === 'apikey') && openaiPassthroughEnabled"
@@ -3932,7 +3986,7 @@
 </template>
 
 <script setup lang="ts">
-import { getAdditionalProvider } from '@/utils/additionalProviders'
+import { getAdditionalProvider, applyProviderConnection, providerConnection } from '@/utils/additionalProviders'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import type { UpstreamModelMetadata } from '@/api/admin/accounts'
 import VertexAuthFields from './VertexAuthFields.vue'
@@ -3970,10 +4024,17 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import PromptCacheCreationOptimizationControl from '@/components/account/PromptCacheCreationOptimizationControl.vue'
 import DownstreamCacheMarkupControl from '@/components/account/DownstreamCacheMarkupControl.vue'
+import Toggle from '@/components/common/Toggle.vue'
+import UpstreamRequestIdHeaderField from './UpstreamRequestIdHeaderField.vue'
+import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import OpenAIImageSizeTiersField from './OpenAIImageSizeTiersField.vue'
+import { applyOpenAIImageSizeTiersToExtra, readOpenAIImageSizeTiers } from './openaiImageSizeTiers'
+import ProviderConnectionFields from '@/components/account/ProviderConnectionFields.vue'
+import OpenCodeGoUsageCell from './OpenCodeGoUsageCell.vue'
 import OpenCodeSettings from '@/components/account/OpenCodeSettings.vue'
-import { openCodeBaseURL, validOpenCodeRules, type OpenCodeMode, type OpenCodeRule } from '@/utils/opencode'
+import { openCodeBaseURL, readOpenCodeRules, validOpenCodeRules, type OpenCodeMode, type OpenCodeRule } from '@/utils/opencode'
 import OllamaCloudUsageSettings from '@/components/account/OllamaCloudUsageSettings.vue'
 import PoolModeRetryConditions from '@/components/account/PoolModeRetryConditions.vue'
 import PoolModeRaceRetryConditions, { type PoolModeRaceRetryRule } from '@/components/account/PoolModeRaceRetryConditions.vue'
@@ -3984,6 +4045,7 @@ import {
   applyInterceptWarmup,
   getHeaderOverrideTemplate,
   isHeaderOverrideCapable,
+  isOfficialGeminiBaseURL,
   isCustomGrokBaseUrl,
   isValidHTTPBaseURL,
   splitHeaderOverridesObject,
@@ -4024,6 +4086,7 @@ import {
 } from '@/composables/useModelWhitelist'
 
 interface Props {
+  readUpstreamGroupOnOpen?: boolean
   show: boolean
   account: Account | null
   proxies: Proxy[]
@@ -4095,6 +4158,9 @@ const editVertexApiKey = ref('')
 const editVertexServiceAccountJson = ref('')
 const isGeminiVertexApiKey = computed(() => props.account?.platform === 'gemini' && props.account?.type === 'service_account' && props.account?.credentials?.auth_mode === 'apikey')
 const editVertexProjectId = ref('')
+const editGeminiAIStudioTier = ref<'aistudio_free' | 'aistudio_paid'>('aistudio_free')
+const geminiAIStudioTierChanged = ref(false)
+const antigravityProjectId = ref('')
 const editVertexClientEmail = ref('')
 const editVertexLocation = ref('us-central1')
 const isBedrockAPIKeyMode = computed(() =>
@@ -4541,6 +4607,10 @@ const customBaseUrl = ref('')
 
 // OpenAI 自动透传开关（OAuth/API Key）
 const openaiPassthroughEnabled = ref(false)
+const openaiPassthroughModelFilterEnabled = ref(false)
+const openaiFlattenNamespacesEnabled = ref(false)
+const openAIImagesURLToBase64Enabled = ref(false)
+const openAIImageSizeTiers = ref(readOpenAIImageSizeTiers(undefined))
 const codexFingerprintMode = ref<'off' | 'device' | 'session' | 'full'>('off')
 const codexFingerprintModeOptions = [
   { value: 'off', label: '关闭（透传，默认）' },
@@ -4902,8 +4972,20 @@ const normalizeOpenAIResponsesMode = (mode: unknown): OpenAIResponsesMode => {
   }
   return 'auto'
 }
+const grokModelDraftChanged = computed(() => {
+  if (props.account?.platform !== 'grok') return false
+  const stored = props.account.credentials?.model_mapping ?? {}
+  const mapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value) ?? {}
+  const entries = (value: object) => JSON.stringify(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+  return entries(stored) !== entries(mapping)
+})
+
+function showGrokCatalogSyncResult(models: string[]) {
+  appStore.showSuccess(t('admin.accounts.grokCatalog.count', { count: models.length }))
+}
+
 const isOpenAIModelRestrictionDisabled = computed(() =>
-  props.account?.platform === 'openai' && openaiPassthroughEnabled.value
+  props.account?.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
 )
 const openAIResponsesStatusKey = computed(() => {
   if (openAIResponsesMode.value === 'force_responses') {
@@ -4985,6 +5067,7 @@ const cnBillingMode = ref<CNBillingMode>('payg')
 const cnApiMode = ref<CNApiMode>('adaptive')
 const openCodeMode = ref<OpenCodeMode>('go')
 const openCodeRules = ref<OpenCodeRule[] | null>(null)
+const additionalConnection = ref(providerConnection('command_code'))
 function selectOpenCodeMode(mode: OpenCodeMode) {
   const oldDefault = openCodeBaseURL(openCodeMode.value, cnApiMode.value)
   openCodeMode.value = mode
@@ -5568,6 +5651,13 @@ const loadModelRestrictionFromMapping = (rawMapping?: Record<string, unknown>) =
 const buildModelRestrictionMapping = () =>
   buildModelMappingObject('combined', allowedModels.value, modelMappings.value)
 
+const upstreamRequestIdHeader = ref('')
+const upstreamGroupSyncEnabled = ref(false)
+function readUpstreamRequestIdHeader(extra: Account['extra']) {
+  const header = extra?.upstream_request_id_header
+  return typeof header === 'string' ? header.trim() : ''
+}
+
 const syncFormFromAccount = (newAccount: Account | null) => {
   antigravityModelMetadata.value = {}
   if (!newAccount) {
@@ -5578,6 +5668,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedChannelWarningDetails.value = null
   mixedChannelWarningRawMessage.value = ''
   mixedChannelWarningAction.value = null
+  upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(newAccount.extra)
+  upstreamGroupSyncEnabled.value = newAccount.extra?.upstream_billing_group_sync_enabled === true
   form.name = newAccount.name
   form.notes = newAccount.notes || ''
   form.proxy_id = newAccount.proxy_id
@@ -5593,9 +5685,19 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load intercept warmup requests setting (applies to all account types)
   const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  additionalConnection.value = providerConnection(newAccount.platform, credentials)
+  geminiAIStudioTierChanged.value = false
+  editGeminiAIStudioTier.value = typeof credentials?.tier_id === 'string' && credentials.tier_id.trim().toLowerCase() === 'aistudio_paid'
+    ? 'aistudio_paid'
+    : 'aistudio_free'
+  antigravityProjectId.value = newAccount.platform === 'antigravity' && typeof credentials?.project_id === 'string' ? credentials.project_id : ''
   geminiCacheEnabled.value = credentials?.gemini_explicit_cache_enabled === true
   geminiCacheTTL.value = Number(credentials?.gemini_explicit_cache_max_ttl_seconds ?? 86400)
   const accountExtra = (newAccount.extra as Record<string, unknown>) || {}
+  openaiPassthroughModelFilterEnabled.value = accountExtra.openai_passthrough_model_filter === true
+  openaiFlattenNamespacesEnabled.value = accountExtra.openai_responses_flatten_namespaces === true
+  openAIImagesURLToBase64Enabled.value = accountExtra.images_url_to_b64_json === true
+  openAIImageSizeTiers.value = readOpenAIImageSizeTiers(accountExtra)
   const fpMode = accountExtra.codex_fingerprint_mode
   codexFingerprintMode.value = fpMode === 'device' || fpMode === 'session' || fpMode === 'full' ? fpMode : 'off'
   editPlanType.value = typeof credentials?.plan_type === 'string' ? credentials.plan_type.trim().toLowerCase() : ''
@@ -5611,7 +5713,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       ? credentials.zhipu_project
       : ''
   openCodeMode.value = (credentials?.account_mode ?? accountExtra.account_mode) === 'zen' ? 'zen' : 'go'
-  openCodeRules.value = Array.isArray(credentials?.protocol_rules) ? credentials.protocol_rules.map(rule => ({ ...rule })) as OpenCodeRule[] : null
+  openCodeRules.value = readOpenCodeRules(credentials?.protocol_rules)
   const storedCNApiMode = accountExtra.cn_api_mode ?? credentials?.api_protocol ?? (newAccount.platform === 'opencode_go' ? 'adaptive' : 'chat_completions')
   cnApiMode.value = storedCNApiMode === 'adaptive' || storedCNApiMode === 'anthropic' ||
     (storedCNApiMode === 'responses' && ['deepseek', 'kimi', 'minimax', 'opencode_go'].includes(newAccount.platform))
@@ -6813,7 +6915,7 @@ const handleSubmit = async () => {
     if (props.account.type === 'apikey') {
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
-      const shouldApplyModelMapping = !(props.account.platform === 'openai' && openaiPassthroughEnabled.value)
+      const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
 
       // Always update credentials for apikey type to handle model mapping changes
       const newCredentials: Record<string, unknown> = {
@@ -6821,6 +6923,9 @@ const handleSubmit = async () => {
         base_url: newBaseUrl
       }
       if (props.account.platform === 'gemini') {
+        if (isOfficialGeminiBaseURL(newBaseUrl) && geminiAIStudioTierChanged.value) {
+          newCredentials.tier_id = editGeminiAIStudioTier.value
+        }
         if (geminiCacheEnabled.value && (!Number.isInteger(geminiCacheTTL.value) || geminiCacheTTL.value < 60 || geminiCacheTTL.value > 86400)) {
           appStore.showError(t('geminiCache.capability.invalidTTL'))
           return
@@ -6828,12 +6933,17 @@ const handleSubmit = async () => {
         newCredentials.gemini_explicit_cache_enabled = geminiCacheEnabled.value
         newCredentials.gemini_explicit_cache_max_ttl_seconds = geminiCacheTTL.value
       }
-      if (props.account.platform === 'command_code') {
-        if (!validOpenCodeRules(openCodeRules.value)) {
+      if (getAdditionalProvider(props.account.platform)) {
+        if (!validOpenCodeRules(additionalConnection.value.rules)) {
           appStore.showError(t('admin.accounts.openCode.invalidRules'))
           return
         }
-        newCredentials.protocol_rules = openCodeRules.value
+        const originalConnection = providerConnection(props.account.platform, currentCredentials)
+        if (JSON.stringify(originalConnection) !== JSON.stringify(additionalConnection.value)) {
+          applyProviderConnection(newCredentials, props.account.platform, additionalConnection.value)
+        } else if (!currentCredentials.base_url) {
+          delete newCredentials.base_url
+        }
       }
       if (isCNProvider.value && cnApiMode.value === 'adaptive') {
         newCredentials.base_url = (adaptiveBaseUrls.value.chat_completions || cnAdaptiveProtocolOptions.value[0]?.url || newBaseUrl).trim()
@@ -7221,7 +7331,7 @@ const handleSubmit = async () => {
       if (props.account.platform === 'openai' && (props.account.type === 'oauth' || props.account.type === 'setup-token')) {
         if (editPlanType.value) newCredentials.plan_type = editPlanType.value
         else delete newCredentials.plan_type
-        const shouldApplyModelMapping = !openaiPassthroughEnabled.value
+        const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
         if (shouldApplyModelMapping) {
           const modelMapping = buildModelRestrictionMapping()
           if (modelMapping) {
@@ -7253,6 +7363,11 @@ const handleSubmit = async () => {
       const currentCredentials = (updatePayload.credentials as Record<string, unknown>) ||
         ((props.account.credentials as Record<string, unknown>) || {})
       const newCredentials: Record<string, unknown> = { ...currentCredentials }
+
+      if (props.account.type === 'oauth') {
+        if (antigravityProjectId.value) newCredentials.project_id = antigravityProjectId.value
+        else delete newCredentials.project_id
+      }
 
       // 移除旧字段
       delete newCredentials.model_whitelist
@@ -7415,7 +7530,14 @@ const handleSubmit = async () => {
     if (isCNProvider.value && props.account.type === 'apikey') {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
-      newExtra.cn_billing_mode = cnBillingPlanSupported.value && cnBillingMode.value === 'coding_plan' ? 'coding_plan' : 'payg'
+      if (props.account.platform === 'opencode_go') {
+        const storedMode = (props.account.credentials?.account_mode ?? props.account.extra?.account_mode) === 'zen' ? 'zen' : 'go'
+        if (openCodeMode.value !== storedMode) {
+          newExtra.cn_billing_mode = openCodeMode.value === 'go' ? 'coding_plan' : 'payg'
+        }
+      } else {
+        newExtra.cn_billing_mode = cnBillingPlanSupported.value && cnBillingMode.value === 'coding_plan' ? 'coding_plan' : 'payg'
+      }
       newExtra.cn_api_mode = cnApiProtocolOptions.value.some(option => option.value === cnApiMode.value)
         ? cnApiMode.value
         : 'chat_completions'
@@ -7554,6 +7676,19 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.openai_passthrough
         delete newExtra.openai_oauth_passthrough
+      }
+      if (!isSparkShadowAccount.value) applyOpenAIImageSizeTiersToExtra(newExtra, openAIImageSizeTiers.value)
+      if (!isSparkShadowAccount.value && !isImagePoolModeAccount(props.account)) {
+        if (openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value) newExtra.openai_passthrough_model_filter = true
+        else delete newExtra.openai_passthrough_model_filter
+      }
+      if (!isSparkShadowAccount.value && props.account.type === 'oauth') {
+        if (openaiFlattenNamespacesEnabled.value) newExtra.openai_responses_flatten_namespaces = true
+        else delete newExtra.openai_responses_flatten_namespaces
+      }
+      if (props.account.type === 'apikey') {
+        if (openAIImagesURLToBase64Enabled.value) newExtra.images_url_to_b64_json = true
+        else delete newExtra.images_url_to_b64_json
       }
       if (isSparkShadowAccount.value) {
         delete newExtra.openai_long_context_billing_enabled
@@ -7766,6 +7901,20 @@ const handleSubmit = async () => {
       if (guardMinOverridesChanged()) {
         updatePayload.upstream_billing_guard_group_min_limits = normalizedGuardMinOverrides()
       }
+    }
+
+    const header = upstreamRequestIdHeader.value.trim()
+    const headerChanged = header !== readUpstreamRequestIdHeader(props.account.extra)
+    const groupSyncChanged = showUpstreamBillingProbeConfig.value && !isImagePoolModeAccount(props.account) &&
+      upstreamGroupSyncEnabled.value !== (props.account.extra?.upstream_billing_group_sync_enabled === true)
+    if (headerChanged || groupSyncChanged) {
+      const extra: Record<string, unknown> = { ...((updatePayload.extra ?? props.account.extra) as Record<string, unknown> | undefined) }
+      if (headerChanged) {
+        if (header) extra.upstream_request_id_header = header
+        else delete extra.upstream_request_id_header
+      }
+      if (groupSyncChanged) extra.upstream_billing_group_sync_enabled = upstreamGroupSyncEnabled.value
+      updatePayload.extra = extra
     }
 
     const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {

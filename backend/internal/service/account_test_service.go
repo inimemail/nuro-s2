@@ -227,8 +227,21 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		c.Request = c.Request.WithContext(WithHTTPUpstreamRedirectsDisabled(ctx))
 		if strings.TrimSpace(modelID) == "" {
 			modelID = "deepseek/deepseek-v4-flash"
+			if account.Platform == PlatformCommandCode {
+				switch account.GetCredential("api_protocol") {
+				case APIProtocolAnthropic:
+					modelID = "claude-sonnet-4-6"
+				case APIProtocolResponses:
+					modelID = "gpt-5.4"
+				}
+			}
+			if mapping := account.GetModelMapping(); len(mapping) > 0 {
+				if models := account.AdditionalProviderModelIDs(); len(models) > 0 && !account.IsModelSupported(modelID) {
+					modelID = models[0]
+				}
+			}
 			if account.Platform == PlatformCline && account.getExtraString("cline_plan") == "ClinePass" &&
-				!account.isRateLimitActiveForKey(clinePassRateLimitKey) {
+				!account.isRateLimitActiveForKey(clinePassRateLimitKey) && account.IsModelSupported("cline-pass/glm-5.3-flash") {
 				modelID = "cline-pass/glm-5.3-flash"
 			}
 		}

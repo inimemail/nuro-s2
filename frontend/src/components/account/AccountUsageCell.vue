@@ -85,11 +85,12 @@
           :resets-at="usageInfo.seven_day_fable.resets_at"
           color="rose"
         />
+      </div>
 
-        <!-- Passive sampling label + active query button -->
-        <div class="flex items-center gap-1.5 mt-0.5">
+      <div class="mt-1 flex flex-wrap items-start gap-x-2 gap-y-1">
+        <div class="flex flex-wrap items-center gap-1.5">
           <span
-            v-if="usageInfo.source === 'passive'"
+            v-if="usageInfo?.source === 'passive'"
             class="text-[9px] text-gray-400 dark:text-gray-500 italic"
           >
             {{ t('admin.accounts.usageWindow.passiveSampled') }}
@@ -117,15 +118,13 @@
             {{ t('admin.accounts.usageWindow.activeQuery') }}
           </button>
         </div>
+        <ClaudeResetCreditsCell v-if="account.type === 'oauth'" :account="account" @redeemed="loadActiveUsage" />
       </div>
-
-      <!-- No data yet -->
-      <div v-else class="text-xs text-gray-400">-</div>
     </template>
 
     <!-- OpenAI OAuth accounts: single source from /usage API -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
-      <div v-if="hasOpenAIUsageFallback" class="space-y-1">
+      <div v-if="hasOpenAIUsageFallback || !loading" class="space-y-1">
         <UsageProgressBar
           v-if="usageInfo?.five_hour"
           label="5h"
@@ -147,7 +146,7 @@
           :show-now-when-idle="true"
           color="emerald"
         />
-        <div class="mt-1 flex min-w-max items-center gap-1.5 whitespace-nowrap">
+        <div class="mt-1 flex flex-wrap items-center gap-1.5 whitespace-nowrap">
           <span
             v-if="showCodexResetCredits"
             class="inline-flex h-6 shrink-0 items-center rounded bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
@@ -220,6 +219,17 @@
             {{ codexResetCreditButtonText }}
           </button>
           <button
+            type="button"
+            data-testid="codex-credit-balance"
+            class="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1 text-[10px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-300 dark:hover:bg-emerald-900/30"
+            :disabled="codexCreditLoading || activeQueryLoading || codexResetCreditLoading"
+            :title="t('admin.accounts.codexCreditBalance.hint')"
+            @click="loadCodexCreditBalance"
+          >
+            {{ t('admin.accounts.codexCreditBalance.label') }}
+            <span class="tabular-nums">{{ codexCreditBalanceDisplay }}</span>
+          </button>
+          <button
             v-if="showCodexInviteButton"
             type="button"
             class="inline-flex h-6 shrink-0 items-center rounded px-1 text-[10px] font-medium text-emerald-600 transition-colors hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-900/30"
@@ -228,6 +238,9 @@
             邀请
           </button>
         </div>
+        <p v-if="codexCreditError" class="text-[10px] text-red-600 dark:text-red-400" role="status">
+          {{ codexCreditError }}
+        </p>
         <div
           v-if="showCodexResetCreditDetails && codexResetCreditExpirations.length > 1"
           class="mt-1 inline-grid max-w-full gap-0.5 rounded border border-gray-200 bg-white px-1.5 py-1 text-[10px] leading-4 text-gray-600 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
@@ -821,6 +834,8 @@ import AntigravityQuotaWindows from './AntigravityQuotaWindows.vue'
 import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import OllamaCloudUsageCell from './OllamaCloudUsageCell.vue'
+import type { OpenAICodexCredits } from '@/api/admin/accounts'
+import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import OpenCodeGoUsageCell from './OpenCodeGoUsageCell.vue'
 import { isOpenCodeUsageAccount } from '@/api/admin/opencodeUsage'
 import CNProviderUsageCell from './CNProviderUsageCell.vue'
@@ -870,6 +885,9 @@ onBeforeUnmount(() => { unmounted.value = true; usageGeneration++; accountGenera
 
 const loading = ref(false)
 const activeQueryLoading = ref(false)
+const codexCreditBalance = ref<OpenAICodexCredits | null>(null)
+const codexCreditLoading = ref(false)
+const codexCreditError = ref('')
 const codexResetCreditLoading = ref(false)
 const codexAutoResetModeLoading = ref(false)
 const codexResetConfirming = ref(false)
@@ -1004,6 +1022,15 @@ const codexResetCreditButtonTitle = computed(() => {
   if (isShadow.value) return '影子账号不支持重置次数消耗，请在母账号上操作'
   if (codexResetCreditsAvailable.value <= 0) return '没有可用重置次数'
   return ''
+})
+
+const codexCreditBalanceDisplay = computed(() => {
+  const credits = codexCreditBalance.value
+  if (!credits) return '—'
+  if (credits.unlimited) return t('admin.accounts.codexCreditBalance.unlimited')
+  if (!credits.has_credits) return '0'
+  const balance = credits.balance?.trim()
+  return balance && balance.length <= 24 && /^\d+(?:\.\d+)?$/.test(balance) ? balance : t('admin.accounts.codexCreditBalance.available')
 })
 
 const codexInvites = computed(() => usageInfo.value?.codex_invites ?? null)
@@ -1150,6 +1177,7 @@ const refreshCodexResetCreditUsage = async () => {
   const inviteGeneration = ++codexInviteQueryGeneration
   const result = await adminAPI.accounts.queryOpenAIQuota(scope.accountID)
   if (!scope.isCurrent() || generation !== codexResetCreditQueryGeneration) return
+  codexCreditBalance.value = result.credits ?? null
   const count = result.rate_limit_reset_credits?.available_count
   const expirations = result.rate_limit_reset_credits?.credits
     ?.map((credit) => credit.expires_at?.trim() ?? '')
@@ -1160,6 +1188,20 @@ const refreshCodexResetCreditUsage = async () => {
     codex_reset_credit_expirations: expirations,
     ...(inviteGeneration === codexInviteQueryGeneration ? { codex_invites: result.invites ?? null } : {})
   })
+}
+
+const loadCodexCreditBalance = async () => {
+  if (codexCreditLoading.value) return
+  const scope = captureAccountScope()
+  codexCreditLoading.value = true
+  codexCreditError.value = ''
+  try {
+    await refreshCodexResetCreditUsage()
+  } catch {
+    if (scope.isCurrent()) codexCreditError.value = t('admin.accounts.codexCreditBalance.failed')
+  } finally {
+    if (scope.isCurrent()) codexCreditLoading.value = false
+  }
 }
 
 const refreshCodexInviteUsage = async () => {
@@ -2108,6 +2150,9 @@ watch(usageIdentity, () => {
   usageInfo.value = null
   error.value = null
   codexResetCreditLoading.value = false
+  codexCreditBalance.value = null
+  codexCreditLoading.value = false
+  codexCreditError.value = ''
   codexResetConfirming.value = false
   codexAutoResetModeLoading.value = false
   showCodexResetCreditDetails.value = false

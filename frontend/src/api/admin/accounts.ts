@@ -345,7 +345,14 @@ export async function getUsage(id: number, source?: 'passive' | 'active', force?
   return data
 }
 
+export interface OpenAICodexCredits {
+  has_credits: boolean
+  unlimited: boolean
+  balance: string | null
+}
+
 export interface OpenAICodexResetCreditUsage {
+  credits?: OpenAICodexCredits | null
   rate_limit_reset_credits?: {
     available_count?: number
     credits?: Array<{
@@ -695,10 +702,17 @@ export async function syncUpstreamModels(id: number, options?: { signal?: AbortS
 }
 
 export interface SyncUpstreamPreviewParams {
+  proxy_id?: number
   platform: string
   type: string
   base_url?: string
   api_key: string
+  account_mode?: string
+  api_protocol?: string
+  api_base_urls?: Record<string, string>
+  anthropic_apikey_auth_scheme?: 'x_api_key' | 'authorization_bearer'
+  header_override_enabled?: boolean
+  header_overrides?: Record<string, string>
 }
 
 /**
@@ -815,6 +829,16 @@ export async function importData(payload: {
     data: payload.data,
     skip_default_group_bind: payload.skip_default_group_bind
   })
+  return data
+}
+
+export async function verifyOpenAICodexPAT(token: string, proxyId: number | null, signal?: AbortSignal) {
+  const { data } = await apiClient.post<{
+    email: string
+    chatgpt_account_id: string
+    chatgpt_user_id: string
+    plan_type: string
+  }>('/admin/openai/verify-codex-pat', { token, proxy_id: proxyId }, { signal })
   return data
 }
 
@@ -1040,6 +1064,7 @@ export const accountsAPI = {
   syncFromCrs,
   exportData,
   importData,
+  verifyOpenAICodexPAT,
   importCodexSession,
   getAntigravityDefaultModelMapping,
   batchDelete,
@@ -1072,7 +1097,8 @@ export interface GrokModelDiagnosticsResult {
   attempted_at: string
   succeeded_at?: string
   catalog_count: number
-  models: Array<{ model: string; status: 'listed' | 'not_listed' | 'unverifiable' | 'out_of_scope' }>
+  catalog_models?: string[]
+  models: Array<{ model: string; target?: string; status: 'listed' | 'not_listed' | 'unverifiable' | 'out_of_scope' }>
 }
 
 export async function getGrokModelDiagnostics(id: number, signal?: AbortSignal): Promise<GrokModelDiagnosticsResult> {

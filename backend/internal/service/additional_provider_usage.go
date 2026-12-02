@@ -48,6 +48,16 @@ func clineWalletKey(model string) string {
 }
 
 func (a *Account) additionalProviderOfficialHost() string {
+	if a.Platform == PlatformCommandCode {
+		if mode := strings.TrimSpace(a.GetCredential("api_protocol")); isNativeProviderProtocol(mode) {
+			return additionalProviderOfficialHost(a.Platform, a.additionalProviderBaseURL(mode))
+		}
+		for _, protocol := range []string{APIProtocolChatCompletions, APIProtocolAnthropic, APIProtocolResponses} {
+			if additionalProviderOfficialHost(a.Platform, a.additionalProviderBaseURL(protocol)) == "" {
+				return ""
+			}
+		}
+	}
 	return additionalProviderOfficialHost(a.Platform, a.GetOpenAIBaseURL())
 }
 

@@ -189,6 +189,31 @@ func (h *OpenAIOAuthHandler) RefreshToken(c *gin.Context) {
 	response.Success(c, tokenInfo)
 }
 
+// VerifyCodexPAT verifies a manually entered personal access token with OpenAI.
+func (h *OpenAIOAuthHandler) VerifyCodexPAT(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+	var req struct {
+		Token   string `json:"token" binding:"required"`
+		ProxyID *int64 `json:"proxy_id" binding:"omitempty,gt=0"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid Codex personal access token request")
+		return
+	}
+	info, err := h.openaiOAuthService.VerifyCodexPAT(c.Request.Context(), req.Token, req.ProxyID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"email":              info.Email,
+		"chatgpt_account_id": info.ChatGPTAccountID,
+		"chatgpt_user_id":    info.ChatGPTUserID,
+		"plan_type":          info.PlanType,
+	})
+}
+
 // RefreshAccountToken refreshes token for a specific OpenAI account
 // POST /api/v1/admin/openai/accounts/:id/refresh
 func (h *OpenAIOAuthHandler) RefreshAccountToken(c *gin.Context) {

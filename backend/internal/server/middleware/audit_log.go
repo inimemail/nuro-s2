@@ -92,6 +92,8 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"PUT /api/v1/admin/accounts/:id/ollama-cloud-usage/session": {},
 	"POST /api/v1/admin/accounts/import/codex-session":          {},
 	"POST /api/v1/admin/accounts/data":                          {},
+	"POST /api/v1/admin/openai/verify-codex-pat":                {},
+	"POST /api/v1/admin/accounts/models/sync-upstream-preview":  {},
 }
 
 func SkipAudit(c *gin.Context) { c.Set(auditContextSkip, true) }

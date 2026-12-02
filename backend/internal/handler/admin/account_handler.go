@@ -63,6 +63,7 @@ type AccountHandler struct {
 	rpmCache                service.RPMCache
 	tokenCacheInvalidator   service.TokenCacheInvalidator
 	upstreamBillingProbe    *service.UpstreamBillingProbeService
+	claudeResetCredits      claudeResetReader
 	openCodeGoUsage         *service.OpenCodeGoUsageService
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cnProviderQuota         *service.CNProviderQuotaService
@@ -2673,10 +2674,17 @@ func (h *AccountHandler) SyncUpstreamModels(c *gin.Context) {
 // POST /api/v1/admin/accounts/models/sync-upstream-preview
 func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 	var req struct {
-		Platform string `json:"platform" binding:"required"`
-		Type     string `json:"type" binding:"required"`
-		BaseURL  string `json:"base_url"`
-		APIKey   string `json:"api_key" binding:"required"`
+		Platform                  string            `json:"platform" binding:"required"`
+		Type                      string            `json:"type" binding:"required"`
+		BaseURL                   string            `json:"base_url"`
+		APIKey                    string            `json:"api_key" binding:"required"`
+		AccountMode               string            `json:"account_mode"`
+		APIProtocol               string            `json:"api_protocol"`
+		APIBaseURLs               map[string]string `json:"api_base_urls"`
+		ProxyID                   *int64            `json:"proxy_id" binding:"omitempty,gt=0"`
+		AnthropicAPIKeyAuthScheme string            `json:"anthropic_apikey_auth_scheme" binding:"omitempty,oneof=x_api_key authorization_bearer"`
+		HeaderOverrideEnabled     bool              `json:"header_override_enabled"`
+		HeaderOverrides           map[string]string `json:"header_overrides"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -2690,6 +2698,31 @@ func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 			"api_key":  req.APIKey,
 			"base_url": req.BaseURL,
 		},
+	}
+	if service.IsCNProvider(req.Platform) || service.IsAdditionalAPIKeyProvider(req.Platform) {
+		tempAccount.Credentials["account_mode"] = req.AccountMode
+		tempAccount.Credentials["api_protocol"] = req.APIProtocol
+		tempAccount.Credentials["api_base_urls"] = req.APIBaseURLs
+	}
+	if req.Platform == service.PlatformAnthropic && req.Type == service.AccountTypeAPIKey {
+		tempAccount.Extra = map[string]any{"anthropic_apikey_auth_scheme": req.AnthropicAPIKeyAuthScheme}
+	}
+	if tempAccount.IsHeaderOverrideEligible() && req.HeaderOverrideEnabled {
+		tempAccount.Credentials["header_override_enabled"] = true
+		tempAccount.Credentials["header_overrides"] = req.HeaderOverrides
+		if err := service.NormalizeHeaderOverrideCredentials(tempAccount.Credentials); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+
+	if req.ProxyID != nil {
+		proxy, err := h.adminService.GetProxy(c.Request.Context(), *req.ProxyID)
+		if err != nil || proxy == nil || proxy.ID != *req.ProxyID {
+			response.BadRequest(c, "Account proxy is unavailable")
+			return
+		}
+		tempAccount.ProxyID, tempAccount.Proxy = req.ProxyID, proxy
 	}
 
 	if h.accountTestService == nil {

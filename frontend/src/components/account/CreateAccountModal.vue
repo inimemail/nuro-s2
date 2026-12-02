@@ -67,148 +67,32 @@
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
 
-      <!-- Platform Selection - Segmented Control Style -->
       <div>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
-        <div class="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 sm:grid-cols-3 lg:grid-cols-4 dark:bg-dark-700" role="group" :aria-label="t('admin.accounts.platform')" data-tour="account-form-platform">
-          <button
-            type="button"
-            @click="form.platform = 'anthropic'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'anthropic'
-                ? 'bg-white text-orange-600 shadow-sm dark:bg-dark-600 dark:text-orange-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <Icon name="sparkles" size="sm" />
-            Anthropic
-          </button>
-          <button
-            type="button"
-            @click="form.platform = 'openai'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'openai'
-                ? 'bg-white text-green-600 shadow-sm dark:bg-dark-600 dark:text-green-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <svg
-              class="h-4 w-4"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width="1.5"
+        <div class="mt-2 space-y-2" role="group" :aria-label="t('admin.accounts.platform')" data-tour="account-form-platform">
+          <div v-for="row in accountPlatformRows" :key="row[0].value" class="grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-700" :class="platformColumns[row.length]">
+            <button
+              v-for="provider in row"
+              :key="provider.value"
+              type="button"
+              :aria-pressed="form.platform === provider.value"
+              :data-testid="`platform-button-${provider.value}`"
+              class="flex min-h-10 min-w-0 items-center justify-center gap-2 rounded-md px-2 py-2.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
+              :class="form.platform === provider.value
+                ? ['bg-white shadow-sm dark:bg-dark-600', platformTextClass(provider.value)]
+                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
+              @click="form.platform = provider.value"
             >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z"
-              />
-            </svg>
-            OpenAI
-          </button>
-          <button
-            type="button"
-            @click="form.platform = 'gemini'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'gemini'
-                ? 'bg-white text-blue-600 shadow-sm dark:bg-dark-600 dark:text-blue-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <svg
-              class="h-4 w-4"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M12 2l1.5 6.5L20 10l-6.5 1.5L12 18l-1.5-6.5L4 10l6.5-1.5L12 2z"
-              />
-            </svg>
-            Gemini
-          </button>
-          <button
-            type="button"
-            @click="form.platform = 'antigravity'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'antigravity'
-                ? 'bg-white text-purple-600 shadow-sm dark:bg-dark-600 dark:text-purple-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <Icon name="cloud" size="sm" />
-            Antigravity
-          </button>
-          <button
-            type="button"
-            @click="form.platform = 'grok'"
-            :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition-all',
-              form.platform === 'grok'
-                ? 'bg-white text-sky-600 shadow-sm dark:bg-dark-600 dark:text-sky-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <Icon name="sparkles" size="sm" />
-            Grok
-          </button>
-          <button
-            type="button"
-            @click="form.platform = 'typesafe'"
-            :class="['flex min-w-0 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all', form.platform === 'typesafe' ? 'bg-white text-teal-600 shadow-sm dark:bg-dark-600 dark:text-teal-400' : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200']"
-          >
-            <Icon name="shield" size="sm" />
-            TypeSafe
-          </button>
-          <button
-            v-for="provider in [{ value: 'kimi', label: 'Kimi' }, { value: 'zhipu', label: 'Zhipu' }, { value: 'deepseek', label: 'DeepSeek' }, { value: 'minimax', label: 'MiniMax' }, { value: 'opencode_go', label: 'OpenCode Go' }]"
-            :key="provider.value"
-            type="button"
-            :aria-pressed="form.platform === provider.value"
-            @click="form.platform = provider.value as AccountPlatform"
-            :class="[
-              'flex min-w-0 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
-              form.platform === provider.value
-                ? 'bg-white text-sky-600 shadow-sm dark:bg-dark-600 dark:text-sky-400'
-                : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
-            ]"
-          >
-            <Icon name="sparkles" size="sm" />
-            {{ provider.label }}
-          </button>
-          <button
-            v-for="provider in additionalProviderOptions"
-            :key="provider.value"
-            type="button"
-            :aria-pressed="form.platform === provider.value"
-            @click="form.platform = provider.value"
-            class="flex min-w-0 items-center justify-center gap-1.5 rounded-md px-2 py-2.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
-            :class="form.platform === provider.value
-              ? ['bg-white shadow-sm dark:bg-dark-600', platformTextClass(provider.value)]
-              : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
-          >
-            <PlatformIcon :platform="provider.value" />
-            <span>{{ provider.label }}</span>
-          </button>
+              <PlatformIcon :platform="provider.value" size="sm" />
+              <span>{{ provider.label }}</span>
+            </button>
+          </div>
         </div>
       </div>
 
       <p v-if="getAdditionalProvider(form.platform)" class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
         {{ t(`admin.accounts.additionalProviders.${form.platform}`) }}
       </p>
-
-      <details v-if="form.platform === 'command_code'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
-        <summary class="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</summary>
-        <OpenCodeSettings class="mt-3" mode="go" v-model:rules="openCodeRules" adaptive command-code />
-      </details>
 
       <!-- Account Type Selection (Anthropic) -->
       <div v-if="form.platform === 'anthropic'">
@@ -956,6 +840,12 @@
       </div>
 
       <!-- Upstream config (only for Antigravity upstream type) -->
+      <label v-if="form.platform === 'antigravity' && antigravityAccountType === 'oauth'" class="block">
+        <span class="input-label">{{ t('admin.accounts.antigravityProjectIdLabel') }}</span>
+        <input v-model.trim="antigravityProjectId" type="text" class="input font-mono" autocomplete="off" />
+        <span class="input-hint">{{ t('admin.accounts.antigravityProjectIdHint') }}</span>
+      </label>
+
       <div v-if="form.platform === 'antigravity' && antigravityAccountType === 'upstream'" class="space-y-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.upstream.baseUrl') }}</label>
@@ -1265,8 +1155,9 @@
 
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
       <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
+        <ProviderConnectionFields v-if="getAdditionalProvider(form.platform)" :platform="form.platform" v-model="additionalConnection" />
         <GeminiCacheCapabilityFields v-if="form.platform === 'gemini'" v-model:enabled="geminiCacheEnabled" v-model:ttl="geminiCacheTTL" :base-url="apiKeyBaseUrl" :pool="poolModeEnabled" />
-        <div>
+        <div v-if="!getAdditionalProvider(form.platform)">
           <label class="input-label">{{ t('admin.accounts.baseUrl') }}</label>
           <input
             v-model="apiKeyBaseUrl"
@@ -1411,7 +1302,7 @@
         </div>
 
         <!-- Gemini API Key tier selection -->
-        <div v-if="form.platform === 'gemini'">
+        <div v-if="form.platform === 'gemini' && isOfficialGeminiBaseURL(apiKeyBaseUrl)">
           <label class="input-label">{{ t('admin.accounts.gemini.tier.label') }}</label>
           <select v-model="geminiTierAIStudio" class="input">
             <option value="aistudio_free">{{ t('admin.accounts.gemini.tier.aiStudio.free') }}</option>
@@ -1490,7 +1381,13 @@
 
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="form.platform" :sync-credentials="syncPreviewCredentials" />
+              <ModelWhitelistSelector
+                v-model="allowedModels"
+                :platform="form.platform"
+                :sync-active="show"
+                :sync-credentials="syncPreviewCredentials"
+                :sync-preview-error="syncPreviewError"
+              />
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0">{{
@@ -1620,6 +1517,9 @@
             </div>
             <button
               type="button"
+              role="switch"
+              :aria-checked="headerOverrideEnabled"
+              :aria-label="t('admin.accounts.headerOverride.title')"
               @click="headerOverrideEnabled = !headerOverrideEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -1696,7 +1596,7 @@
                 + {{ t('admin.accounts.headerOverride.fillTemplate') }}
               </button>
             </div>
-
+            <HeaderOverrideJsonTools :rows="headerOverrideRows" @update:rows="headerOverrideRows = $event" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.headerOverride.emptyValueHint') }}
             </p>
@@ -2319,7 +2219,13 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" platform="anthropic" :sync-credentials="syncPreviewCredentials" />
+            <ModelWhitelistSelector
+              v-model="allowedModels"
+              platform="anthropic"
+              :sync-active="show"
+              :sync-credentials="syncPreviewCredentials"
+              :sync-preview-error="syncPreviewError"
+            />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
@@ -2618,7 +2524,13 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="form.platform" :sync-credentials="syncPreviewCredentials" />
+            <ModelWhitelistSelector
+              v-model="allowedModels"
+              :platform="form.platform"
+              :sync-active="show"
+              :sync-credentials="syncPreviewCredentials"
+              :sync-preview-error="syncPreviewError"
+            />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0">{{
@@ -3430,6 +3342,16 @@
         <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
       </div>
 
+      <div v-if="canSyncUpstreamGroup && upstreamBillingAutoProbeEnabled" class="flex items-start justify-between gap-4 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+        <div>
+          <p class="input-label mb-0">{{ t('admin.accounts.upstreamBilling.autoSyncGroup') }}</p>
+          <p class="input-hint">{{ t('admin.accounts.upstreamBilling.autoSyncGroupHint') }}</p>
+        </div>
+        <Toggle v-model="upstreamGroupSyncEnabled" :aria-label="t('admin.accounts.upstreamBilling.autoSyncGroup')" />
+      </div>
+
+      <UpstreamRequestIdHeaderField v-model="upstreamRequestIdHeader" :platform="form.platform" :type="form.type" />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -3498,6 +3420,25 @@
         </div>
       </div>
 
+      <div v-if="isOpenAIRequestPathCreate" class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
+        <label v-if="isOpenAIOAuthCreate" class="flex items-start gap-3">
+          <input v-model="openaiFlattenNamespacesEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-flatten-namespaces" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.flattenNamespaces') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.flattenNamespacesDesc') }}</span>
+          </span>
+        </label>
+        <label v-if="isOpenAIAPIKeyCreate" class="flex items-start gap-3">
+          <input v-model="openAIImagesURLToBase64Enabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-images-url-to-base64" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.imagesUrlToB64Json') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.imagesUrlToB64JsonDesc') }}</span>
+          </span>
+        </label>
+      </div>
+
+      <OpenAIImageSizeTiersField v-if="form.platform === 'openai'" v-model="openAIImageSizeTiers" class="border-t border-gray-200 pt-4 dark:border-dark-600" />
+
       <!-- OpenAI 自动透传开关（OAuth/API Key） -->
       <div
         v-if="form.platform === 'openai'"
@@ -3526,6 +3467,14 @@
             />
           </button>
         </div>
+
+        <label v-if="openaiPassthroughEnabled && !imagePoolModeEnabled" class="mt-3 flex items-start gap-3">
+          <input v-model="openaiPassthroughModelFilterEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-passthrough-model-filter" />
+          <span class="text-sm">
+            {{ t('admin.accounts.openai.passthroughModelFilter') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.passthroughModelFilterDesc') }}</span>
+          </span>
+        </label>
 
         <div
           v-if="isOpenAIRequestPathCreate && openaiPassthroughEnabled"
@@ -4284,6 +4233,7 @@
         :show-device-code-option="form.platform === 'openai'"
         :show-session-token-option="false"
         :show-access-token-option="false"
+        :show-codex-pat-option="form.platform === 'openai'"
         :show-codex-session-import-option="form.platform === 'openai'"
         :show-agent-identity-option="form.platform === 'openai'"
         :device-user-code="openaiOAuth.deviceUserCode.value"
@@ -4297,6 +4247,7 @@
         @validate-mobile-refresh-token="handleOpenAIValidateMobileRT"
         @start-device-auth="handleOpenAIStartDeviceAuth"
         @validate-session-token="handleValidateSessionToken"
+        @import-codex-pat="handleOpenAIImportCodexPAT"
         @import-codex-session="handleOpenAIImportCodexSession"
       />
 
@@ -4615,7 +4566,7 @@
 </template>
 
 <script setup lang="ts">
-import { additionalProviderOptions, getAdditionalProvider } from '@/utils/additionalProviders'
+import { additionalProviderOptions, getAdditionalProvider, applyProviderConnection, providerConnection } from '@/utils/additionalProviders'
 import { platformTextClass } from '@/utils/platformColors'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { supportsAccountQuota } from '@/utils/accountQuota'
@@ -4671,8 +4622,15 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import PromptCacheCreationOptimizationControl from '@/components/account/PromptCacheCreationOptimizationControl.vue'
 import DownstreamCacheMarkupControl from '@/components/account/DownstreamCacheMarkupControl.vue'
+import Toggle from '@/components/common/Toggle.vue'
+import { extractSafeApiErrorMessage } from '@/utils/apiError'
+import UpstreamRequestIdHeaderField from './UpstreamRequestIdHeaderField.vue'
+import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import OpenAIImageSizeTiersField from './OpenAIImageSizeTiersField.vue'
+import { applyOpenAIImageSizeTiersToExtra, readOpenAIImageSizeTiers } from './openaiImageSizeTiers'
+import ProviderConnectionFields from '@/components/account/ProviderConnectionFields.vue'
 import OpenCodeSettings from '@/components/account/OpenCodeSettings.vue'
 import { openCodeBaseURL, validOpenCodeRules, type OpenCodeMode, type OpenCodeRule } from '@/utils/opencode'
 import PoolModeRetryConditions from '@/components/account/PoolModeRetryConditions.vue'
@@ -4683,6 +4641,7 @@ import {
 	applyInterceptWarmup,
 	getHeaderOverrideTemplate,
 	isHeaderOverrideCapable,
+  isOfficialGeminiBaseURL,
 	isValidHTTPBaseURL,
 	validateHeaderOverrideRows,
   type HeaderOverrideRow
@@ -4847,6 +4806,25 @@ const cnBillingMode = ref<CNBillingMode>('payg')
 const cnApiMode = ref<CNApiMode>('adaptive')
 const openCodeMode = ref<OpenCodeMode>('go')
 const openCodeRules = ref<OpenCodeRule[] | null>(null)
+const additionalConnection = ref(providerConnection('command_code'))
+const accountPlatformRows: ReadonlyArray<ReadonlyArray<{ value: AccountPlatform; label: string }>> = [
+  [
+    { value: 'anthropic', label: 'Anthropic' }, { value: 'openai', label: 'OpenAI' },
+    { value: 'gemini', label: 'Gemini' }, { value: 'antigravity', label: 'Antigravity' },
+    { value: 'grok', label: 'Grok' }, { value: 'typesafe', label: 'TypeSafe / Jev' }
+  ],
+  [
+    { value: 'kimi', label: 'Kimi' }, { value: 'zhipu', label: 'Zhipu GLM' },
+    { value: 'deepseek', label: 'DeepSeek' }, { value: 'minimax', label: 'MiniMax' }
+  ],
+  [{ value: 'opencode_go', label: 'OpenCode' }, ...additionalProviderOptions]
+]
+const platformColumns: Record<number, string> = {
+  6: 'sm:grid-cols-3 lg:grid-cols-6',
+  4: 'sm:grid-cols-4',
+  3: 'sm:grid-cols-3'
+}
+
 function selectOpenCodeMode(mode: OpenCodeMode) {
   const oldDefault = openCodeBaseURL(openCodeMode.value, cnApiMode.value)
   openCodeMode.value = mode
@@ -5028,12 +5006,36 @@ const selectCNBaseUrlPreset = (url: string) => {
 const syncPreviewCredentials = computed(() => {
   const apiKey = apiKeyValue.value.trim()
   if (!apiKey) return undefined
-  return {
+  const connection: { base_url?: string; account_mode?: string; api_protocol?: string; api_base_urls?: Record<string, string> } = {
+    base_url: apiKeyBaseUrl.value.trim() || undefined
+  }
+  if (getAdditionalProvider(form.platform)) {
+    applyProviderConnection(connection, form.platform, additionalConnection.value)
+  } else if (isCNProvider.value) {
+    connection.account_mode = form.platform === 'opencode_go' ? openCodeMode.value : cnBillingMode.value === 'coding_plan' ? 'coding' : 'payg'
+    connection.api_protocol = cnApiMode.value
+    if (cnApiMode.value === 'adaptive') {
+      connection.api_base_urls = Object.fromEntries(cnAdaptiveProtocolOptions.value.map(option => [option.value, adaptiveBaseUrls.value[option.value]?.trim() || option.url]))
+    }
+  }
+  const credentials = {
+    ...connection,
     platform: form.platform,
     type: form.type,
-    base_url: apiKeyBaseUrl.value.trim() || undefined,
-    api_key: apiKey
+    api_key: apiKey,
+    proxy_id: form.proxy_id ?? undefined,
+    anthropic_apikey_auth_scheme: form.platform === 'anthropic' ? anthropicAPIKeyAuthScheme.value : undefined
   }
+  if (isHeaderOverrideCapable(form.platform, form.type)) {
+    applyHeaderOverride(credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create')
+  }
+  return credentials
+})
+
+const syncPreviewError = computed(() => {
+  if (!isHeaderOverrideCapable(form.platform, form.type) || !headerOverrideEnabled.value) return
+  const error = validateHeaderOverrideRows(headerOverrideRows.value)
+  if (error) return t(`admin.accounts.headerOverride.${error}`)
 })
 
 const editQuotaLimit = ref<number | null>(null)
@@ -5291,6 +5293,10 @@ const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
 const upstreamBillingAutoProbeEnabled = ref(true)
 const openaiPassthroughEnabled = ref(false)
+const openaiPassthroughModelFilterEnabled = ref(false)
+const openaiFlattenNamespacesEnabled = ref(false)
+const openAIImagesURLToBase64Enabled = ref(false)
+const openAIImageSizeTiers = ref(readOpenAIImageSizeTiers(undefined))
 const openAILongContextBillingEnabled = ref(false)
 const openAILongContextBillingTouched = ref(false)
 const toggleOpenAILongContextBilling = () => {
@@ -5376,6 +5382,7 @@ adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
 loadQuotaNotifyGlobal()
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
+const antigravityProjectId = ref('')
 const antigravityAccountType = ref<'oauth' | 'upstream'>('oauth') // For antigravity: oauth or upstream
 const upstreamBaseUrl = ref('') // For upstream type: base URL
 const upstreamApiKey = ref('') // For upstream type: API key
@@ -5656,7 +5663,7 @@ const openAIWSModeConcurrencyHintKey = computed(() =>
 )
 
 const isOpenAIModelRestrictionDisabled = computed(() =>
-  form.platform === 'openai' && openaiPassthroughEnabled.value
+  form.platform === 'openai' && openaiPassthroughEnabled.value && !openaiPassthroughModelFilterEnabled.value
 )
 
 const mixedChannelWarningMessageText = computed(() => {
@@ -5832,7 +5839,9 @@ watch(
 watch(
   () => form.platform,
   (newPlatform, previousPlatform) => {
+    antigravityProjectId.value = ''
     if (getAdditionalProvider(newPlatform) || getAdditionalProvider(previousPlatform)) {
+      additionalConnection.value = providerConnection(newPlatform)
       apiKeyValue.value = ''
       form.group_ids = []
     }
@@ -5860,7 +5869,8 @@ watch(
             ? 'https://api.typesafe.ai'
           : 'https://api.anthropic.com')
     // Clear model-related settings
-    allowedModels.value = []
+    allowedModels.value = newPlatform === 'typesafe' ? ['jev-latest'] : []
+    if (newPlatform === 'typesafe') modelRestrictionMode.value = 'whitelist'
     modelMappings.value = []
     headerOverrideEnabled.value = false
     headerOverrideRows.value = []
@@ -5922,6 +5932,10 @@ watch(
     }
     if (newPlatform !== 'openai') {
       openaiPassthroughEnabled.value = false
+      openaiPassthroughModelFilterEnabled.value = false
+      openaiFlattenNamespacesEnabled.value = false
+      openAIImagesURLToBase64Enabled.value = false
+      openAIImageSizeTiers.value = readOpenAIImageSizeTiers(undefined)
       openAILongContextBillingEnabled.value = false
       openAILongContextBillingTouched.value = false
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
@@ -6344,6 +6358,27 @@ const openMixedChannelDialog = (opts: {
   showMixedChannelWarning.value = true
 }
 
+const upstreamRequestIdHeader = ref('')
+const upstreamGroupSyncEnabled = ref(false)
+const canSyncUpstreamGroup = computed(() =>
+  form.type === 'apikey' && form.platform !== 'typesafe' && !getAdditionalProvider(form.platform) && !imagePoolModeEnabled.value
+)
+watch(() => [form.platform, form.type], () => { upstreamGroupSyncEnabled.value = false })
+const withUpstreamRequestIdHeader = (extra?: Record<string, unknown>) => {
+  const header = upstreamRequestIdHeader.value.trim()
+  return header ? { ...extra, upstream_request_id_header: header } : extra
+}
+
+const createConfiguredAccount = (payload: CreateAccountRequest) => {
+  const extra = withUpstreamRequestIdHeader(payload.extra)
+  if (canSyncUpstreamGroup.value && upstreamBillingAutoProbeEnabled.value && upstreamGroupSyncEnabled.value) {
+    return adminAPI.accounts.create({ ...payload, extra: { ...extra, upstream_billing_group_sync_enabled: true } })
+  }
+  return adminAPI.accounts.create(extra === payload.extra ? payload : { ...payload, extra })
+}
+
+let codexPATVerification: AbortController | undefined
+
 const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccountRequest => {
   if (needsMixedChannelCheck(payload.platform) && antigravityMixedChannelConfirmed.value) {
     return {
@@ -6389,7 +6424,7 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
   submitting.value = true
   try {
-    await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
+    await createConfiguredAccount(withAntigravityConfirmFlag(payload))
     appStore.showSuccess(t('admin.accounts.accountCreated'))
     emit('created')
     handleClose()
@@ -6412,6 +6447,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  upstreamRequestIdHeader.value = ''
+  upstreamGroupSyncEnabled.value = false
+  antigravityProjectId.value = ''
   step.value = 1
   form.name = ''
   form.notes = ''
@@ -6485,6 +6523,10 @@ const resetForm = () => {
   autoPauseOnExpired.value = true
   upstreamBillingAutoProbeEnabled.value = true
   openaiPassthroughEnabled.value = false
+  openaiPassthroughModelFilterEnabled.value = false
+  openaiFlattenNamespacesEnabled.value = false
+  openAIImagesURLToBase64Enabled.value = false
+  openAIImageSizeTiers.value = readOpenAIImageSizeTiers(undefined)
   codexFingerprintMode.value = 'off'
   createPlanType.value = ''
   openAILongContextBillingEnabled.value = false
@@ -6561,6 +6603,7 @@ const resetForm = () => {
 }
 
 const handleClose = () => {
+  codexPATVerification?.abort()
   antigravityMixedChannelConfirmed.value = false
   clearMixedChannelDialog()
   emit('close')
@@ -6712,6 +6755,12 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra.openai_passthrough
     delete extra.openai_oauth_passthrough
   }
+  if (isOpenAIRequestPathCreate.value && openaiPassthroughEnabled.value && !imagePoolModeEnabled.value && openaiPassthroughModelFilterEnabled.value) {
+    extra.openai_passthrough_model_filter = true
+  }
+  if (isOpenAIOAuthCreate.value && openaiFlattenNamespacesEnabled.value) extra.openai_responses_flatten_namespaces = true
+  if (isOpenAIAPIKeyCreate.value && openAIImagesURLToBase64Enabled.value) extra.images_url_to_b64_json = true
+  if (isOpenAIRequestPathCreate.value) applyOpenAIImageSizeTiersToExtra(extra, openAIImageSizeTiers.value)
   if (isOpenAIRequestPathCreate.value) {
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
   } else {
@@ -6931,7 +6980,7 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
 const buildCNProviderExtra = (base?: Record<string, unknown>): Record<string, unknown> | undefined => {
   if (!isCNProvider.value) return base
   const extra: Record<string, unknown> = { ...(base || {}) }
-  extra.cn_billing_mode = cnBillingMode.value
+  extra.cn_billing_mode = form.platform === 'opencode_go' && openCodeMode.value === 'go' ? 'coding_plan' : cnBillingMode.value
   extra.cn_api_mode = cnApiMode.value
   if (cnApiMode.value === 'adaptive') {
     extra.cn_api_base_urls = Object.fromEntries(cnAdaptiveProtocolOptions.value.map(option => [option.value, (adaptiveBaseUrls.value[option.value] || option.url).trim()]))
@@ -7300,12 +7349,12 @@ const handleSubmit = async () => {
     credentials.account_mode = openCodeMode.value
     credentials.protocol_rules = openCodeRules.value
   }
-  if (form.platform === 'command_code') {
-    if (!validOpenCodeRules(openCodeRules.value)) {
+  if (getAdditionalProvider(form.platform)) {
+    if (!validOpenCodeRules(additionalConnection.value.rules)) {
       appStore.showError(t('admin.accounts.openCode.invalidRules'))
       return
     }
-    credentials.protocol_rules = openCodeRules.value
+    applyProviderConnection(credentials, form.platform, additionalConnection.value)
   }
   if (isCNProvider.value && cnApiMode.value === 'adaptive') {
     credentials.base_url = (adaptiveBaseUrls.value.chat_completions || defaultBaseUrl).trim()
@@ -7316,7 +7365,7 @@ const handleSubmit = async () => {
     if (zhipuProject.value.trim()) credentials.zhipu_project = zhipuProject.value.trim()
   }
   if (form.platform === 'gemini') {
-    credentials.tier_id = geminiTierAIStudio.value
+    if (isOfficialGeminiBaseURL(apiKeyBaseUrl.value)) credentials.tier_id = geminiTierAIStudio.value
     if (geminiCacheEnabled.value && (!Number.isInteger(geminiCacheTTL.value) || geminiCacheTTL.value < 60 || geminiCacheTTL.value > 86400)) {
       appStore.showError(t('geminiCache.capability.invalidTTL'))
       return
@@ -7438,6 +7487,8 @@ const handleSubmit = async () => {
 }
 
 const goBackToBasicInfo = () => {
+  if (submitting.value) return
+  codexPATVerification?.abort()
   step.value = 1
   oauth.resetState()
   openaiOAuth.resetState()
@@ -7628,7 +7679,7 @@ const handleOpenAIExchange = async (authCode: string) => {
     }
 
     if (shouldCreateOpenAI) {
-      await adminAPI.accounts.create({
+      await createConfiguredAccount({
         name: form.name,
         notes: form.notes,
         platform: 'openai',
@@ -7688,6 +7739,54 @@ const buildOpenAICodexImportCredentialExtras = (): Record<string, unknown> | nul
   return credentials
 }
 
+const handleOpenAIImportCodexPAT = async (token: string) => {
+  const oauthClient = openaiOAuth
+  if (form.platform !== 'openai' || oauthClient.loading.value) return
+  const extras = buildOpenAICodexImportCredentialExtras()
+  if (!extras) return
+
+  const request = new AbortController()
+  codexPATVerification = request
+  oauthClient.loading.value = true
+  oauthClient.error.value = ''
+  try {
+    const identity = await adminAPI.accounts.verifyOpenAICodexPAT(token, form.proxy_id, request.signal)
+    if (request.signal.aborted || !props.show || step.value !== 2) return
+    const credentials = {
+      ...identity,
+      ...extras,
+      access_token: token,
+      auth_mode: 'personalAccessToken',
+      oauth_type: 'personal_access_token'
+    }
+    await submitCreateAccount({
+      name: form.name,
+      notes: form.notes,
+      platform: 'openai',
+      type: 'oauth',
+      credentials,
+      extra: buildOpenAICodexImportExtra(),
+      proxy_id: form.proxy_id,
+      concurrency: form.concurrency,
+      load_factor: form.load_factor ?? undefined,
+      priority: form.priority,
+      rate_multiplier: form.rate_multiplier,
+      group_ids: form.group_ids,
+      expires_at: form.expires_at,
+      auto_pause_on_expired: autoPauseOnExpired.value
+    })
+  } catch (error) {
+    if (!request.signal.aborted) {
+      oauthClient.error.value = extractSafeApiErrorMessage(error, t('admin.accounts.oauth.openai.codexPAT.failed'))
+    }
+  } finally {
+    if (codexPATVerification === request) {
+      codexPATVerification = undefined
+      oauthClient.loading.value = false
+    }
+  }
+}
+
 const formatCodexImportMessages = (messages?: CodexSessionImportMessage[]) => {
   return (messages || [])
     .map((item) => {
@@ -7742,7 +7841,7 @@ const handleOpenAIImportCodexSession = async (content: string) => {
   oauthClient.error.value = ''
 
   try {
-    const extra = buildOpenAICodexImportExtra()
+    const extra = withUpstreamRequestIdHeader(buildOpenAICodexImportExtra())
     const result = await adminAPI.accounts.importCodexSession({
       content: trimmed,
       name: form.name,
@@ -7869,7 +7968,7 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
         const accountName = refreshTokens.length > 1 ? `${baseName} #${i + 1}` : baseName
 
         if (shouldCreateOpenAI) {
-          await adminAPI.accounts.create({
+          await createConfiguredAccount({
             name: accountName,
             notes: form.notes,
             platform: 'openai',
@@ -7962,6 +8061,7 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
         }
 
         const credentials = antigravityOAuth.buildCredentials(tokenInfo, refreshTokens[i])
+        if (antigravityProjectId.value) credentials.project_id = antigravityProjectId.value
         
         // Generate account name with index for batch
         const accountName = refreshTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
@@ -7983,7 +8083,7 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
         })
-        await adminAPI.accounts.create(createPayload)
+        await createConfiguredAccount(createPayload)
         successCount++
       } catch (error: any) {
         failedCount++
@@ -8060,7 +8160,7 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
           ? `${form.name || tokenInfo.email || 'Grok OAuth Account'} #${i + 1}`
           : form.name || tokenInfo.email || 'Grok OAuth Account'
 
-        await adminAPI.accounts.create({
+        await createConfiguredAccount({
           name: accountName,
           notes: form.notes,
           platform: 'grok',
@@ -8169,6 +8269,7 @@ const handleAntigravityExchange = async (authCode: string) => {
 		if (!tokenInfo) return
 
 		const credentials = antigravityOAuth.buildCredentials(tokenInfo)
+		if (antigravityProjectId.value) credentials.project_id = antigravityProjectId.value
 		applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 		// Antigravity 只使用映射模式
 		const antigravityModelMapping = buildModelMappingObject(
@@ -8436,7 +8537,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials.temp_unschedulable_rules = tempUnschedPayload
         }
 
-        await adminAPI.accounts.create({
+        await createConfiguredAccount({
           name: accountName,
           notes: form.notes,
           platform: form.platform,

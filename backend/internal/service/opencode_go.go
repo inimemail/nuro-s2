@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -18,8 +19,9 @@ const (
 )
 
 type OpenCodeGoProtocolRule struct {
-	Pattern  string `json:"pattern"`
-	Protocol string `json:"protocol"`
+	Pattern   string   `json:"pattern"`
+	Protocol  string   `json:"protocol"`
+	Protocols []string `json:"protocols,omitempty"`
 }
 
 func (a *Account) GetOpenCodeAccountMode() string {
@@ -120,10 +122,36 @@ func parseOpenCodeProtocolRules(raw any) ([]OpenCodeGoProtocolRule, error) {
 			return nil, fmt.Errorf("protocol_rules[%d]: %w", i, err)
 		}
 		protocol = strings.TrimSpace(protocol)
-		if protocol != APIProtocolChatCompletions && protocol != APIProtocolAnthropic && protocol != APIProtocolResponses {
+		var protocols []string
+		switch values := entry["protocols"].(type) {
+		case nil:
+		case []string:
+			protocols = slices.Clone(values)
+		case []any:
+			for _, value := range values {
+				item, _ := value.(string)
+				protocols = append(protocols, item)
+			}
+		default:
+			return nil, fmt.Errorf("protocol_rules[%d]: protocols must be an array", i)
+		}
+		if protocol == "" && len(protocols) > 0 {
+			protocol = strings.TrimSpace(protocols[0])
+		}
+		if !isNativeProviderProtocol(protocol) || len(protocols) > 3 {
 			return nil, fmt.Errorf("protocol_rules[%d]: unsupported protocol", i)
 		}
-		rules = append(rules, OpenCodeGoProtocolRule{Pattern: pattern, Protocol: protocol})
+		rule := OpenCodeGoProtocolRule{Pattern: pattern, Protocol: protocol}
+		for _, candidate := range protocols {
+			candidate = strings.TrimSpace(candidate)
+			if !isNativeProviderProtocol(candidate) {
+				return nil, fmt.Errorf("protocol_rules[%d]: unsupported protocol", i)
+			}
+			if candidate != protocol && !slices.Contains(rule.Protocols, candidate) {
+				rule.Protocols = append(rule.Protocols, candidate)
+			}
+		}
+		rules = append(rules, rule)
 	}
 	return rules, nil
 }
@@ -149,7 +177,7 @@ func matchOpenCodeProtocolRules(model string, rules []OpenCodeGoProtocolRule) st
 	return APIProtocolChatCompletions
 }
 
-func (a *Account) ResolveOpenCodeGoUpstreamProtocol(model string) string {
+func (a *Account) ResolveOpenCodeGoUpstreamProtocol(model string, inbound ...string) string {
 	if a == nil || !a.IsOpenCodeGo() {
 		return ""
 	}
@@ -162,6 +190,13 @@ func (a *Account) ResolveOpenCodeGoUpstreamProtocol(model string) string {
 	}
 	if raw, ok := a.Credentials[openCodeGoProtocolRulesKey]; ok && raw != nil {
 		if rules, err := parseOpenCodeProtocolRules(raw); err == nil {
+			if len(inbound) > 0 {
+				for _, rule := range rules {
+					if openCodePatternMatches(rule.Pattern, model) {
+						return rule.selectProtocol(inbound[0])
+					}
+				}
+			}
 			return matchOpenCodeProtocolRules(model, rules)
 		}
 	}
@@ -214,8 +249,23 @@ func NormalizeOpenCodeProtocolRulesCredentials(credentials map[string]any) error
 	}
 	encoded := make([]any, len(rules))
 	for i, rule := range rules {
-		encoded[i] = map[string]any{"pattern": rule.Pattern, "protocol": rule.Protocol}
+		entry := map[string]any{"pattern": rule.Pattern, "protocol": rule.Protocol}
+		if len(rule.Protocols) > 0 {
+			entry["protocols"] = append([]string{rule.Protocol}, rule.Protocols...)
+		}
+		encoded[i] = entry
 	}
 	credentials[openCodeGoProtocolRulesKey] = encoded
 	return nil
+}
+
+func isNativeProviderProtocol(protocol string) bool {
+	return protocol == APIProtocolChatCompletions || protocol == APIProtocolAnthropic || protocol == APIProtocolResponses
+}
+
+func (r OpenCodeGoProtocolRule) selectProtocol(inbound string) string {
+	if slices.Contains(r.Protocols, inbound) {
+		return inbound
+	}
+	return r.Protocol
 }

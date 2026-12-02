@@ -47,8 +47,17 @@ const baseURL = computed(() => String(props.account.credentials?.base_url || '')
 const additionalProvider = computed(() => getAdditionalProvider(props.account.platform))
 const usageBaseURL = computed(() => {
   const overrides = props.account.credentials?.api_base_urls as Record<string, unknown> | undefined
-  if (props.account.platform === 'command_code' && typeof overrides?.chat_completions === 'string') {
-    return overrides.chat_completions.trim() || baseURL.value
+  if (props.account.platform === 'command_code') {
+    const mode = props.account.credentials?.api_protocol
+    if (mode === 'chat_completions' || mode === 'anthropic' || mode === 'responses') {
+      const endpoint = overrides?.[mode]
+      return baseURL.value || (typeof endpoint === 'string' ? endpoint : '')
+    }
+    const endpoints = ['chat_completions', 'anthropic', 'responses'].map(protocol => overrides?.[protocol])
+    const custom = endpoints.find(endpoint => typeof endpoint === 'string' && endpoint.trim() &&
+      !supportsAdditionalProviderUsage('command_code', endpoint.trim()))
+    if (typeof custom === 'string') return custom.trim()
+    return typeof overrides?.chat_completions === 'string' ? overrides.chat_completions.trim() || baseURL.value : baseURL.value
   }
   return baseURL.value
 })

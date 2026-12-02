@@ -213,3 +213,61 @@ func TestUpstreamBillingGroupPreviewValidatesFieldsIndependently(t *testing.T) {
 	_, err = parseUpstreamBillingGroupInfo([]byte(`{"group_name":"no billing envelope"}`))
 	require.ErrorIs(t, err, errUpstreamGroupPreviewFailed)
 }
+
+type upstreamBillingGroupRepo struct {
+	upstreamBillingProbeAccountRepoStub
+	group *BillingGroupInfo
+}
+
+func (r *upstreamBillingGroupRepo) UpdateUpstreamBillingGroup(_ context.Context, _ *Account, snapshot *UpstreamBillingProbeSnapshot, group BillingGroupInfo) error {
+	if r.lastSnapshot == snapshot {
+		r.group = &group
+	}
+	return nil
+}
+
+func TestUpstreamBillingProbeSyncGroupIsOptInAndBestEffort(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		optIn     bool
+		reject    bool
+		requests  []string
+		wantGroup *BillingGroupInfo
+	}{
+		{name: "disabled", requests: []string{""}},
+		{name: "enabled", optIn: true, requests: []string{"", "group"}, wantGroup: &BillingGroupInfo{Name: "Upstream Group"}},
+		{name: "legacy endpoint", optIn: true, reject: true, requests: []string{"", "group"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account := &Account{
+				ID: 7, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"base_url": "https://relay.example/v1", "api_key": "saved-key"},
+				Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingGroupSyncExtraKey: test.optIn},
+			}
+			repo := &upstreamBillingGroupRepo{upstreamBillingProbeAccountRepoStub: upstreamBillingProbeAccountRepoStub{account: account}}
+			var requests []string
+			upstream := billingGroupPreviewUpstream{check: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				include := req.URL.Query().Get("include")
+				requests = append(requests, include)
+				body := upstreamBillingProbeSuccessBody
+				status := http.StatusOK
+				if include == "group" {
+					require.NotNil(t, repo.lastSnapshot)
+					require.Equal(t, HTTPUpstreamProfileBillingProbe, HTTPUpstreamProfileFromContext(req.Context()))
+					body = strings.TrimSuffix(body, "}") + `,"group_name":"Upstream Group","group_description":"saved-key"}`
+					if test.reject {
+						status = http.StatusBadRequest
+					}
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}}
+			svc := newConcurrentUpstreamBillingProbeService(repo, upstream)
+			snapshot, err := svc.ProbeAccount(context.Background(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+			require.Equal(t, test.requests, requests)
+			require.Equal(t, test.wantGroup, repo.group)
+			require.NotContains(t, snapshot.Data, "group_name")
+		})
+	}
+}

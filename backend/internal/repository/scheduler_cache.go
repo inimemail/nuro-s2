@@ -593,7 +593,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Extra:                                  filterSchedulerExtra(account.Extra),
 	}
 	if service.IsAdditionalAPIKeyProvider(account.Platform) {
-		for _, key := range []string{"api_base_urls", "protocol_rules"} {
+		for _, key := range []string{"api_protocol", "api_base_urls", "protocol_rules"} {
 			if value := account.Credentials[key]; value != nil {
 				if metadata.Credentials == nil {
 					metadata.Credentials = make(map[string]any)
@@ -783,6 +783,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"web_search_emulation",
 		"openai_passthrough",
 		"openai_passthrough_model_filter",
+		service.AccountExtraOpenAIImageSizeTiers,
 		"openai_oauth_passthrough",
 		"openai_oauth_responses_websockets_v2_enabled",
 		"openai_oauth_responses_websockets_v2_mode",

@@ -53,6 +53,7 @@ func TestProvideAdminHandlersWiresUserStepUpDependencies(t *testing.T) {
 		nil, // upstreamBillingProbe
 		nil, // ollamaCloudUsage
 		nil, // openCodeGoUsage
+		nil, // claudeResetCredits
 		nil, // compositeRouteHandler
 		nil, // cnProviderQuota
 		nil, // cnProviderBalance

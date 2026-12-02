@@ -21,19 +21,30 @@ export interface HeaderOverrideRow {
 }
 
 export function isHeaderOverridePlatform(platform: string): boolean {
-  return platform === 'anthropic' || platform === 'openai' || platform === 'grok'
+  return ['anthropic', 'openai', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'].includes(platform)
 }
 
 export function isHeaderOverrideCapable(platform: string, type: string): boolean {
-  if (platform === 'anthropic' || platform === 'openai') return type === 'apikey'
-  if (platform === 'grok') return type === 'apikey' || type === 'oauth'
-  return false
+  return isHeaderOverridePlatform(platform) && (type === 'apikey' || (platform === 'grok' && type === 'oauth'))
 }
 
 export function isValidHTTPBaseURL(value: string): boolean {
   try {
     const parsed = new URL(value.trim())
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.host)
+  } catch {
+    return false
+  }
+}
+
+export function isOfficialGeminiBaseURL(value: string): boolean {
+  const base = value.trim()
+  if (!base) return true
+  try {
+    const url = new URL(base)
+    return url.protocol === 'https:' && url.hostname === 'generativelanguage.googleapis.com' &&
+      !url.username && !url.password && !url.port && url.pathname === '/' &&
+      !base.includes('?') && !base.includes('#')
   } catch {
     return false
   }

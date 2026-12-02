@@ -57,6 +57,17 @@
           <Icon name="key" size="sm" />
           <span class="hidden md:inline">{{ t('admin.accounts.bulkActions.refreshToken') }}</span>
         </button>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm inline-flex items-center gap-1.5"
+          :aria-label="t('admin.accounts.bulkActions.probeUpstreamBilling')"
+          :title="t('admin.accounts.bulkActions.probeUpstreamBilling')"
+          :disabled="probingUpstreamBilling"
+          @click="$emit('probe-upstream-billing')"
+        >
+          <Icon name="chart" size="sm" />
+          <span class="hidden md:inline">{{ t('admin.accounts.bulkActions.probeUpstreamBilling') }}</span>
+        </button>
         <button type="button" class="btn btn-primary btn-sm inline-flex items-center gap-1.5" :title="t('admin.accounts.bulkActions.edit')" @click="$emit('edit-selected')">
           <Icon name="edit" size="sm" />
           <span class="hidden md:inline">{{ t('admin.accounts.bulkActions.edit') }}</span>
@@ -89,6 +100,7 @@ defineProps<{
   totalResults: number
   selectingAll: boolean
   allResultsSelected: boolean
+  probingUpstreamBilling?: boolean
 }>()
 
 defineEmits<{
@@ -101,6 +113,7 @@ defineEmits<{
   'toggle-schedulable': [enabled: boolean]
   'reset-status': []
   'refresh-token': []
+  'probe-upstream-billing': []
 }>()
 
 const { t } = useI18n()

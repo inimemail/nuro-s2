@@ -370,6 +370,12 @@ func (i *OpenAICodexInvites) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type OpenAICodexCredits struct {
+	HasCredits bool    `json:"has_credits"`
+	Unlimited  bool    `json:"unlimited"`
+	Balance    *string `json:"balance"`
+}
+
 type OpenAIQuotaUsage struct {
 	UserID                string                       `json:"user_id,omitempty"`
 	AccountID             string                       `json:"account_id,omitempty"`
@@ -379,6 +385,7 @@ type OpenAIQuotaUsage struct {
 	AdditionalRateLimits  []OpenAIAdditionalRateLimit  `json:"additional_rate_limits,omitempty"`
 	RateLimitResetCredits *OpenAIRateLimitResetCredits `json:"rate_limit_reset_credits,omitempty"`
 	Invites               *OpenAICodexInvites          `json:"invites,omitempty"`
+	Credits               *OpenAICodexCredits          `json:"credits,omitempty"`
 	FetchedAt             int64                        `json:"fetched_at,omitempty"`
 }
 
@@ -1083,8 +1090,21 @@ func (s *AccountUsageService) queryOpenAIWhamUsage(ctx context.Context, account 
 
 	payload := &OpenAIQuotaUsage{}
 	if len(body) > 0 && gjson.ValidBytes(body) {
-		if err := json.Unmarshal(body, payload); err != nil {
+		wire := struct {
+			*OpenAIQuotaUsage
+			Credits json.RawMessage `json:"credits"`
+		}{OpenAIQuotaUsage: payload}
+		if err := json.Unmarshal(body, &wire); err != nil {
 			return nil, nil, fmt.Errorf("parse openai wham usage response: %w", err)
+		}
+		var credits struct {
+			HasCredits *bool   `json:"has_credits"`
+			Unlimited  *bool   `json:"unlimited"`
+			Balance    *string `json:"balance"`
+		}
+		if len(wire.Credits) > 0 && json.Unmarshal(wire.Credits, &credits) == nil &&
+			credits.HasCredits != nil && credits.Unlimited != nil {
+			payload.Credits = &OpenAICodexCredits{HasCredits: *credits.HasCredits, Unlimited: *credits.Unlimited, Balance: credits.Balance}
 		}
 	}
 	payload.FetchedAt = time.Now().Unix()
