@@ -44,8 +44,9 @@ type TransformOptions struct {
 	EnableIdentityPatch bool
 	// IdentityPatch 可选：自定义注入到 systemInstruction 开头的身份防护提示词；
 	// 为空时使用默认模板（包含 [IDENTITY_PATCH] 及 SYSTEM_PROMPT_BEGIN 标记）。
-	IdentityPatch string
-	EnableMCPXML  bool
+	IdentityPatch         string
+	EnableMCPXML          bool
+	PreserveSystemNotices bool
 }
 
 func DefaultTransformOptions() TransformOptions {
@@ -125,6 +126,16 @@ func TransformClaudeToGeminiWithOptions(claudeReq *ClaudeRequest, projectID, map
 
 	// 2. 构建 systemInstruction（使用 targetModel 而非原始请求模型，确保身份注入基于最终模型）
 	systemInstruction := buildSystemInstruction(claudeReq.System, targetModel, opts, claudeReq.Tools)
+	if opts.PreserveSystemNotices {
+		var standing []GeminiPart
+		contents, standing = preserveSystemNotices(contents)
+		if len(standing) > 0 {
+			if systemInstruction == nil {
+				systemInstruction = &GeminiContent{Role: "user"}
+			}
+			systemInstruction.Parts = append(systemInstruction.Parts, standing...)
+		}
+	}
 
 	// 3. 构建 generationConfig
 	reqForConfig := claudeReq
@@ -370,6 +381,55 @@ func buildSystemInstruction(system json.RawMessage, modelName string, opts Trans
 		Role:  "user",
 		Parts: parts,
 	}
+}
+
+func preserveSystemNotices(contents []GeminiContent) ([]GeminiContent, []GeminiPart) {
+	var standing, pending []GeminiPart
+	output := make([]GeminiContent, 0, len(contents))
+	seenModel := false
+	for _, content := range contents {
+		switch content.Role {
+		case "system":
+			for _, part := range content.Parts {
+				if part.Thought || part.InlineData != nil || part.FunctionCall != nil || part.FunctionResponse != nil {
+					continue
+				}
+				part.Text = strings.TrimSpace(part.Text)
+				if part.Text == "" {
+					continue
+				}
+				if !seenModel {
+					standing = append(standing, part)
+				} else {
+					part.Text = "<system-reminder>\n" + part.Text + "\n</system-reminder>"
+					if n := len(output); n > 0 && output[n-1].Role == "user" {
+						output[n-1].Parts = append(output[n-1].Parts, part)
+					} else {
+						pending = append(pending, part)
+					}
+				}
+			}
+		case "model":
+			seenModel = true
+			if len(pending) > 0 {
+				// Emit pending notices before another model turn.
+				output = append(output, GeminiContent{Role: "user", Parts: pending})
+				pending = nil
+			}
+			output = append(output, content)
+		default:
+			if len(pending) > 0 {
+				// Function responses stay immediately after their function call.
+				content.Parts = append(content.Parts, pending...)
+				pending = nil
+			}
+			output = append(output, content)
+		}
+	}
+	if len(pending) > 0 {
+		output = append(output, GeminiContent{Role: "user", Parts: pending})
+	}
+	return output, standing
 }
 
 // buildContents 构建 contents

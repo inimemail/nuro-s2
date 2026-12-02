@@ -66,9 +66,7 @@ describe('UseKeyModal', () => {
 model = "gpt-6.1-sol"
 review_model = "gpt-6.1-sol"
 model_reasoning_effort = "xhigh"
-disable_response_storage = true
-network_access = "enabled"
-windows_wsl_setup_acknowledged = true
+
 
 [model_providers.OpenAI]
 name = "OpenAI"

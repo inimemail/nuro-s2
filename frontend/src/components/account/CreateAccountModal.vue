@@ -4213,6 +4213,21 @@
         />
       </div>
 
+      <fieldset v-if="form.platform === 'openai' && (accountCategory === 'apikey' || accountCategory === 'oauth-based')"
+        class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+        <legend class="px-1 text-sm font-medium text-gray-800 dark:text-gray-200">{{ t('admin.accounts.createQuotaThresholdTitle') }}</legend>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="space-y-1 text-sm">
+            <span>{{ t('admin.accounts.autoPause5hThreshold') }}</span>
+            <input v-model.number="newOpenAIQuotaThreshold5h" class="input" type="number" min="0" max="100" step="0.1" />
+          </label>
+          <label class="space-y-1 text-sm">
+            <span>{{ t('admin.accounts.autoPause7dThreshold') }}</span>
+            <input v-model.number="newOpenAIQuotaThreshold7d" class="input" type="number" min="0" max="100" step="0.1" />
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.autoPauseThresholdHint') }}</p>
+      </fieldset>
     </form>
 
     <!-- Step 2: OAuth Authorization -->
@@ -5291,6 +5306,8 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
 }
 const interceptWarmupRequests = ref(false)
 const autoPauseOnExpired = ref(true)
+const newOpenAIQuotaThreshold5h = ref<number | null>(null)
+const newOpenAIQuotaThreshold7d = ref<number | null>(null)
 const upstreamBillingAutoProbeEnabled = ref(true)
 const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
@@ -6370,7 +6387,17 @@ const withUpstreamRequestIdHeader = (extra?: Record<string, unknown>) => {
 }
 
 const createConfiguredAccount = (payload: CreateAccountRequest) => {
-  const extra = withUpstreamRequestIdHeader(payload.extra)
+  let extra = withUpstreamRequestIdHeader(payload.extra)
+  if (payload.platform === 'openai' && (payload.type === 'oauth' || payload.type === 'apikey')) {
+    for (const [key, value] of [
+      ['auto_pause_5h_threshold', newOpenAIQuotaThreshold5h.value],
+      ['auto_pause_7d_threshold', newOpenAIQuotaThreshold7d.value]
+    ] as const) {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100) {
+        extra = { ...extra, [key]: value / 100 }
+      }
+    }
+  }
   if (canSyncUpstreamGroup.value && upstreamBillingAutoProbeEnabled.value && upstreamGroupSyncEnabled.value) {
     return adminAPI.accounts.create({ ...payload, extra: { ...extra, upstream_billing_group_sync_enabled: true } })
   }
@@ -6521,6 +6548,8 @@ const resetForm = () => {
   headerOverrideRows.value = []
   interceptWarmupRequests.value = false
   autoPauseOnExpired.value = true
+  newOpenAIQuotaThreshold5h.value = null
+  newOpenAIQuotaThreshold7d.value = null
   upstreamBillingAutoProbeEnabled.value = true
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
@@ -8025,6 +8054,13 @@ const handleOpenAIValidateRT = (rt: string) => handleOpenAIBatchRT(rt)
 const handleOpenAIValidateMobileRT = (rt: string) => handleOpenAIBatchRT(rt, OPENAI_MOBILE_RT_CLIENT_ID)
 
 // Antigravity 手动 RT 批量验证和创建
+const applyAntigravityOAuthOptions = (credentials: Record<string, unknown>) => {
+  if (antigravityProjectId.value) credentials.project_id = antigravityProjectId.value
+  applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+  const mapping = buildModelMappingObject('mapping', [], antigravityModelMappings.value)
+  if (mapping) credentials.model_mapping = mapping
+}
+
 const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
   if (!refreshTokenInput.trim()) return
 
@@ -8061,19 +8097,18 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
         }
 
         const credentials = antigravityOAuth.buildCredentials(tokenInfo, refreshTokens[i])
-        if (antigravityProjectId.value) credentials.project_id = antigravityProjectId.value
-        
+        applyAntigravityOAuthOptions(credentials)
+
         // Generate account name with index for batch
         const accountName = refreshTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        // Note: Antigravity doesn't have buildExtraInfo, so we pass empty extra or rely on credentials
         const createPayload = withAntigravityConfirmFlag({
           name: accountName,
           notes: form.notes,
           platform: 'antigravity',
           type: 'oauth',
           credentials,
-          extra: {},
+          extra: buildAntigravityExtra(),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
           load_factor: form.load_factor ?? undefined,
@@ -8269,17 +8304,7 @@ const handleAntigravityExchange = async (authCode: string) => {
 		if (!tokenInfo) return
 
 		const credentials = antigravityOAuth.buildCredentials(tokenInfo)
-		if (antigravityProjectId.value) credentials.project_id = antigravityProjectId.value
-		applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
-		// Antigravity 只使用映射模式
-		const antigravityModelMapping = buildModelMappingObject(
-			'mapping',
-			[],
-			antigravityModelMappings.value
-		)
-		if (antigravityModelMapping) {
-			credentials.model_mapping = antigravityModelMapping
-		}
+		applyAntigravityOAuthOptions(credentials)
 		const extra = buildAntigravityExtra()
 		await createAccountAndFinish('antigravity', 'oauth', credentials, extra)
   } catch (error: any) {

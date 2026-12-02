@@ -673,6 +673,7 @@ export interface CodexModelsManifestConfig {
   enabled: boolean
   account_ids: number[]
   fallback_to_scheduler?: boolean
+  keep_hidden_auto_modes?: boolean
 }
 
 export interface ApiKey {

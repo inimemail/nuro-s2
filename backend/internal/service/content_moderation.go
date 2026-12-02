@@ -92,6 +92,7 @@ const (
 	contentModerationCleanupInterval = 24 * time.Hour
 	contentModerationCleanupTimeout  = 30 * time.Minute
 	contentModerationCleanupDelay    = 5 * time.Minute
+	contentModerationDrainTimeout    = 2 * time.Second
 )
 
 var contentModerationCategoryOrder = []string{
@@ -496,7 +497,13 @@ type ContentModerationService struct {
 	asyncQueueReady          chan struct{}
 	asyncQueueOnce           sync.Once
 	asyncEnqueueMu           sync.Mutex
+	asyncPending             int
+	asyncDrainDone           chan struct{}
+	stopOnce                 sync.Once
 	workerCount              int
+	workerContext            context.Context
+	cancelWorkers            context.CancelFunc
+	workers                  sync.WaitGroup
 	apiKeyCursor             atomic.Uint64
 	asyncActive              atomic.Int64
 	asyncEnqueued            atomic.Int64
@@ -575,12 +582,53 @@ func NewContentModerationService(
 		keyHealth:            make(map[string]*contentModerationKeyHealth),
 	}
 	if settingRepo != nil && repo != nil {
+		svc.workerContext, svc.cancelWorkers = context.WithCancel(context.Background())
+		svc.workers.Add(svc.workerCount + 1)
 		for i := 0; i < svc.workerCount; i++ {
-			go svc.worker(i)
+			go func() {
+				defer svc.workers.Done()
+				svc.worker(i)
+			}()
 		}
-		go svc.cleanupWorker()
+		go func() {
+			defer svc.workers.Done()
+			svc.cleanupWorker()
+		}()
 	}
 	return svc
+}
+
+// Stop stops accepting tasks, allows a short drain, and then cancels background I/O.
+func (s *ContentModerationService) Stop() {
+	if s == nil || s.cancelWorkers == nil {
+		return
+	}
+	s.stopOnce.Do(func() {
+		s.asyncEnqueueMu.Lock()
+		done := make(chan struct{})
+		s.asyncDrainDone = done
+		if s.asyncPending == 0 {
+			close(done)
+		}
+		s.asyncEnqueueMu.Unlock()
+
+		timer := time.NewTimer(contentModerationDrainTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+		s.cancelWorkers()
+		s.workers.Wait()
+		queue := s.currentAsyncQueue()
+		if dropped := len(queue); dropped > 0 {
+			for range dropped {
+				<-queue
+			}
+			s.asyncDropped.Add(int64(dropped))
+			slog.Warn("content_moderation.shutdown_dropped", "count", dropped)
+		}
+	})
 }
 
 func (s *ContentModerationService) GetConfig(ctx context.Context) (*ContentModerationConfigView, error) {
@@ -1172,11 +1220,12 @@ func (s *ContentModerationService) enqueueTask(task contentModerationTask, limit
 	queue := s.currentAsyncQueue()
 	s.asyncEnqueueMu.Lock()
 	defer s.asyncEnqueueMu.Unlock()
-	if len(queue) >= limit {
+	if s.asyncDrainDone != nil || len(queue) >= limit {
 		return false
 	}
 	select {
 	case queue <- task:
+		s.asyncPending++
 		return true
 	default:
 		return false
@@ -1262,12 +1311,17 @@ func (s *ContentModerationService) RecordImageSafety(input ContentModerationChec
 }
 
 func (s *ContentModerationService) worker(id int) {
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), maxContentModerationTimeoutMS*time.Millisecond+10*time.Second)
+	for s.workerContext.Err() == nil {
+		ctx, cancel := context.WithTimeout(s.workerContext, maxContentModerationTimeoutMS*time.Millisecond+10*time.Second)
 		cfg, err := s.loadConfig(ctx)
 		if err != nil || id >= cfg.WorkerCount {
 			cancel()
-			time.Sleep(time.Second)
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-s.workerContext.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
 			continue
 		}
 		task, ok := s.dequeueAsyncTask(ctx, time.Second)
@@ -1277,6 +1331,7 @@ func (s *ContentModerationService) worker(id int) {
 		}
 		func() {
 			defer cancel()
+			defer s.finishAsyncTask()
 			defer func() {
 				if r := recover(); r != nil {
 					slog.Error("content_moderation.worker_panic", "worker_id", id, "recover", r)
@@ -1319,6 +1374,15 @@ func (s *ContentModerationService) worker(id int) {
 			_ = s.checkSync(ctx, task.input, cfg, task.content, task.inputHash, &queueDelay, false)
 			s.asyncProcessed.Add(1)
 		}()
+	}
+}
+
+func (s *ContentModerationService) finishAsyncTask() {
+	s.asyncEnqueueMu.Lock()
+	defer s.asyncEnqueueMu.Unlock()
+	s.asyncPending--
+	if s.asyncPending == 0 && s.asyncDrainDone != nil {
+		close(s.asyncDrainDone)
 	}
 }
 
@@ -1503,9 +1567,13 @@ func (s *ContentModerationService) cleanupWorker() {
 	timer := time.NewTimer(contentModerationCleanupDelay)
 	defer timer.Stop()
 	for {
-		<-timer.C
-		s.runCleanupOnce()
-		timer.Reset(contentModerationCleanupInterval)
+		select {
+		case <-s.workerContext.Done():
+			return
+		case <-timer.C:
+			s.runCleanupOnce()
+			timer.Reset(contentModerationCleanupInterval)
+		}
 	}
 }
 
@@ -1513,7 +1581,11 @@ func (s *ContentModerationService) runCleanupOnce() {
 	if s == nil || s.repo == nil || s.settingRepo == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), contentModerationCleanupTimeout)
+	parent := s.workerContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, contentModerationCleanupTimeout)
 	defer cancel()
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {

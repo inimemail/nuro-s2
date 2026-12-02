@@ -81,7 +81,7 @@ func TestBraveProvider_Search_HTTPError(t *testing.T) {
 	defer func() { *braveSearchURL = origURL }()
 
 	_, err := p.Search(context.Background(), SearchRequest{Query: "test"})
-	require.ErrorContains(t, err, "brave: status 429")
+	require.ErrorContains(t, err, "upstream HTTP 429")
 }
 
 func TestBraveProvider_Search_InvalidJSON(t *testing.T) {

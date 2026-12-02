@@ -592,6 +592,14 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:                            filterSchedulerCredentials(account.Credentials),
 		Extra:                                  filterSchedulerExtra(account.Extra),
 	}
+	if account.IsGrokOAuth() {
+		if tier := service.ResolvedGrokAccountSubscriptionTier(&account); tier != "" {
+			if metadata.Credentials == nil {
+				metadata.Credentials = make(map[string]any)
+			}
+			metadata.Credentials["subscription_tier"] = tier
+		}
+	}
 	if service.IsAdditionalAPIKeyProvider(account.Platform) {
 		for _, key := range []string{"api_protocol", "api_base_urls", "protocol_rules"} {
 			if value := account.Credentials[key]; value != nil {

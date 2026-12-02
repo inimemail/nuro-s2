@@ -958,6 +958,7 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
+	AntigravityPreserveSystemNotices     bool `mapstructure:"antigravity_preserve_system_notices"`
 	AnthropicClaudeCodeCompactCacheTTL5m bool `mapstructure:"anthropic_claude_code_compact_cache_ttl_5m"`
 	// MinOutputTokens is the floor when translating compatible requests to Responses.
 	MinOutputTokens                  int  `mapstructure:"min_output_tokens"`
@@ -1076,6 +1077,7 @@ type GatewayConfig struct {
 	LogUpstreamErrorBody bool `mapstructure:"log_upstream_error_body"`
 	// 上游错误响应体记录最大字节数（超过会截断）
 	LogUpstreamErrorBodyMaxBytes int `mapstructure:"log_upstream_error_body_max_bytes"`
+	RetryAfterMaxSeconds         int `mapstructure:"retry_after_max_seconds"`
 
 	// API-key 账号在客户端未提供 anthropic-beta 时，是否按需自动补齐（默认关闭以保持兼容）
 	InjectBetaForAPIKey bool `mapstructure:"inject_beta_for_apikey"`
@@ -2678,6 +2680,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
+	viper.SetDefault("gateway.retry_after_max_seconds", 300)
+	viper.SetDefault("gateway.antigravity_preserve_system_notices", false)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
 	viper.SetDefault("gateway.failover_on_400", false)
 	viper.SetDefault("gateway.max_account_switches", 10)

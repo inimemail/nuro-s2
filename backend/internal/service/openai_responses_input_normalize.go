@@ -170,3 +170,15 @@ func openAIResponsesInputListFromString(input string) []any {
 		},
 	}
 }
+
+func normalizeCodexWSStringInput(payload []byte) ([]byte, bool, error) {
+	input := gjson.GetBytes(payload, "input")
+	if input.Type != gjson.String {
+		return payload, false, nil
+	}
+	updated, err := sjson.SetBytes(payload, "input", codexStringInputMessages(input.String()))
+	if err != nil {
+		return payload, false, err
+	}
+	return updated, true, nil
+}

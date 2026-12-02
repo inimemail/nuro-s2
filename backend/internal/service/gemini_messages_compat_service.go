@@ -756,7 +756,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		ctx = WithNonOpenAIPoolRequestKind(ctx, NonOpenAIPoolRequestKindImage)
 	}
 
-	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(body)
+	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(body, account.Type == AccountTypeServiceAccount)
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -1017,7 +1017,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					stageName = "thinking+tools"
 					signatureRetryStage = 2
 				}
-				retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(strippedClaudeBody)
+				retryGeminiReq, txErr := convertClaudeMessagesToGeminiGenerateContent(strippedClaudeBody, account.Type == AccountTypeServiceAccount)
 				if txErr == nil {
 					logger.LegacyPrintf("service.gemini_messages_compat", "Gemini account %d: detected signature-related 400, retrying with downgraded Claude blocks (%s)", account.ID, stageName)
 					geminiReq = applyGeminiCompatThinkingConfig(retryGeminiReq, originalClaudeBody, mappedModel, includeThoughts)
@@ -3820,7 +3820,7 @@ func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
 	}
 }
 
-func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
+func convertClaudeMessagesToGeminiGenerateContent(body []byte, vertex ...bool) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -3842,7 +3842,7 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
 	}
 	out["contents"] = contents
 
-	if tools := convertClaudeToolsToGeminiTools(req["tools"]); tools != nil {
+	if tools := convertClaudeToolsToGeminiTools(req["tools"], vertex...); tools != nil {
 		out["tools"] = tools
 	}
 
@@ -4101,7 +4101,7 @@ func extractClaudeContentText(v any) string {
 	}
 }
 
-func convertClaudeToolsToGeminiTools(tools any) []any {
+func convertClaudeToolsToGeminiTools(tools any, vertex ...bool) []any {
 	arr, ok := tools.([]any)
 	if !ok || len(arr) == 0 {
 		return nil
@@ -4153,6 +4153,9 @@ func convertClaudeToolsToGeminiTools(tools any) []any {
 		}
 		// 清理 JSON Schema
 		cleanedParams := cleanToolSchema(params)
+		if len(vertex) > 0 && vertex[0] {
+			filterVertexToolSchema(cleanedParams)
+		}
 
 		funcDecls = append(funcDecls, map[string]any{
 			"name":        name,
@@ -4223,6 +4226,56 @@ func isClaudeWebSearchToolMap(tool map[string]any) bool {
 	// A function merely named web_search is a client-side function (Hermes
 	// uses this form). Promote only explicitly typed server-side search tools.
 	return strings.HasPrefix(toolType, "web_search") || toolType == "google_search"
+}
+
+var vertexToolSchemaFields = map[string]bool{
+	"type": true, "format": true, "title": true, "description": true,
+	"nullable": true, "default": true, "items": true, "enum": true,
+	"properties": true, "propertyOrdering": true, "required": true, "minItems": true,
+	"maxItems": true, "minProperties": true, "maxProperties": true, "minimum": true,
+	"maximum": true, "minLength": true, "maxLength": true, "pattern": true,
+	"example": true, "anyOf": true, "additionalProperties": true,
+}
+
+func filterVertexToolSchema(value any) {
+	schema, ok := value.(map[string]any)
+	if !ok {
+		return
+	}
+	for key, child := range schema {
+		if !vertexToolSchemaFields[key] {
+			delete(schema, key)
+			continue
+		}
+		switch key {
+		case "properties":
+			properties, _ := child.(map[string]any)
+			for _, property := range properties {
+				filterVertexToolSchema(property)
+			}
+		case "items", "additionalProperties":
+			filterVertexToolSchema(child)
+		case "anyOf":
+			choices, _ := child.([]any)
+			for _, choice := range choices {
+				filterVertexToolSchema(choice)
+			}
+		case "format":
+			format, _ := child.(string)
+			var supported bool
+			switch schema["type"] {
+			case "INTEGER":
+				supported = format == "int32" || format == "int64"
+			case "NUMBER":
+				supported = format == "float" || format == "double"
+			case "STRING":
+				supported = format == "date" || format == "date-time" || format == "duration" || format == "byte" || format == "enum"
+			}
+			if !supported {
+				delete(schema, key)
+			}
+		}
+	}
 }
 
 // cleanToolSchema 清理工具的 JSON Schema，移除 Gemini 不支持的字段

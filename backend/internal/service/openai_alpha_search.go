@@ -75,8 +75,19 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		if upstreamMessage == "" {
 			upstreamMessage = safeUpstreamErrorMessage
 		}
+		if resp.StatusCode == http.StatusBadRequest &&
+			(DetectOpenAICyberPolicy(respBody).Matched || isOpenAIContextWindowError(upstreamMessage, respBody)) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": "Upstream search rejected this request",
+			}})
+			return nil, fmt.Errorf("upstream alpha search rejected the request")
+		}
 		retrySameAccount := openAIPoolFailoverRetryableOnSameAccount(account, resp.StatusCode, upstreamMessage, respBody)
 		failoverErr := annotateOpenAIAttemptFailover(req, newOpenAIAlphaSearchFailoverErrorForAccount(account, resp.StatusCode, respBody, upstreamMessage, retrySameAccount, false))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			failoverErr.ResponseHeaders = retryAfterResponseHeaders(resp.Header)
+		}
 		if account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusForbidden && s.rateLimitService != nil {
 			switch gjson.GetBytes(respBody, "error.code").String() {
 			case "account_deactivated", "account_disabled", "workspace_deactivated", "workspace_disabled":

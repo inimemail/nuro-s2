@@ -303,7 +303,11 @@
 
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+              <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="editSyncPreviewCredentials ? undefined : account?.id"
+                :sync-credentials="editSyncPreviewCredentials"
+                :sync-preview-error="editSyncPreviewError"
+                :sync-disabled-reason="editSyncDisabledReason"
+              />
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -1321,7 +1325,11 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+            <ModelWhitelistSelector :sync-active="show" v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="editSyncPreviewCredentials ? undefined : account?.id"
+                :sync-credentials="editSyncPreviewCredentials"
+                :sync-preview-error="editSyncPreviewError"
+                :sync-disabled-reason="editSyncDisabledReason"
+              />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -5063,6 +5071,14 @@ const defaultBaseUrl = computed(() => {
 
 type CNBillingMode = 'payg' | 'coding_plan'
 type CNApiMode = 'adaptive' | 'chat_completions' | 'anthropic' | 'responses'
+function readCNApiMode(account: Account): CNApiMode {
+  const mode = account.extra?.cn_api_mode ?? account.credentials?.api_protocol ??
+    (account.platform === 'opencode_go' ? 'adaptive' : 'chat_completions')
+  if (mode === 'adaptive' || mode === 'anthropic') return mode
+  if (mode === 'responses' && ['deepseek', 'kimi', 'minimax', 'opencode_go'].includes(account.platform)) return mode
+  return 'chat_completions'
+}
+
 const cnBillingMode = ref<CNBillingMode>('payg')
 const cnApiMode = ref<CNApiMode>('adaptive')
 const openCodeMode = ref<OpenCodeMode>('go')
@@ -5714,11 +5730,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       : ''
   openCodeMode.value = (credentials?.account_mode ?? accountExtra.account_mode) === 'zen' ? 'zen' : 'go'
   openCodeRules.value = readOpenCodeRules(credentials?.protocol_rules)
-  const storedCNApiMode = accountExtra.cn_api_mode ?? credentials?.api_protocol ?? (newAccount.platform === 'opencode_go' ? 'adaptive' : 'chat_completions')
-  cnApiMode.value = storedCNApiMode === 'adaptive' || storedCNApiMode === 'anthropic' ||
-    (storedCNApiMode === 'responses' && ['deepseek', 'kimi', 'minimax', 'opencode_go'].includes(newAccount.platform))
-    ? storedCNApiMode as CNApiMode
-    : 'chat_completions'
+  cnApiMode.value = readCNApiMode(newAccount)
   const configuredAdaptiveUrls = (accountExtra.cn_api_base_urls ?? credentials?.api_base_urls) as Record<string, unknown> | undefined
   resetAdaptiveBaseUrls()
   if (configuredAdaptiveUrls && typeof configuredAdaptiveUrls === 'object') {
@@ -6016,25 +6028,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   // Initialize API Key fields for apikey type
   if (newAccount.type === 'apikey' && newAccount.credentials) {
     const credentials = newAccount.credentials as Record<string, unknown>
-      const platformDefaultUrl =
-      newAccount.platform === 'openai'
-        ? 'https://api.openai.com'
-        : newAccount.platform === 'gemini'
-          ? 'https://generativelanguage.googleapis.com'
-          : newAccount.platform === 'grok'
-            ? 'https://api.x.ai/v1'
-            : newAccount.platform === 'kimi'
-              ? 'https://api.moonshot.cn/v1'
-              : newAccount.platform === 'zhipu'
-                ? 'https://open.bigmodel.cn/api/paas/v4'
-                : newAccount.platform === 'deepseek'
-                  ? 'https://api.deepseek.com/v1'
-                : newAccount.platform === 'minimax'
-                  ? 'https://api.minimaxi.com/v1'
-                : newAccount.platform === 'typesafe'
-                  ? 'https://api.typesafe.ai'
-            : 'https://api.anthropic.com'
-    editBaseUrl.value = (credentials.base_url as string) || getAdditionalProvider(newAccount.platform)?.baseURL || platformDefaultUrl
+      editBaseUrl.value = (credentials.base_url as string) || defaultBaseUrl.value
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
@@ -6416,6 +6410,85 @@ let antigravitySyncGeneration = 0
 let antigravitySyncController: AbortController | undefined
 const pendingAntigravityModels = ref<string[]>([])
 const pendingAntigravityMetadata = ref<Record<string, UpstreamModelMetadata>>({})
+const editConnectionChanged = computed(() => {
+  const account = props.account
+  if (!account) return false
+  if ((form.proxy_id ?? null) !== (account.proxy_id ?? null)) return true
+  if (account.type !== 'apikey') return false
+  const saved = account.credentials ?? {}
+  const platform = account.platform
+  if (editApiKey.value.trim()) return true
+  const additional = getAdditionalProvider(platform)
+  if (additional) {
+    if (JSON.stringify(providerConnection(platform, saved)) !== JSON.stringify(additionalConnection.value)) return true
+  } else {
+    const savedBaseURL = String(saved.base_url || defaultBaseUrl.value).trim()
+    if (editBaseUrl.value.trim() !== savedBaseURL) return true
+  }
+  if (isCNProvider.value) {
+    if (cnApiMode.value !== readCNApiMode(account)) return true
+    if (platform === 'opencode_go' &&
+      openCodeMode.value !== ((saved.account_mode ?? account.extra?.account_mode) === 'zen' ? 'zen' : 'go')) return true
+    if (cnBillingPlanSupported.value &&
+      (cnBillingMode.value === 'coding_plan') !== (account.extra?.cn_billing_mode === 'coding_plan')) return true
+    if (cnApiMode.value === 'adaptive') {
+      const savedEndpoints = (account.extra?.cn_api_base_urls ?? saved.api_base_urls) as Record<string, unknown> | undefined
+      if (cnAdaptiveProtocolOptions.value.some(option => {
+        const configured = savedEndpoints?.[option.value]
+        const legacyBase = option.value === 'chat_completions' && typeof saved.base_url === 'string' ? saved.base_url.trim() : ''
+        const savedURL = (typeof configured === 'string' && configured.trim()) || legacyBase || option.url
+        return (adaptiveBaseUrls.value[option.value]?.trim() || option.url) !== savedURL
+      })) return true
+    }
+  }
+  if (platform === 'anthropic' &&
+      (account.extra?.anthropic_apikey_auth_scheme === 'authorization_bearer') !== (anthropicAPIKeyAuthScheme.value === 'authorization_bearer')) return true
+  if (account.parent_account_id == null && isHeaderOverrideCapable(platform, account.type)) {
+    const enabled = saved.header_override_enabled === true
+    if (headerOverrideEnabled.value !== enabled) return true
+    if (enabled && JSON.stringify(splitHeaderOverridesObject(saved.header_overrides)) !== JSON.stringify(
+      [...headerOverrideRows.value].sort((a, b) => a.name.localeCompare(b.name))
+    )) return true
+  }
+  return false
+})
+
+const editSyncPreviewCredentials = computed(() => {
+  const account = props.account
+  const apiKey = editApiKey.value.trim()
+  if (!account || account.type !== 'apikey' || !apiKey) return undefined
+  const connection: { base_url?: string; account_mode?: string; api_protocol?: string; api_base_urls?: Record<string, string> } = {
+    base_url: editBaseUrl.value.trim() || defaultBaseUrl.value
+  }
+  if (getAdditionalProvider(account.platform)) {
+    applyProviderConnection(connection, account.platform, additionalConnection.value)
+  } else if (isCNProvider.value) {
+    connection.account_mode = account.platform === 'opencode_go' ? openCodeMode.value : cnBillingMode.value === 'coding_plan' ? 'coding' : 'payg'
+    connection.api_protocol = cnApiMode.value
+    if (cnApiMode.value === 'adaptive') {
+      connection.api_base_urls = Object.fromEntries(cnAdaptiveProtocolOptions.value.map(option => [option.value, adaptiveBaseUrls.value[option.value]?.trim() || option.url]))
+      connection.base_url = connection.api_base_urls.chat_completions || connection.base_url
+    }
+  }
+  const credentials = {
+    ...connection, platform: account.platform, type: account.type, api_key: apiKey,
+    proxy_id: form.proxy_id ?? undefined,
+    anthropic_apikey_auth_scheme: account.platform === 'anthropic' ? anthropicAPIKeyAuthScheme.value : undefined
+  }
+  if (isHeaderOverrideCapable(account.platform, account.type)) {
+    applyHeaderOverride(credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create')
+  }
+  return credentials
+})
+
+const editSyncPreviewError = computed(() => {
+  if (!editSyncPreviewCredentials.value || !headerOverrideEnabled.value) return undefined
+  const error = validateHeaderOverrideRows(headerOverrideRows.value)
+  return error ? t(`admin.accounts.headerOverride.${error}`) : undefined
+})
+const editSyncDisabledReason = computed(() => editConnectionChanged.value && !editSyncPreviewCredentials.value
+  ? t('admin.accounts.syncSaveConnectionFirst') : undefined)
+
 const invalidateAntigravitySync = () => {
   antigravitySyncGeneration += 1
   antigravitySyncController?.abort()
@@ -6424,19 +6497,20 @@ const invalidateAntigravitySync = () => {
   pendingAntigravityModels.value = []
   pendingAntigravityMetadata.value = {}
 }
-watch([() => props.show, () => props.account?.id, () => props.account?.platform, () => props.account?.type, editBaseUrl, editApiKey, antigravityModelRestrictionMode], invalidateAntigravitySync, { flush: 'sync' })
-watch(() => props.account?.credentials, invalidateAntigravitySync, { deep: true, flush: 'sync' })
+watch([() => props.show, () => props.account?.id, () => props.account?.platform, () => props.account?.type, editBaseUrl, editApiKey, () => form.proxy_id, editSyncDisabledReason, antigravityModelRestrictionMode], invalidateAntigravitySync, { flush: 'sync' })
+watch([() => props.account?.credentials, editSyncPreviewCredentials, editSyncPreviewError], invalidateAntigravitySync, { deep: true, flush: 'sync' })
 onBeforeUnmount(invalidateAntigravitySync)
 
 const applyAntigravityModels = (models = pendingAntigravityModels.value) => {
   antigravityModelMetadata.value = pendingAntigravityMetadata.value
   pendingAntigravityMetadata.value = {}
   let addedCount = 0
+  const seen = new Set(antigravityModelMappings.value.map(mapping => mapping.from))
   for (const model of models) {
-    if (!antigravityModelMappings.value.some(mapping => mapping.from === model)) {
-      antigravityModelMappings.value.push({ from: model, to: model })
-      addedCount += 1
-    }
+    if (seen.has(model)) continue
+    seen.add(model)
+    antigravityModelMappings.value.push({ from: model, to: model })
+    addedCount += 1
   }
   pendingAntigravityModels.value = []
   if (addedCount > 0) {
@@ -6448,6 +6522,14 @@ const applyAntigravityModels = (models = pendingAntigravityModels.value) => {
 
 const syncAntigravityUpstreamModels = async () => {
   if (!props.show || !props.account?.id || isSyncingAntigravityUpstream.value) return
+  if (editSyncDisabledReason.value) {
+    appStore.showInfo(editSyncDisabledReason.value)
+    return
+  }
+  if (editSyncPreviewError.value) {
+    appStore.showError(editSyncPreviewError.value)
+    return
+  }
   const syncingAccount = props.account
   const generation = ++antigravitySyncGeneration
   const controller = new AbortController()
@@ -6457,7 +6539,9 @@ const syncAntigravityUpstreamModels = async () => {
   pendingAntigravityModels.value = []
   pendingAntigravityMetadata.value = {}
   try {
-    const result = await adminAPI.accounts.syncUpstreamModels(syncingAccount.id, { signal: controller.signal })
+    const result = editSyncPreviewCredentials.value
+      ? await adminAPI.accounts.syncUpstreamModelsPreview(editSyncPreviewCredentials.value, { signal: controller.signal })
+      : await adminAPI.accounts.syncUpstreamModels(syncingAccount.id, { signal: controller.signal })
     if (generation !== antigravitySyncGeneration || controller.signal.aborted || !props.show || props.account !== syncingAccount) return
     const models = [...new Set(result.models.map(model => model.trim()).filter(Boolean))]
     if (!models.length) {

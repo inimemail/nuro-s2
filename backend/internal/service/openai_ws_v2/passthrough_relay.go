@@ -143,6 +143,16 @@ type relayTurnTiming struct {
 	firstTokenMs *int
 }
 
+type relayFrameTransformsKey struct{}
+type relayFrameTransforms struct {
+	upstream   func([]byte) []byte
+	downstream func(context.Context, []byte) []byte
+}
+
+func WithRelayFrameTransforms(ctx context.Context, upstream func([]byte) []byte, downstream func(context.Context, []byte) []byte) context.Context {
+	return context.WithValue(ctx, relayFrameTransformsKey{}, relayFrameTransforms{upstream, downstream})
+}
+
 func Relay(
 	ctx context.Context,
 	clientConn FrameConn,
@@ -158,6 +168,7 @@ func Relay(
 		ctx = context.Background()
 	}
 
+	transforms, _ := ctx.Value(relayFrameTransformsKey{}).(relayFrameTransforms)
 	nowFn := options.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -203,11 +214,17 @@ func Relay(
 			strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
 			state.setRequestModel(strings.TrimSpace(gjson.GetBytes(payload, "model").String()))
 		}
+		if transforms.upstream != nil && (msgType == coderws.MessageText || msgType == coderws.MessageBinary) {
+			payload = transforms.upstream(payload)
+		}
 		return writeUpstream(msgType, payload)
 	}
 	writeClient := func(msgType coderws.MessageType, payload []byte) error {
 		writeCtx, cancel := context.WithTimeout(clientWriteCtx, writeTimeout)
 		defer cancel()
+		if transforms.downstream != nil && (msgType == coderws.MessageText || msgType == coderws.MessageBinary) {
+			payload = transforms.downstream(ctx, payload)
+		}
 		return clientConn.WriteFrame(writeCtx, msgType, payload)
 	}
 

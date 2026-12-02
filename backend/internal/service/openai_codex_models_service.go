@@ -652,9 +652,8 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 		}
 	}
 	etag := resp.Header.Get("ETag")
-	manifest := &CodexModelsManifest{Body: body, ETag: etag}
+	manifest := &CodexModelsManifest{Body: body, ETag: etag, upstreamETag: etag}
 	if request.useAPIKeyUpstream {
-		manifest.upstreamETag = etag
 		if !bytes.Equal(body, upstreamBody) {
 			manifest.ETag = codexModelsManifestBodyETag(body)
 		}
@@ -952,7 +951,7 @@ func codexModelsManifestForClient(manifest *CodexModelsManifest, ifNoneMatch str
 		return nil
 	}
 	if codexModelsManifestETagMatches(ifNoneMatch, manifest.ETag) {
-		return &CodexModelsManifest{ETag: manifest.ETag, NotModified: true}
+		return &CodexModelsManifest{ETag: manifest.ETag, upstreamETag: manifest.upstreamETag, NotModified: true}
 	}
 	return manifest
 }

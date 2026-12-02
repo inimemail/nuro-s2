@@ -628,9 +628,7 @@ function generateOpenAIFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const configContent = `model_provider = "OpenAI"
 ${defaultOpenAIModel.value ? `model = ${tomlString(defaultOpenAIModel.value)}\nreview_model = ${tomlString(defaultOpenAIModel.value)}` : '# Select an allowed model before sending a request.'}
 model_reasoning_effort = "xhigh"
-disable_response_storage = true
-network_access = "enabled"
-windows_wsl_setup_acknowledged = true${remoteCatalogConfig.value}
+${remoteCatalogConfig.value}
 
 [model_providers.OpenAI]
 name = "OpenAI"
@@ -694,9 +692,7 @@ function generateOpenAIWsFiles(baseUrl: string, apiKey: string): FileConfig[] {
   const configContent = `model_provider = "OpenAI"
 ${defaultOpenAIModel.value ? `model = ${tomlString(defaultOpenAIModel.value)}\nreview_model = ${tomlString(defaultOpenAIModel.value)}` : '# Select an allowed model before sending a request.'}
 model_reasoning_effort = "xhigh"
-disable_response_storage = true
-network_access = "enabled"
-windows_wsl_setup_acknowledged = true${remoteCatalogConfig.value}
+${remoteCatalogConfig.value}
 
 [model_providers.OpenAI]
 name = "OpenAI"

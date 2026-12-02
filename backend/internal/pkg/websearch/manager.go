@@ -386,17 +386,34 @@ func (m *Manager) TestSearch(ctx context.Context, req SearchRequest) (*SearchRes
 	if strings.TrimSpace(req.Query) == "" {
 		return nil, "", fmt.Errorf("websearch: empty search query")
 	}
+	var failures []string
 	for _, cfg := range m.configs {
+		if err := ctx.Err(); err != nil {
+			return nil, "", &SearchTestError{Message: "Search test was canceled or timed out"}
+		}
 		if !m.isProviderAvailable(cfg) {
 			continue
 		}
 		resp, err := m.executeSearch(ctx, cfg, req)
 		if err != nil {
+			var status *providerHTTPError
+			detail := "request or response validation failed"
+			if errors.As(err, &status) {
+				detail = status.Error()
+			} else if errors.Is(err, ErrProxyUnavailable) || isProxyError(err) {
+				detail = "search proxy unavailable"
+			} else if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				detail = "request canceled or timed out"
+			}
+			failures = append(failures, detail)
 			continue
 		}
 		return resp, cfg.Type, nil
 	}
-	return nil, "", fmt.Errorf("websearch: no available provider")
+	if len(failures) > 0 {
+		return nil, "", &SearchTestError{Message: "Search providers failed: " + strings.Join(failures, ", ")}
+	}
+	return nil, "", &SearchTestError{Message: "No search provider is available"}
 }
 
 func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req SearchRequest) (*SearchResponse, error) {
@@ -560,3 +577,14 @@ func addMonthsClamped(t time.Time, months int) time.Time {
 	}
 	return time.Date(targetYear, targetMonth, d, 0, 0, 0, 0, time.UTC)
 }
+
+type providerHTTPError struct{ status int }
+
+func (e *providerHTTPError) Error() string {
+	return fmt.Sprintf("upstream HTTP %d", e.status)
+}
+
+// SearchTestError contains diagnostics safe to show to an administrator.
+type SearchTestError struct{ Message string }
+
+func (e *SearchTestError) Error() string { return e.Message }

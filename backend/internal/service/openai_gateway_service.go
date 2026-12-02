@@ -331,9 +331,7 @@ type OpenAIForwardResult struct {
 	AudioUsage           *AudioUsage
 	// ResponseBody is used only by auxiliary native endpoints that normalize
 	// upstream JSON before returning it to the client.
-	ResponseBody        []byte
-	wsReplayInput       []json.RawMessage
-	wsReplayInputExists bool
+	ResponseBody []byte
 }
 
 type OpenAIWSRetryMetricsSnapshot struct {
@@ -6788,6 +6786,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	// or request diagnostics. Successful passthrough responses remain opaque;
 	// error responses are always normalized to our protocol-safe JSON shape.
 	if account.IsOpenAI() {
+		SetClientRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 		writeOpenAIHTTPPassthroughError(c, account, resp.StatusCode, body, "")
 	} else {
 		MarkResponseCommitted(c)
@@ -9172,6 +9171,7 @@ func (s *OpenAIGatewayService) handleErrorResponseInternal(
 		return nil, annotateOpenAIAttemptFailover(resp.Request, &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
+			ResponseHeaders:        retryAfterResponseHeaders(resp.Header),
 			RetryableOnSameAccount: decision.RetryableOnSameAccount,
 			RetryRuleKey:           decision.RetryRuleKey,
 			RetryRuleLimit:         decision.RetryRuleLimit,
@@ -9206,6 +9206,7 @@ func (s *OpenAIGatewayService) handleErrorResponseInternal(
 		errType = "upstream_error"
 		errMsg = "Upstream access forbidden, please contact administrator"
 	case 429:
+		SetClientRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 		statusCode = http.StatusTooManyRequests
 		errType = "rate_limit_error"
 		errMsg = "Upstream rate limit exceeded, please retry later"

@@ -1012,6 +1012,7 @@ export default {
 
   // Usage
   usage: {
+    statsUnavailable: 'Usage statistics are unavailable',
     title: 'Usage Records',
     description: 'View and analyze your API usage history',
     costDetails: 'Cost Breakdown',
@@ -2626,6 +2627,8 @@ export default {
         empty: 'No displayable models'
       },
       codexModelsManifest: {
+        keepHiddenAutoModes: 'Keep hidden Codex automatic modes',
+        keepHiddenAutoModesHint: 'Preserve automatic modes already hidden upstream so Codex can use them for reviews. They remain hidden in the model picker.',
         title: 'Pinned Codex Model Manifest Accounts',
         hint: 'Only affects the Codex /models endpoint for OpenAI groups. Models are fetched and merged in account order.',
         enable: 'Enable pinned manifest accounts',
@@ -4319,6 +4322,7 @@ export default {
       modelCapabilityThinking: 'Thinking',
       modelCapabilityContext: 'Context {count}',
       modelCapabilityOutput: 'Max output {count}',
+      syncSaveConnectionFirst: 'Save the connection changes before syncing models.',
       syncUpstreamModels: 'Sync upstream supported models',
       grokCatalog: {
         lastAttempt: 'Last attempt {time}',
@@ -4598,7 +4602,8 @@ export default {
       },
       autoPauseOnExpired: 'Auto Pause On Expired',
       autoPauseOnExpiredDesc: 'When enabled, the account will auto pause scheduling after it expires',
-	  autoPause5hThreshold: '5h Usage Threshold (%)',
+	  createQuotaThresholdTitle: 'Quota scheduling thresholds',
+    autoPause5hThreshold: '5h Usage Threshold (%)',
 	  autoPause7dThreshold: '7d Usage Threshold (%)',
 	  autoPauseThresholdHint: 'Leave empty or set 0 to use the global default threshold (configured in Ops settings); set a value to override the global default. Reaching the threshold only skips the account during scheduling and does not modify schedulable.',
 	  autoPause5hDisabled: 'Disable 5h auto-pause',

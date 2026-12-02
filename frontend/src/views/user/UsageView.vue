@@ -2,7 +2,7 @@
   <AppLayout>
     <TablePageLayout>
       <template #actions>
-        <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div v-if="usageStats" class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <!-- Total Requests -->
           <div class="card p-4">
           <div class="flex items-center gap-3">
@@ -94,6 +94,9 @@
           </div>
         </div>
         </div>
+        <p v-else class="card p-4 text-sm text-gray-500 dark:text-gray-400" role="status">
+          {{ chartsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+        </p>
       </template>
 
       <template #filters>

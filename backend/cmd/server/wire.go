@@ -75,6 +75,7 @@ func provideServiceBuildInfo(buildInfo handler.BuildInfo) service.BuildInfo {
 func provideCleanup(
 	entClient *ent.Client,
 	rdb *redis.Client,
+	contentModeration *service.ContentModerationService,
 	opsMetricsCollector *service.OpsMetricsCollector,
 	opsAggregation *service.OpsAggregationService,
 	opsAlertEvaluator *service.OpsAlertEvaluatorService,
@@ -405,6 +406,7 @@ func provideCleanup(
 			}
 		}
 
+		contentModeration.Stop()
 		runParallel(parallelSteps)
 		runSequential(infraSteps)
 

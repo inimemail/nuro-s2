@@ -29,6 +29,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 	}
 	var bodies [][]byte
 	var first *Account
+	var firstUpstreamETag string
 	var lastErr error
 	for _, id := range group.CodexModelsManifestConfig.AccountIDs {
 		account := byID[id]
@@ -50,6 +51,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 		if first == nil {
 			copy := *account
 			first = &copy
+			firstUpstreamETag = manifest.upstreamETag
 		}
 	}
 	if len(bodies) == 0 {
@@ -62,7 +64,11 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 	if err != nil {
 		return nil, nil, err
 	}
-	return &CodexModelsManifest{Body: merged, ETag: codexModelsManifestBodyETag(merged)}, first, nil
+	// A single upstream tag cannot identify a catalog assembled from several sources.
+	if len(group.CodexModelsManifestConfig.AccountIDs) > 1 {
+		firstUpstreamETag = ""
+	}
+	return &CodexModelsManifest{Body: merged, ETag: codexModelsManifestBodyETag(merged), upstreamETag: firstUpstreamETag}, first, nil
 }
 
 func mergePinnedCodexManifestBodies(bodies [][]byte) ([]byte, error) {

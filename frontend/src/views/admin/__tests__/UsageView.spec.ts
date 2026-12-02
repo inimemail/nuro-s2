@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import UsageView from '../UsageView.vue'
 
-const { list, getStats, getSnapshotV2, getById } = vi.hoisted(() => {
+const { list, exportList, saveAs, listErrorLogs, getStats, getSnapshotV2, getById } = vi.hoisted(() => {
   vi.stubGlobal('localStorage', {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
@@ -12,6 +12,9 @@ const { list, getStats, getSnapshotV2, getById } = vi.hoisted(() => {
 
   return {
     list: vi.fn(),
+    exportList: vi.fn(),
+    saveAs: vi.fn(),
+    listErrorLogs: vi.fn(),
     getStats: vi.fn(),
     getSnapshotV2: vi.fn(),
     getById: vi.fn(),
@@ -50,9 +53,13 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/usage', () => ({
   adminUsageAPI: {
-    list: vi.fn(),
+    list: exportList,
   },
 }))
+
+vi.mock('file-saver', () => ({ saveAs }))
+
+vi.mock('@/api/admin/ops', () => ({ opsAPI: { listErrorLogs } }))
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
@@ -111,6 +118,9 @@ describe('admin UsageView distribution metric toggles', () => {
     vi.useFakeTimers()
     vi.mocked(localStorage.getItem).mockReturnValue(null)
     list.mockReset()
+    exportList.mockReset()
+    saveAs.mockReset()
+    listErrorLogs.mockReset()
     getStats.mockReset()
     getSnapshotV2.mockReset()
     getById.mockReset()
@@ -135,6 +145,90 @@ describe('admin UsageView distribution metric toggles', () => {
       models: [],
       groups: [],
     })
+  })
+
+  it('uses the initial filters and order for every export page and its filename', async () => {
+    let resolveFirstPage!: (data: unknown) => void
+    const firstPageRequested = new Promise<void>(resolve => {
+      exportList.mockImplementationOnce(() => {
+        resolve()
+        return new Promise(resolvePage => { resolveFirstPage = resolvePage })
+      })
+    })
+    const row = { total_cost: 0, request_type: 1 }
+    exportList.mockResolvedValueOnce({ items: [row], total: 101 })
+    const wrapper = mount(UsageView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+          UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+          UserBalanceHistoryModal: true, Pagination: true, Select: true,
+          DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+          ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
+        }
+      }
+    })
+    try {
+      const state = (wrapper.vm as any).$?.setupState
+      Object.assign(state.filters, { account_id: 20, start_date: '2026-11-01', end_date: '2026-11-02' })
+      const exporting = state.exportToExcel()
+      await firstPageRequested
+      Object.assign(state.filters, { account_id: 30, start_date: '2026-11-10' })
+      state.sortState.sort_order = 'asc'
+      resolveFirstPage({ items: Array.from({ length: 100 }, () => row), total: 101 })
+      await exporting
+      expect(exportList.mock.calls.map(([params]) => params)).toEqual([
+        expect.objectContaining({ page: 1, account_id: 20, start_date: '2026-11-01', sort_order: 'desc' }),
+        expect.objectContaining({ page: 2, account_id: 20, start_date: '2026-11-01', sort_order: 'desc' })
+      ])
+      expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), 'usage_2026-11-01_to_2026-11-02.xlsx')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reloads errors for new filters applied while the errors tab is hidden', async () => {
+    let resolveOld!: (data: unknown) => void
+    listErrorLogs
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce({ items: [{ id: 2 }], total: 1 })
+      .mockResolvedValueOnce({ items: [{ id: 3 }], total: 1 })
+    const wrapper = mount(UsageView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+          UsageTable: true, UsageErrorsTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+          UserBalanceHistoryModal: true, Pagination: true, Select: true,
+          DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+          ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
+        }
+      }
+    })
+    const state = (wrapper.vm as any).$?.setupState
+    const selectTab = (name: string) => wrapper.findAll('button').find(button => button.text() === `usage.tabs.${name}`)!.trigger('click')
+    await selectTab('errors')
+    const oldSignal = listErrorLogs.mock.calls[0][1] as AbortSignal
+    await selectTab('usage')
+    state.filters.account_id = 20
+    state.applyFilters()
+    expect(oldSignal.aborted).toBe(true)
+    resolveOld({ items: [{ id: 1 }], total: 1 })
+    await flushPromises()
+    expect(state.errorLogs).toEqual([])
+
+    await selectTab('errors')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ account_id: 20 }), expect.any(AbortSignal))
+    expect(state.errorLogs).toEqual([{ id: 2 }])
+
+    await selectTab('usage')
+    state.filters.account_id = 30
+    state.applyFilters()
+    await selectTab('errors')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ account_id: 30 }), expect.any(AbortSignal))
+    expect(state.errorLogs).toEqual([{ id: 3 }])
+    wrapper.unmount()
   })
 
   afterEach(() => {

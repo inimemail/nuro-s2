@@ -54,6 +54,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		if err == nil && manifest != nil {
 			if account != nil {
 				setOpsSelectedAccount(c, account.ID, account.Platform)
+				service.RecordCodexClientETag(apiKey, account, manifest)
 			}
 			if manifest.ETag != "" {
 				c.Header("ETag", manifest.ETag)
@@ -117,6 +118,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		if c.Request.Context().Err() != nil {
 			return
 		}
+		service.RecordCodexClientETag(apiKey, account, manifest)
 		if manifest.ETag != "" {
 			c.Header("ETag", manifest.ETag)
 		}

@@ -1697,26 +1697,6 @@ func cloneOpenAIWSPayloadBytes(payload []byte) []byte {
 	return cloned
 }
 
-func cloneOpenAIWSRawMessages(items []json.RawMessage) []json.RawMessage {
-	if items == nil {
-		return nil
-	}
-	// Replay items are immutable once stored; sharing their backing bytes avoids
-	// copying the complete conversation on every turn.
-	cloned := make([]json.RawMessage, len(items))
-	copy(cloned, items)
-	return cloned
-}
-
-func combineOpenAIWSReplayItems(history, delta []json.RawMessage) []json.RawMessage {
-	if len(delta) == 0 {
-		return history
-	}
-	combined := make([]json.RawMessage, 0, len(history)+len(delta))
-	combined = append(combined, history...)
-	return append(combined, delta...)
-}
-
 func openAIWSPayloadStringView(payload []byte) string {
 	if len(payload) == 0 {
 		return ""
@@ -1757,7 +1737,7 @@ func normalizeOpenAIWSPayloadWithoutInputAndPreviousResponseID(payload []byte) (
 	return json.Marshal(decoded)
 }
 
-func openAIWSExtractNormalizedInputSequence(payload []byte) ([]json.RawMessage, bool, error) {
+func openAIWSExtractNormalizedInputSequence(payload []byte, budget *wsReplayBudget) ([]json.RawMessage, bool, error) {
 	if len(payload) == 0 {
 		return nil, false, nil
 	}
@@ -1765,34 +1745,40 @@ func openAIWSExtractNormalizedInputSequence(payload []byte) ([]json.RawMessage, 
 	if !inputValue.Exists() {
 		return nil, false, nil
 	}
-	if inputValue.Type == gjson.JSON {
-		if inputValue.IsArray() {
-			arrayRaw := inputValue.Raw
-			if !json.Valid([]byte(arrayRaw)) {
-				return nil, true, errors.New("input array json is invalid")
-			}
-			elems := inputValue.Array()
-			items := make([]json.RawMessage, 0, len(elems))
-			for _, elem := range elems {
-				items = append(items, json.RawMessage(elem.Raw))
-			}
-			return items, true, nil
+	if inputValue.IsArray() {
+		if !gjson.Valid(inputValue.Raw) {
+			return nil, true, errors.New("input array json is invalid")
 		}
-		return []json.RawMessage{json.RawMessage(inputValue.Raw)}, true, nil
+		var size int64
+		count := 0
+		inputValue.ForEach(func(_, item gjson.Result) bool {
+			size += replayItemBytes(len(item.Raw))
+			count++
+			return size <= wsReplayConnectionLimit
+		})
+		if size > wsReplayConnectionLimit || (budget != nil && !budget.retain(size)) {
+			return nil, false, errWSReplayLimit
+		}
+		items := make([]json.RawMessage, 0, count)
+		inputValue.ForEach(func(_, item gjson.Result) bool {
+			items = append(items, json.RawMessage(item.Raw))
+			return true
+		})
+		return items, true, nil
 	}
-	if inputValue.Type == gjson.String {
-		encoded, _ := json.Marshal(inputValue.String())
-		return []json.RawMessage{encoded}, true, nil
+	size := replayItemBytes(len(inputValue.Raw))
+	if size > wsReplayConnectionLimit || (budget != nil && !budget.retain(size)) {
+		return nil, false, errWSReplayLimit
 	}
 	return []json.RawMessage{json.RawMessage(inputValue.Raw)}, true, nil
 }
 
 func openAIWSInputIsPrefixExtended(previousPayload, currentPayload []byte) (bool, error) {
-	previousItems, previousExists, prevErr := openAIWSExtractNormalizedInputSequence(previousPayload)
+	previousItems, previousExists, prevErr := openAIWSExtractNormalizedInputSequence(previousPayload, nil)
 	if prevErr != nil {
 		return false, prevErr
 	}
-	currentItems, currentExists, currentErr := openAIWSExtractNormalizedInputSequence(currentPayload)
+	currentItems, currentExists, currentErr := openAIWSExtractNormalizedInputSequence(currentPayload, nil)
 	if currentErr != nil {
 		return false, currentErr
 	}
@@ -1941,39 +1927,30 @@ func buildOpenAIWSReplayInputSequence(
 	previousFullInputExists bool,
 	currentPayload []byte,
 	hasPreviousResponseID bool,
+	budget *wsReplayBudget,
 ) ([]json.RawMessage, bool, error) {
-	currentItems, currentExists, currentErr := openAIWSExtractNormalizedInputSequence(currentPayload)
+	currentItems, currentExists, currentErr := openAIWSExtractNormalizedInputSequence(currentPayload, budget)
 	if currentErr != nil {
 		return nil, false, currentErr
 	}
-	result, exists := buildOpenAIWSReplayInputSequenceFromItems(previousFullInput, previousFullInputExists, currentItems, currentExists, hasPreviousResponseID)
-	return result, exists, nil
-}
-
-func buildOpenAIWSReplayInputSequenceFromItems(
-	previousFullInput []json.RawMessage,
-	previousFullInputExists bool,
-	currentItems []json.RawMessage,
-	currentExists bool,
-	hasPreviousResponseID bool,
-) ([]json.RawMessage, bool) {
-	if !hasPreviousResponseID {
-		return currentItems, currentExists
-	}
-	if !previousFullInputExists {
-		return currentItems, currentExists
+	if !hasPreviousResponseID || !previousFullInputExists {
+		return currentItems, currentExists, nil
 	}
 	previousFullInput = sanitizeOpenAIWSHistoricalReplayToolCalls(previousFullInput, currentItems)
 	if !currentExists || len(currentItems) == 0 {
-		return previousFullInput, true
+		return previousFullInput, true, nil
 	}
 	if openAIWSRawItemsHasPrefix(currentItems, previousFullInput) {
-		return currentItems, true
+		return currentItems, true, nil
+	}
+	size := replayBytes(previousFullInput) + budget.used
+	if size > wsReplayConnectionLimit {
+		return nil, false, errWSReplayLimit
 	}
 	merged := make([]json.RawMessage, 0, len(previousFullInput)+len(currentItems))
 	merged = append(merged, previousFullInput...)
 	merged = append(merged, currentItems...)
-	return merged, true
+	return merged, true, nil
 }
 
 func setOpenAIWSPayloadInputSequence(
@@ -3106,6 +3083,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	// HTTP/SSE gateways. This is request-local metadata only.
 	beginUpstreamResponseModelObservation(c)
 	strongIsolationEnabled := account.IsOpenAIUpstreamStrongIsolationEnabled()
+	normalizeContext := openai.NormalizeCodexPageContext
+	if openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
+		normalizeContext = openai.NormalizeCodexAgentContext
+	}
+	if account.Platform == PlatformOpenAI {
+		if scope, ok := newCodexClientETagScope(getAPIKeyFromContext(c), account); ok {
+			ctx = context.WithValue(ctx, codexClientETagContextKey{}, scope)
+		}
+	}
 
 	// 预取一次 OpenAI Fast Policy settings，绑定到 ctx，让该 WS session
 	// 内所有帧的 evaluateOpenAIFastPolicy 调用复用同一份快照，避免每帧
@@ -3140,6 +3126,28 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		switch ingressMode {
 		case OpenAIWSIngressModePassthrough:
+			if account.Platform == PlatformOpenAI {
+				firstClientMessage, _ = normalizeContext(firstClientMessage)
+				if account.IsOpenAIOAuthLike() {
+					next, _, inputErr := normalizeCodexWSStringInput(firstClientMessage)
+					if inputErr != nil {
+						return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket input", inputErr)
+					}
+					firstClientMessage = next
+				}
+				ctx = openaiwsv2.WithRelayFrameTransforms(ctx, func(payload []byte) []byte {
+					if gjson.GetBytes(payload, "type").String() != "response.create" {
+						return payload
+					}
+					payload, _ = normalizeContext(payload)
+					if account.IsOpenAIOAuthLike() {
+						if next, _, err := normalizeCodexWSStringInput(payload); err == nil {
+							payload = next
+						}
+					}
+					return payload
+				}, rewriteCodexClientMetadata)
+			}
 			if wsDecision.Transport != OpenAIUpstreamTransportResponsesWebsocketV2 {
 				return fmt.Errorf("websocket ingress requires ws_v2 transport, got=%s", wsDecision.Transport)
 			}
@@ -3271,6 +3279,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				fmt.Sprintf("unsupported websocket request type: %s", eventType),
 				nil,
 			)
+		}
+
+		if account.Platform == PlatformOpenAI {
+			normalized, _ = normalizeContext(normalized)
+			if account.IsOpenAIOAuthLike() {
+				next, _, err := normalizeCodexWSStringInput(normalized)
+				if err != nil {
+					return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket input", err)
+				}
+				normalized = next
+			}
 		}
 
 		originalModel := strings.TrimSpace(values[1].String())
@@ -3435,7 +3454,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	writeClientMessage := func(message []byte) error {
 		writeCtx, cancel := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
 		defer cancel()
-		return clientConn.Write(writeCtx, coderws.MessageText, message)
+		return clientConn.Write(writeCtx, coderws.MessageText, rewriteCodexClientMetadata(ctx, message))
 	}
 
 	readClientMessage := func() ([]byte, error) {
@@ -3548,6 +3567,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// Keep the first turn as the stable conversation seed. The mapped model
 		// is resolved per turn so a model switch cannot reuse another cache ID.
 		grokCacheSeedPayload := firstPayload.payloadRaw
+		var bridgeBudget wsReplayBudget
+		defer bridgeBudget.retain(0)
+		var bridgeTurnBudget wsReplayBudget
+		defer bridgeTurnBudget.retain(0)
+		var bridgeCollector openAIWSToolCallReplayCollector
+		defer bridgeCollector.reset()
 		var bridgeReplayInput []json.RawMessage
 		bridgeReplayInputExists := false
 		for turn := 1; ; turn++ {
@@ -3582,17 +3607,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			toolOutputCoverage := AnalyzeToolCallOutputContextCoverageBytes(currentBridgePayload.payloadRaw)
 			needsBridgeReplay := currentBridgePayload.previousResponseID != "" ||
 				(toolOutputCoverage.HasFunctionCallOutput && !toolOutputCoverage.ContextCoversAllCallIDs)
-			bridgeCurrentItems, bridgeCurrentItemsExist, extractErr := openAIWSExtractNormalizedInputSequence(currentBridgePayload.payloadRaw)
-			if extractErr != nil {
-				return fmt.Errorf("build websocket http bridge replay input: %w", extractErr)
-			}
-			turnReplayInput, turnReplayInputExists := buildOpenAIWSReplayInputSequenceFromItems(
+			turnReplayInput, turnReplayInputExists, replayErr := buildOpenAIWSReplayInputSequence(
 				bridgeReplayInput,
 				bridgeReplayInputExists,
-				bridgeCurrentItems,
-				bridgeCurrentItemsExist,
+				currentBridgePayload.payloadRaw,
 				needsBridgeReplay,
+				&bridgeTurnBudget,
 			)
+			if errors.Is(replayErr, errWSReplayLimit) {
+				return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "history limit reached; reconnect with full input", replayErr)
+			}
+			if replayErr != nil {
+				return fmt.Errorf("build websocket http bridge replay input: %w", replayErr)
+			}
 			if needsBridgeReplay && turnReplayInputExists {
 				updatedPayload, setInputErr := setOpenAIWSPayloadInputSequence(
 					currentBridgePayload.payloadRaw,
@@ -3633,6 +3660,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				currentBridgePayload.imageInputSize,
 				grokCacheIdentity,
 				turn,
+				&bridgeCollector,
 				writeClientMessage,
 			)
 			if result != nil {
@@ -3652,12 +3680,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if result == nil {
 				return errors.New("websocket http bridge turn result is nil")
 			}
-			bridgeReplayInput = turnReplayInput
-			bridgeReplayInputExists = turnReplayInputExists
-			if result.wsReplayInputExists {
-				bridgeReplayInput = combineOpenAIWSReplayItems(bridgeReplayInput, result.wsReplayInput)
-				bridgeReplayInputExists = true
-			}
+			var historyRetained bool
+			bridgeBudget.take(&bridgeTurnBudget)
+			bridgeReplayInput, historyRetained = bridgeBudget.mergeToolOutput(turnReplayInput, &bridgeCollector)
+			bridgeReplayInputExists = turnReplayInputExists || len(bridgeReplayInput) > 0
 			if bridgeTurnState := strings.TrimSpace(result.ResponseHeaders.Get(openAIWSTurnStateHeader)); bridgeTurnState != "" && !strongIsolationEnabled {
 				turnState = bridgeTurnState
 				if stateStore != nil && sessionHash != "" {
@@ -3668,6 +3694,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if responseID != "" && stateStore != nil {
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
+			}
+			if !historyRetained {
+				return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "history limit reached; reconnect with full input", errWSReplayLimit)
 			}
 			nextClientMessage, readErr := readClientMessage()
 			if readErr != nil {
@@ -3691,6 +3720,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if refreshIngressRouteState(currentBridgePayload) {
 				bridgeReplayInput = nil
 				bridgeReplayInputExists = false
+				bridgeBudget.retain(0)
 				grokCacheSeedPayload = currentBridgePayload.payloadRaw
 			}
 		}
@@ -3868,6 +3898,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 	}
 
+	var replayCollector openAIWSToolCallReplayCollector
+	defer replayCollector.reset()
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, cacheCreationOptimizationApplied bool, downstreamCacheUsageMode string, downstreamCacheMarkup OpenAIDownstreamCacheMarkupPolicy) (*OpenAIForwardResult, error) {
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -3909,7 +3941,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		eventCount := 0
 		tokenEventCount := 0
 		terminalEventCount := 0
-		replayCollector := &openAIWSToolCallReplayCollector{}
 		firstEventType := ""
 		lastEventType := ""
 		needModelReplace := false
@@ -4176,10 +4207,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					CyberBlocked:                  cyberBlocked,
 					AccountHealthNeutral:          cachePolicyCompatibilityFailure,
 				}
-				if replayInput := replayCollector.Items(); len(replayInput) > 0 {
-					result.wsReplayInput = replayInput
-					result.wsReplayInputExists = true
-				}
 				if imageCount > 0 {
 					result.ImageCount = imageCount
 					result.ImageSize = imageSizeTier
@@ -4279,6 +4306,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	lastTurnResponseID := ""
 	lastTurnPayload := []byte(nil)
 	var lastTurnStrictState *openAIWSIngressPreviousTurnStrictState
+	var retainedReplayBudget wsReplayBudget
+	defer retainedReplayBudget.retain(0)
+	var turnReplayBudget wsReplayBudget
+	defer turnReplayBudget.retain(0)
 	lastTurnReplayInput := []json.RawMessage(nil)
 	lastTurnReplayInputExists := false
 	currentTurnReplayInput := []json.RawMessage(nil)
@@ -4496,12 +4527,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 			}
 		}
+		// A retry replaces this attempt's input while keeping the previous turn's history.
+		currentTurnReplayInput = nil
+		currentTurnReplayInputExists = false
+		turnReplayBudget.retain(0)
 		nextReplayInput, nextReplayInputExists, replayInputErr := buildOpenAIWSReplayInputSequence(
 			lastTurnReplayInput,
 			lastTurnReplayInputExists,
 			currentPayload,
 			currentPreviousResponseID != "",
+			&turnReplayBudget,
 		)
+		if errors.Is(replayInputErr, errWSReplayLimit) {
+			return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "history limit reached; reconnect with full input", replayInputErr)
+		}
 		if replayInputErr != nil {
 			logOpenAIWSModeInfo(
 				"ingress_ws_replay_input_skip account_id=%d turn=%d conn_id=%s reason=build_error cause=%s",
@@ -4510,8 +4549,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
 				truncateOpenAIWSLogValue(replayInputErr.Error(), openAIWSLogValueMaxLen),
 			)
-			currentTurnReplayInput = nil
-			currentTurnReplayInputExists = false
 		} else {
 			currentTurnReplayInput = nextReplayInput
 			currentTurnReplayInputExists = nextReplayInputExists
@@ -4762,6 +4799,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		if relayErr != nil {
+			replayCollector.reset()
 			lastTurnClean = false
 			if recoverIngressRejectedField(relayErr, turn, connID) {
 				continue
@@ -4803,12 +4841,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		responseID := strings.TrimSpace(result.RequestID)
 		lastTurnResponseID = responseID
 		lastTurnPayload = currentPayload
-		lastTurnReplayInput = currentTurnReplayInput
-		lastTurnReplayInputExists = currentTurnReplayInputExists
-		if result.wsReplayInputExists {
-			lastTurnReplayInput = combineOpenAIWSReplayItems(lastTurnReplayInput, result.wsReplayInput)
-			lastTurnReplayInputExists = true
-		}
+		retainedReplayBudget.take(&turnReplayBudget)
+		replayInput, historyRetained := retainedReplayBudget.mergeToolOutput(currentTurnReplayInput, &replayCollector)
+		lastTurnReplayInput = replayInput
+		lastTurnReplayInputExists = currentTurnReplayInputExists || len(lastTurnReplayInput) > 0
 		nextStrictState, strictStateErr := buildOpenAIWSIngressPreviousTurnStrictState(currentPayload)
 		if strictStateErr != nil {
 			lastTurnStrictState = nil
@@ -4834,6 +4870,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		if connID != "" {
 			preferredConnID = connID
+		}
+		if !historyRetained {
+			return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "history limit reached; reconnect with full input", errWSReplayLimit)
 		}
 		if strongIsolationEnabled {
 			resetSessionLease(true)
@@ -4871,6 +4910,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			lastTurnReplayInputExists = false
 			currentTurnReplayInput = nil
 			currentTurnReplayInputExists = false
+			retainedReplayBudget.retain(0)
 		}
 		if nextPayload.promptCacheKey != "" || scopeChanged {
 			// ingress 会话在整个客户端 WS 生命周期内复用同一上游连接；

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // ModelAvailabilityDiagnosis reports whether a requested model is configured
@@ -11,6 +12,7 @@ import (
 type ModelAvailabilityDiagnosis struct {
 	HasAccountsInPool bool
 	HasModelSupport   bool
+	RetryAfterSeconds int
 }
 
 type ModelAvailabilityDiagnoser interface {
@@ -42,12 +44,31 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	}
 
 	diag := ModelAvailabilityDiagnosis{}
+	var earliest time.Duration
 	for i := range accounts {
 		diag.HasAccountsInPool = true
 		if s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel) {
 			diag.HasModelSupport = true
-			return diag
+			wait := persistedAccountCooldown(ctx, &accounts[i], requestedModel)
+			if wait <= 0 {
+				return diag
+			}
+			if earliest == 0 || wait < earliest {
+				earliest = wait
+			}
 		}
 	}
+	diag.RetryAfterSeconds = clientRetryAfterSeconds(earliest, s.cfg)
 	return diag
+}
+
+func persistedAccountCooldown(ctx context.Context, account *Account, model string) time.Duration {
+	wait := account.GetModelRateLimitRemainingTimeWithContext(ctx, model)
+	now := time.Now()
+	for _, until := range []*time.Time{account.RateLimitResetAt, account.OverloadUntil, account.TempUnschedulableUntil} {
+		if until != nil && until.Sub(now) > wait {
+			wait = until.Sub(now)
+		}
+	}
+	return wait
 }

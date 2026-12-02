@@ -4280,6 +4280,7 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
   enabled: false,
   account_ids: [],
   fallback_to_scheduler: false,
+  keep_hidden_auto_modes: false,
 });
 const editCodexManifestConfig = reactive<CodexModelsManifestConfig>(
   createCodexManifestDefaults(),
@@ -5434,6 +5435,7 @@ const handleEdit = async (group: AdminGroup) => {
     enabled: savedCodexManifestConfig.enabled ?? false,
     account_ids: [...(savedCodexManifestConfig.account_ids ?? [])],
     fallback_to_scheduler: savedCodexManifestConfig.fallback_to_scheduler ?? false,
+    keep_hidden_auto_modes: savedCodexManifestConfig.keep_hidden_auto_modes ?? false,
   });
   editCodexManifestAccountNames.value = {};
   const editGroupID = group.id;
@@ -5572,6 +5574,7 @@ const handleUpdateGroup = async () => {
               enabled: editCodexManifestConfig.enabled,
               account_ids: [...editCodexManifestConfig.account_ids],
               fallback_to_scheduler: editCodexManifestConfig.fallback_to_scheduler,
+              keep_hidden_auto_modes: editCodexManifestConfig.keep_hidden_auto_modes,
             }
           : createCodexManifestDefaults(),
       max_reasoning_effort: normalizeReasoningEffortForPlatform(editForm.platform, editForm.max_reasoning_effort),

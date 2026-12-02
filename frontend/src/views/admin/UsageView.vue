@@ -1,7 +1,10 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <UsageStatsCards :stats="usageStats" />
+      <UsageStatsCards v-if="usageStats" :stats="usageStats" />
+      <p v-else class="card p-4 text-sm text-gray-500 dark:text-gray-400" role="status">
+        {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+      </p>
       <!-- Charts Section -->
       <div class="space-y-4">
         <div class="card p-4">
@@ -386,32 +389,54 @@ const buildErrorParams = () => {
   }
   return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined && value !== null && value !== ''))
 }
+let errorRequest: AbortController | undefined
+const clearErrors = () => {
+  errorRequest?.abort()
+  errorRequest = undefined
+  errorLogs.value = []
+  errorsPagination.total = 0
+  errorsLoading.value = false
+}
 const loadErrors = async () => {
+  clearErrors()
+  const request = new AbortController()
+  errorRequest = request
   errorsLoading.value = true
   try {
-    const res = await opsAPI.listErrorLogs(buildErrorParams())
+    const res = await opsAPI.listErrorLogs(buildErrorParams(), request.signal)
+    if (request.signal.aborted || errorRequest !== request) return
     errorLogs.value = res.items
     errorsPagination.total = res.total
   } catch (error) {
+    if (request.signal.aborted || errorRequest !== request) return
     console.error('Failed to load usage error logs:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
     errorLogs.value = []
     errorsPagination.total = 0
   } finally {
-    errorsLoading.value = false
+    if (errorRequest === request) {
+      errorRequest = undefined
+      errorsLoading.value = false
+    }
   }
 }
+let statsQueryKey = ''
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
   endpointStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
     const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
-    const s = await adminAPI.usage.getStats({
-      ...filters.value,
-      stream: legacyStream === null ? undefined : legacyStream,
-      nocache: force ? 1 : undefined
-    })
+    const params = { ...filters.value, stream: legacyStream === null ? undefined : legacyStream }
+    const queryKey = JSON.stringify(params)
+    if (queryKey !== statsQueryKey) {
+      statsQueryKey = queryKey
+      usageStats.value = null
+      inboundEndpointStats.value = []
+      upstreamEndpointStats.value = []
+      endpointPathStats.value = []
+    }
+    const s = await adminAPI.usage.getStats({ ...params, nocache: force ? 1 : undefined })
     if (seq !== statsReqSeq) return
     usageStats.value = s
     inboundEndpointStats.value = s.endpoints || []
@@ -527,6 +552,7 @@ const applyFilters = () => {
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
   if (activeTab.value === 'errors') loadErrors()
+  else clearErrors()
 }
 const refreshData = () => {
   resetModelStatsCache()
@@ -535,6 +561,7 @@ const refreshData = () => {
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
   if (activeTab.value === 'errors') loadErrors()
+  else clearErrors()
 }
 const resetFilters = () => {
   const range = getLast24HoursRangeDates()
@@ -548,7 +575,7 @@ const handlePageChange = (p: number) => { pagination.page = p; loadLogs() }
 const handlePageSizeChange = (s: number) => { pagination.page_size = s; pagination.page = 1; loadLogs() }
 const switchToErrors = () => {
   activeTab.value = 'errors'
-  if (errorLogs.value.length === 0) loadErrors()
+  if (!errorRequest && errorLogs.value.length === 0) loadErrors()
 }
 const handleErrorPageChange = (p: number) => { errorsPagination.page = p; loadErrors() }
 const handleErrorPageSizeChange = (s: number) => { errorsPagination.page_size = s; errorsPagination.page = 1; loadErrors() }
@@ -576,10 +603,16 @@ const getRequestTypeLabel = (log: AdminUsageLog): string => {
 }
 
 const exportToExcel = async () => {
-  if (exporting.value) return; exporting.value = true; exportProgress.show = true
-  const c = new AbortController(); exportAbortController = c
+  if (exporting.value) return
+  const params = buildUsageListParams(1, 100, true)
+  exporting.value = true
+  Object.assign(exportProgress, { show: true, progress: 0, current: 0, total: 0, estimatedTime: '' })
+  const c = new AbortController()
+  exportAbortController = c
   try {
-    let p = 1; let total = pagination.total; let exportedCount = 0
+    let p = 1
+    let total = 0
+    let exportedCount = 0
     const XLSX = await import('xlsx')
     const headers = [
       t('usage.time'), t('admin.usage.user'), t('usage.apiKeyFilter'),
@@ -596,20 +629,24 @@ const exportToExcel = async () => {
       t('admin.usage.requestId'), t('usage.userAgent'), t('admin.usage.ipAddress')
     ]
     const ws = XLSX.utils.aoa_to_sheet([headers])
-    while (true) {
+    while (!c.signal.aborted) {
       const res = await adminUsageAPI.list(
-        buildUsageListParams(p, 100, true),
+        { ...params, page: p },
         { signal: c.signal }
       )
-      if (c.signal.aborted) break; if (p === 1) { total = res.total; exportProgress.total = total }
+      if (c.signal.aborted) break
+      if (p === 1) {
+        total = res.total
+        exportProgress.total = total
+      }
       const rows = (res.items || []).map((log: AdminUsageLog) => [
         log.created_at, log.user?.email || '', log.api_key?.name || '', log.account?.name || '', log.model,
         log.upstream_model || '', formatReasoningEffort(log.reasoning_effort), log.group?.name || '',
         log.upstream_response_model || '', log.upstream_model_mismatch == null ? '' : (log.upstream_model_mismatch ? t('admin.usage.mismatch') : t('admin.usage.match')),
         log.inbound_endpoint || '', log.upstream_endpoint || '', getRequestTypeLabel(log),
         textInputTokens(log), log.image_input_tokens ?? 0, textOutputTokens(log), log.image_output_tokens ?? 0, log.cache_read_tokens, log.cache_creation_tokens,
-        log.input_cost?.toFixed(6) || '0.000000', (log.image_input_cost ?? 0).toFixed(6), log.output_cost?.toFixed(6) || '0.000000', (log.image_output_cost ?? 0).toFixed(6),
-        log.cache_read_cost?.toFixed(6) || '0.000000', log.cache_creation_cost?.toFixed(6) || '0.000000',
+        log.input_cost ?? 0, log.image_input_cost ?? 0, log.output_cost ?? 0, log.image_output_cost ?? 0,
+        log.cache_read_cost ?? 0, log.cache_creation_cost ?? 0,
         log.rate_multiplier?.toPrecision(4) || '1.00', (log.account_rate_multiplier ?? 1).toPrecision(4),
         log.total_cost?.toFixed(6) || '0.000000', log.actual_cost?.toFixed(6) || '0.000000',
         ((log.account_stats_cost ?? log.total_cost) * (log.account_rate_multiplier ?? 1)).toFixed(6), log.first_token_ms ?? '', log.duration_ms,
@@ -621,16 +658,27 @@ const exportToExcel = async () => {
       exportedCount += rows.length
       exportProgress.current = exportedCount
       exportProgress.progress = total > 0 ? Math.min(100, Math.round(exportedCount / total * 100)) : 0
-      if (exportedCount >= total || res.items.length < 100) break; p++
+      if (exportedCount >= total || rows.length < (params.page_size ?? 100)) break
+      p++
     }
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`)
+      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${params.start_date}_to_${params.end_date}.xlsx`)
       appStore.showSuccess(t('usage.exportSuccess'))
     }
-  } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
-  finally { if(exportAbortController === c) { exportAbortController = null; exporting.value = false; exportProgress.show = false } }
+  } catch (error) {
+    if (!c.signal.aborted) {
+      console.error('Failed to export:', error)
+      appStore.showError('Export Failed')
+    }
+  } finally {
+    if (exportAbortController === c) {
+      exportAbortController = null
+      exporting.value = false
+      exportProgress.show = false
+    }
+  }
 }
 
 // Column visibility
@@ -724,7 +772,7 @@ onMounted(() => {
   loadSavedColumns()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); errorRequest?.abort(); ++statsReqSeq; document.removeEventListener('click', handleColumnClickOutside) })
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

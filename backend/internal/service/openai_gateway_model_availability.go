@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
@@ -30,13 +31,21 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	}
 
 	diag := ModelAvailabilityDiagnosis{}
+	var earliest time.Duration
 	for i := range accounts {
 		diag.HasAccountsInPool = true
 		if supportsOpenAIRequestModel(&accounts[i], requestedModel, false) {
 			diag.HasModelSupport = true
-			return diag
+			wait := persistedAccountCooldown(ctx, &accounts[i], requestedModel)
+			if wait <= 0 {
+				return diag
+			}
+			if earliest == 0 || wait < earliest {
+				earliest = wait
+			}
 		}
 	}
+	diag.RetryAfterSeconds = clientRetryAfterSeconds(earliest, s.cfg)
 	return diag
 }
 

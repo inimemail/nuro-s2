@@ -135,7 +135,9 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 	// Respect the caller's output cap. Extended thinking needs at least 1024
 	// tokens and a budget strictly below max_tokens; otherwise disable it.
 	if out.Thinking != nil && out.Thinking.Type == "enabled" {
-		if out.MaxTokens <= 1024 {
+		if req.MaxOutputTokens == nil && out.MaxTokens <= out.Thinking.BudgetTokens {
+			out.MaxTokens = out.Thinking.BudgetTokens + 1024
+		} else if out.MaxTokens <= 1024 {
 			out.Thinking = nil
 		} else if out.Thinking.BudgetTokens >= out.MaxTokens {
 			out.Thinking.BudgetTokens = out.MaxTokens - 1

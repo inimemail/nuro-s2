@@ -18,7 +18,7 @@ func TestCanonicalModelPricingSnapshot(t *testing.T) {
 	require.NoError(t, err)
 
 	digest := sha256.Sum256(data)
-	require.Equal(t, "703e0f2b427ab9bcaeb41f2f3b715bcd7ed3882c7869307f1e472b49a508e401", hex.EncodeToString(digest[:]))
+	require.Equal(t, "71c3cd77d52e9e347dbf98ce6b15a9a9bd3a0f1fd2cb65f76e185439e01e1b99", hex.EncodeToString(digest[:]))
 
 	var entries map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &entries))
@@ -529,8 +529,8 @@ func TestDefaultPricingIncludesGemini4ArgonRates(t *testing.T) {
 		provider            string
 		input, output, read float64
 	}{
-		{"gemini-4-argon", "gemini", 2e-6, 10e-6, 0.1e-6},
-		{"gemini-4-argon-high", "gemini", 2e-6, 10e-6, 0.1e-6},
+		{"gemini-4-argon", "gemini", 4e-6, 20e-6, 0.2e-6},
+		{"gemini-4-argon-high", "gemini", 4e-6, 20e-6, 0.2e-6},
 		{"gemini-4-argon-cyber-permissive", "vertex_ai-language-models", 4e-6, 20e-6, 0.2e-6},
 	} {
 		t.Run(tc.model, func(t *testing.T) {

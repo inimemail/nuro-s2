@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,7 @@ func TestForwardAlphaSearchReturnsFailoverBeforeWriting(t *testing.T) {
 
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusTooManyRequests,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Header:     http.Header{"Retry-After": {"8"}, "X-Private-Diagnostic": {"internal"}},
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"rate limited"}}`)),
 	}}
 	service := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
@@ -223,6 +224,7 @@ func TestForwardAlphaSearchReturnsFailoverBeforeWriting(t *testing.T) {
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Equal(t, http.Header{"Retry-After": {"8"}}, failoverErr.ResponseHeaders)
 	require.False(t, failoverErr.RetryableOnSameAccount)
 	require.NotEmpty(t, failoverErr.AttemptID)
 	require.True(t, failoverErr.UpstreamRequestBodyStarted)
@@ -234,6 +236,26 @@ func TestForwardAlphaSearchReturnsFailoverBeforeWriting(t *testing.T) {
 	require.Equal(t, openAIPlatformAlphaSearchURL, upstream.lastReq.URL.String())
 	require.False(t, c.Writer.Written())
 	require.Empty(t, recorder.Body.String())
+}
+
+func TestForwardAlphaSearchTransportFailureWithoutResponse(t *testing.T) {
+	setGinTestMode()
+	body := []byte(`{"model":"gpt-5.6-sol","commands":{}}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", bytes.NewReader(body))
+	upstream := &httpUpstreamRecorder{err: errors.New("transport interrupted")}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{ID: 8, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "sk-test"}}
+
+	result, err := svc.ForwardAlphaSearch(context.Background(), c, account, body)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Nil(t, result)
+	require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+	require.True(t, failover.ExecutionUnknown)
+	require.False(t, failover.RetryableOnSameAccount)
+	require.Empty(t, failover.ResponseHeaders)
+	require.False(t, c.Writer.Written())
 }
 
 func TestAlphaSearchRaceTransportFailuresUseTransportRule(t *testing.T) {

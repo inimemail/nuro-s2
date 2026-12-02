@@ -597,6 +597,10 @@ gateway:
   # Max bytes to log from upstream error body
   # 记录上游错误响应体的最大字节数
   log_upstream_error_body_max_bytes: 2048
+  # Caps terminal client Retry-After hints independently of scheduling delays.
+  retry_after_max_seconds: 300
+  # Keeps inline system notices in order for opt-in Antigravity deployments.
+  antigravity_preserve_system_notices: false
   # Auto inject anthropic-beta header for API-key accounts when needed (default: off)
   # 需要时自动为 API-key 账户注入 anthropic-beta 头（默认：关闭）
   inject_beta_for_apikey: false

@@ -487,35 +487,35 @@ func TestOpenAIWSExtractNormalizedInputSequence(t *testing.T) {
 	t.Parallel()
 
 	t.Run("empty_payload", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence(nil)
+		items, exists, err := openAIWSExtractNormalizedInputSequence(nil, nil)
 		require.NoError(t, err)
 		require.False(t, exists)
 		require.Nil(t, items)
 	})
 
 	t.Run("input_missing", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"type":"response.create"}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"type":"response.create"}`), nil)
 		require.NoError(t, err)
 		require.False(t, exists)
 		require.Nil(t, items)
 	})
 
 	t.Run("input_array", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":[{"type":"input_text","text":"hello"}]}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":[{"type":"input_text","text":"hello"}]}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
 	})
 
 	t.Run("input_object", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":{"type":"input_text","text":"hello"}}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":{"type":"input_text","text":"hello"}}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
 	})
 
 	t.Run("input_string", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":"hello"}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":"hello"}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
@@ -523,7 +523,7 @@ func TestOpenAIWSExtractNormalizedInputSequence(t *testing.T) {
 	})
 
 	t.Run("input_number", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":42}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":42}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
@@ -531,7 +531,7 @@ func TestOpenAIWSExtractNormalizedInputSequence(t *testing.T) {
 	})
 
 	t.Run("input_bool", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":true}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":true}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
@@ -539,7 +539,7 @@ func TestOpenAIWSExtractNormalizedInputSequence(t *testing.T) {
 	})
 
 	t.Run("input_null", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":null}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":null}`), nil)
 		require.NoError(t, err)
 		require.True(t, exists)
 		require.Len(t, items, 1)
@@ -547,7 +547,7 @@ func TestOpenAIWSExtractNormalizedInputSequence(t *testing.T) {
 	})
 
 	t.Run("input_invalid_array_json", func(t *testing.T) {
-		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":[}`))
+		items, exists, err := openAIWSExtractNormalizedInputSequence([]byte(`{"input":[}`), nil)
 		require.Error(t, err)
 		require.True(t, exists)
 		require.Nil(t, items)
@@ -671,6 +671,8 @@ func TestShouldKeepIngressPreviousResponseID(t *testing.T) {
 func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 	t.Parallel()
 
+	var budget wsReplayBudget
+	defer budget.retain(0)
 	lastFull := []json.RawMessage{
 		json.RawMessage(`{"type":"input_text","text":"hello"}`),
 	}
@@ -681,6 +683,7 @@ func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 			true,
 			[]byte(`{"input":[{"type":"input_text","text":"new"}]}`),
 			false,
+			&budget,
 		)
 		require.NoError(t, err)
 		require.True(t, exists)
@@ -694,6 +697,7 @@ func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 			true,
 			[]byte(`{"previous_response_id":"resp_1","input":[{"type":"input_text","text":"world"}]}`),
 			true,
+			&budget,
 		)
 		require.NoError(t, err)
 		require.True(t, exists)
@@ -712,6 +716,7 @@ func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 			true,
 			[]byte(`{"previous_response_id":"resp_1","input":[{"role":"user","content":"continue"}]}`),
 			true,
+			&budget,
 		)
 		require.NoError(t, err)
 		require.True(t, exists)
@@ -730,6 +735,7 @@ func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 			true,
 			[]byte(`{"previous_response_id":"resp_1","input":[{"role":"user","content":"continue"}]}`),
 			true,
+			&budget,
 		)
 		require.NoError(t, err)
 		require.True(t, exists)
@@ -744,6 +750,7 @@ func TestBuildOpenAIWSReplayInputSequence(t *testing.T) {
 			true,
 			[]byte(`{"previous_response_id":"resp_1","input":[{"type":"input_text","text":"hello"},{"type":"input_text","text":"world"}]}`),
 			true,
+			&budget,
 		)
 		require.NoError(t, err)
 		require.True(t, exists)
@@ -805,21 +812,5 @@ func TestSetOpenAIWSPayloadInputSequence(t *testing.T) {
 		require.True(t, gjson.GetBytes(updated, "input").IsArray())
 		require.Len(t, gjson.GetBytes(updated, "input").Array(), 0)
 		require.False(t, gjson.GetBytes(updated, "input").Type == gjson.Null)
-	})
-}
-
-func TestCloneOpenAIWSRawMessages(t *testing.T) {
-	t.Parallel()
-
-	t.Run("nil_slice", func(t *testing.T) {
-		cloned := cloneOpenAIWSRawMessages(nil)
-		require.Nil(t, cloned)
-	})
-
-	t.Run("empty_slice", func(t *testing.T) {
-		items := make([]json.RawMessage, 0)
-		cloned := cloneOpenAIWSRawMessages(items)
-		require.NotNil(t, cloned)
-		require.Len(t, cloned, 0)
 	})
 }

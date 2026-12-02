@@ -112,12 +112,21 @@ func applyGeminiArgonOfficialPricing(pricing *ModelPricing, at time.Time) *Model
 	}
 	if !copy.PricingOverrideInput {
 		copy.InputPricePerToken = input
+		if !copy.vertexPriceOverrides["input_cost_per_token_priority"] {
+			copy.InputPricePerTokenPriority = input * 1.8
+		}
 	}
 	if !copy.PricingOverrideOutput {
 		copy.OutputPricePerToken = output
+		if !copy.vertexPriceOverrides["output_cost_per_token_priority"] {
+			copy.OutputPricePerTokenPriority = output * 1.8
+		}
 	}
 	if !copy.PricingOverrideCacheRead {
 		copy.CacheReadPricePerToken = read
+		if !copy.vertexPriceOverrides["cache_read_input_token_cost_priority"] {
+			copy.CacheReadPricePerTokenPriority = read * 1.8
+		}
 	}
 	return &copy
 }

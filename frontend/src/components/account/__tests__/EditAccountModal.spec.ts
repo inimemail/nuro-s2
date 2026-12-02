@@ -73,6 +73,8 @@ const BaseDialogStub = defineComponent({
 const ModelWhitelistSelectorStub = defineComponent({
   name: 'ModelWhitelistSelector',
   props: {
+    accountId: Number,
+    syncDisabledReason: String,
     modelValue: {
       type: Array,
       default: () => []
@@ -523,6 +525,23 @@ describe('EditAccountModal', () => {
     expect(wrapper.getComponent(OpenCodeSettings).props('rules')).toEqual([
       { pattern: 'gpt-*', protocol: 'responses', protocols: ['chat_completions'] }
     ])
+    wrapper.unmount()
+  })
+
+  it('offers saved model sync for a legacy adaptive connection and blocks it for an unsaved protocol', async () => {
+    const account = buildKimiResponsesAccount()
+    account.proxy_id = undefined
+    account.credentials.base_url = 'https://relay.example/v1'
+    account.extra = {
+      cn_api_mode: 'adaptive',
+      cn_api_base_urls: { anthropic: 'https://relay.example/anthropic' }
+    }
+    const wrapper = mountModal(account)
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(selector.props('accountId')).toBe(account.id)
+    expect(selector.props('syncDisabledReason')).toBeUndefined()
+    await wrapper.get('[data-testid="cn-protocol-responses"]').trigger('click')
+    expect(selector.props('syncDisabledReason')).toBe('admin.accounts.syncSaveConnectionFirst')
     wrapper.unmount()
   })
 

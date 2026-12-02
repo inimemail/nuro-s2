@@ -1334,6 +1334,7 @@ func (s *AntigravityGatewayService) buildClaudeTestRequestWithPrompt(projectID, 
 
 func (s *AntigravityGatewayService) getClaudeTransformOptions(ctx context.Context) antigravity.TransformOptions {
 	opts := antigravity.DefaultTransformOptions()
+	opts.PreserveSystemNotices = s.settingService != nil && s.settingService.cfg != nil && s.settingService.cfg.Gateway.AntigravityPreserveSystemNotices
 	if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(group) {
 		opts.EnableMCPXML = group.MCPXMLInject
 	}

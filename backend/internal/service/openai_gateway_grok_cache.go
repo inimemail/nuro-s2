@@ -380,7 +380,7 @@ func isKnownGrokFreeAccount(account *Account) bool {
 			inferredFreeSignal = true
 		}
 	}
-	if tier := strings.TrimSpace(account.GetCredential("subscription_tier")); tier != "" {
+	if tier := ResolvedGrokAccountSubscriptionTier(account); tier != "" {
 		if isGrokFreeSubscriptionTier(tier) {
 			freeSignal = true
 		} else if !isGrokUnknownSubscriptionTier(tier) {
@@ -391,6 +391,18 @@ func isKnownGrokFreeAccount(account *Account) bool {
 	// protects upgraded/stale accounts whose previous quota snapshot still
 	// carries the historical 2M Free token limit.
 	return !paidSignal && (freeSignal || inferredFreeSignal)
+}
+
+// ResolvedGrokAccountSubscriptionTier preserves the credential evidence without exposing the token.
+func ResolvedGrokAccountSubscriptionTier(account *Account) string {
+	stored := strings.TrimSpace(account.GetCredential("subscription_tier"))
+	if !isGrokUnknownSubscriptionTier(stored) && !isGrokFreeSubscriptionTier(stored) {
+		return stored
+	}
+	if tier := xai.SubscriptionTierFromJWT(account.GetCredential("access_token")); !isGrokUnknownSubscriptionTier(tier) {
+		return tier
+	}
+	return stored
 }
 
 func isGrokFreeSubscriptionTier(tier string) bool {

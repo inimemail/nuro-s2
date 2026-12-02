@@ -483,7 +483,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
-	if normalizedBody, changed := normalizeCodexPageContext(body); changed {
+	normalizeContext := normalizeCodexPageContext
+	if openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
+		normalizeContext = openai.NormalizeCodexAgentContext
+	}
+	if normalizedBody, changed := normalizeContext(body); changed {
 		body = normalizedBody
 	}
 	if normalizedBody, changed := normalizeCodexAutomationBootstrap(body); changed {
@@ -3641,6 +3645,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 			if openAIResponses && service.WriteOpenAICompactCapacityFailure(c, respCode, statusCode, responseBody, "upstream_error", requestModel(c)) {
 				return
 			}
+			if !streamStarted && respCode == http.StatusTooManyRequests {
+				service.SetClientRetryAfter(c, statusCode, failoverErr.ResponseHeaders, responseBody, h.cfg)
+			}
 			h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
 			return
 		}
@@ -3651,6 +3658,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
+	if !streamStarted && status == http.StatusTooManyRequests {
+		service.SetClientRetryAfter(c, statusCode, failoverErr.ResponseHeaders, responseBody, h.cfg)
+	}
 	if openAIResponses && service.WriteOpenAICompactCapacityFailure(c, status, statusCode, responseBody, errType, requestModel(c)) {
 		return
 	}

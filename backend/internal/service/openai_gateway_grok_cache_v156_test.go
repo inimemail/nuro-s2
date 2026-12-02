@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -145,6 +146,19 @@ func TestIsKnownGrokFreeAccountBillingEvidenceIsFailClosed(t *testing.T) {
 		Plan:              "SuperGrok",
 		MonthlyLimitCents: float64PtrForGrokCacheTest(xai.SuperGrokLimitCents),
 	})), "explicit paid evidence must override the inferred Free signal")
+}
+
+func TestGrokSubscriptionTierKeepsPaidEvidenceAcrossSnapshotProjection(t *testing.T) {
+	account := Account{Platform: PlatformGrok, Type: AccountTypeOAuth, Credentials: map[string]any{
+		"subscription_tier": "supergrok",
+		"access_token":      "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"tier":0}`)) + ".stub",
+	}}
+	require.Equal(t, "supergrok", ResolvedGrokAccountSubscriptionTier(&account))
+	require.False(t, isKnownGrokFreeAccount(&account))
+
+	delete(account.Credentials, "subscription_tier")
+	require.Equal(t, "free", ResolvedGrokAccountSubscriptionTier(&account))
+	require.True(t, isKnownGrokFreeAccount(&account))
 }
 
 func float64PtrForGrokCacheTest(value int) *float64 {

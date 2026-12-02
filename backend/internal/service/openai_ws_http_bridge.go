@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -70,32 +71,107 @@ func prepareOpenAIWSHTTPBridgeBody(payload []byte) ([]byte, error) {
 	return json.Marshal(body)
 }
 
+const wsReplayConnectionLimit = 64 << 20
+const wsReplayProcessLimit = 512 << 20
+
+var wsReplayBytes atomic.Int64
+var errWSReplayLimit = errors.New("websocket replay history limit reached")
+
+type wsReplayBudget struct{ used int64 }
+
+func (b *wsReplayBudget) take(other *wsReplayBudget) {
+	b.used += other.used
+	other.used = 0
+}
+
+func (b *wsReplayBudget) retain(size int64) bool {
+	if size > wsReplayConnectionLimit {
+		return false
+	}
+	delta := size - b.used
+	if delta > 0 {
+		for {
+			total := wsReplayBytes.Load()
+			if delta > wsReplayProcessLimit-total {
+				return false
+			}
+			if wsReplayBytes.CompareAndSwap(total, total+delta) {
+				break
+			}
+		}
+	} else if delta < 0 {
+		wsReplayBytes.Add(delta)
+	}
+	b.used = size
+	return true
+}
+
+func replayBytes(items []json.RawMessage) int64 {
+	var size int64
+	for _, item := range items {
+		size += replayItemBytes(len(item))
+	}
+	return size
+}
+
+func replayItemBytes(length int) int64 {
+	return int64(length) + 64
+}
+
+func (b *wsReplayBudget) mergeToolOutput(history []json.RawMessage, collector *openAIWSToolCallReplayCollector) ([]json.RawMessage, bool) {
+	defer collector.reset()
+	size := replayBytes(history) + replayBytes(collector.items)
+	if collector.overflow || size > wsReplayConnectionLimit {
+		return nil, false
+	}
+	// Transfer the live reservation before resizing it to retained history.
+	b.take(&collector.budget)
+	if !b.retain(size) {
+		return nil, false
+	}
+	if len(collector.items) == 0 {
+		return history, true
+	}
+	combined := make([]json.RawMessage, 0, len(history)+len(collector.items))
+	combined = append(combined, history...)
+	return append(combined, collector.items...), true
+}
+
 type openAIWSToolCallReplayCollector struct {
-	items []json.RawMessage
-	seen  map[string]struct{}
+	items    []json.RawMessage
+	seen     map[string]struct{}
+	budget   wsReplayBudget
+	overflow bool
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
+	if c == nil || c.overflow {
+		return
+	}
 	switch strings.TrimSpace(eventType) {
 	case "response.output_item.done":
-		c.addItem(gjson.GetBytes(message, "item"))
+		c.addItem(gjson.Get(openAIWSPayloadStringView(message), "item"))
 	case "response.completed", "response.done":
-		output := gjson.GetBytes(message, "response.output")
+		output := gjson.Get(openAIWSPayloadStringView(message), "response.output")
 		if !output.IsArray() {
 			return
 		}
-		for _, item := range output.Array() {
+		output.ForEach(func(_, item gjson.Result) bool {
 			c.addItem(item)
-		}
+			return !c.overflow
+		})
 	}
 }
 
-func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
-	return cloneOpenAIWSRawMessages(c.items)
+func (c *openAIWSToolCallReplayCollector) reset() {
+	c.items = nil
+	c.seen = nil
+	c.overflow = false
+	c.budget.retain(0)
 }
 
 func (c *openAIWSToolCallReplayCollector) addItem(item gjson.Result) {
-	if !item.Exists() || item.Type != gjson.JSON {
+	if c.overflow || !item.Exists() || item.Type != gjson.JSON {
 		return
 	}
 	raw := strings.TrimSpace(item.Raw)
@@ -118,7 +194,14 @@ func (c *openAIWSToolCallReplayCollector) addItem(item gjson.Result) {
 	if _, ok := c.seen[key]; ok {
 		return
 	}
-	c.seen[key] = struct{}{}
+	if !c.budget.retain(c.budget.used + replayItemBytes(len(raw)) + int64(len(key))) {
+		c.overflow = true
+		c.items = nil
+		c.seen = nil
+		c.budget.retain(0)
+		return
+	}
+	c.seen[strings.Clone(key)] = struct{}{}
 	c.items = append(c.items, json.RawMessage(raw))
 }
 
@@ -157,6 +240,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	imageInputSize string,
 	grokCacheIdentity string,
 	turn int,
+	replayCollector *openAIWSToolCallReplayCollector,
 	writeClientMessage func([]byte) error,
 ) (*OpenAIForwardResult, error) {
 	if s == nil {
@@ -316,7 +400,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	eventCount := 0
 	tokenEventCount := 0
 	terminalEventCount := 0
-	replayCollector := &openAIWSToolCallReplayCollector{}
 	firstEventType := ""
 	lastEventType := ""
 	sawDone := false
@@ -357,10 +440,6 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
 			CyberBlocked:                  cyberBlocked,
-		}
-		if replayInput := replayCollector.Items(); len(replayInput) > 0 {
-			result.wsReplayInput = replayInput
-			result.wsReplayInputExists = true
 		}
 		if imageCount > 0 {
 			result.ImageCount = imageCount

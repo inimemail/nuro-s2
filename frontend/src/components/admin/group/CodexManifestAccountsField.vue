@@ -135,6 +135,22 @@
     <p v-else class="text-xs text-gray-500 dark:text-gray-400">
       {{ t("admin.groups.codexModelsManifest.disabledHint") }}
     </p>
+    <label class="flex items-start gap-3 border-t border-gray-200 pt-3 dark:border-dark-600">
+      <input
+        type="checkbox"
+        class="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500 dark:bg-dark-700"
+        :checked="config.keep_hidden_auto_modes"
+        @change="emitUpdate({ keep_hidden_auto_modes: ($event.target as HTMLInputElement).checked })"
+      />
+      <span class="min-w-0">
+        <span class="block text-sm font-medium text-gray-700 dark:text-gray-200">
+          {{ t('admin.groups.codexModelsManifest.keepHiddenAutoModes') }}
+        </span>
+        <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.groups.codexModelsManifest.keepHiddenAutoModesHint') }}
+        </span>
+      </span>
+    </label>
   </div>
 </template>
 

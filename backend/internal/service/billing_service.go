@@ -445,10 +445,13 @@ func (s *BillingService) initFallbackPricing() {
 	// Gemini 4 Argon Cyber Permissive (Vertex AI pricing: $4 input / $20 output /
 	// $0.20 cached input per MTok). The Gemini 4 Argon promotion does not apply.
 	s.fallbackPrices["gemini-4-argon-cyber-permissive"] = &ModelPricing{
-		InputPricePerToken:     4e-6,
-		OutputPricePerToken:    20e-6,
-		CacheReadPricePerToken: 0.2e-6,
-		SupportsCacheBreakdown: false,
+		InputPricePerTokenPriority:     7.2e-6,
+		InputPricePerToken:             4e-6,
+		OutputPricePerTokenPriority:    36e-6,
+		OutputPricePerToken:            20e-6,
+		CacheReadPricePerTokenPriority: 0.36e-6,
+		CacheReadPricePerToken:         0.2e-6,
+		SupportsCacheBreakdown:         false,
 	}
 
 	// OpenAI GPT-5.4（业务指定价格）

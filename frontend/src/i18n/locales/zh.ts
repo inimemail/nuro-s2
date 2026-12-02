@@ -1016,6 +1016,7 @@ export default {
 
   // Usage
   usage: {
+    statsUnavailable: '用量统计暂不可用',
     title: '使用记录',
     description: '查看和分析您的 API 使用历史',
     costDetails: '成本明细',
@@ -2708,6 +2709,8 @@ export default {
         empty: '暂无可展示模型'
       },
       codexModelsManifest: {
+        keepHiddenAutoModes: '保留隐藏的 Codex 自动模式',
+        keepHiddenAutoModesHint: '保留上游原本隐藏的自动模式，供 Codex 执行审核。它们仍隐藏于模型选择器。',
         title: '固定账号获取 Codex 模型列表',
         hint: '仅影响 OpenAI 分组的 Codex /models；按顺序从指定账号获取并合并模型。',
         enable: '启用固定账号模型列表',
@@ -4463,6 +4466,7 @@ export default {
       modelCapabilityThinking: '思考',
       modelCapabilityContext: '上下文 {count}',
       modelCapabilityOutput: '最大输出 {count}',
+      syncSaveConnectionFirst: '请先保存连接设置，再同步上游模型。',
       syncUpstreamModels: '同步上游支持的模型',
       grokCatalog: {
         lastAttempt: '最近尝试 {time}',
@@ -4732,7 +4736,8 @@ export default {
       },
       autoPauseOnExpired: '过期自动暂停调度',
       autoPauseOnExpiredDesc: '启用后，账号过期将自动暂停调度',
-	  autoPause5hThreshold: '5h 用量阈值(%)',
+	  createQuotaThresholdTitle: '用量停调阈值',
+    autoPause5hThreshold: '5h 用量阈值(%)',
 	  autoPause7dThreshold: '7d 用量阈值(%)',
 	  autoPauseThresholdHint: '留空或填 0 表示使用全局默认阈值（在运维设置中配置）；填具体值则覆盖全局默认。达到阈值后仅在调度时跳过账号，不修改 schedulable。',
 	  autoPause5hDisabled: '禁用 5h 自动暂停',

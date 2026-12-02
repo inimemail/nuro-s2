@@ -816,6 +816,7 @@ func TestOpenAIGatewayService_OpenAIWSHTTPBridgeFailoverPreservesSoftCooldownPat
 		"",
 		"",
 		1,
+		nil,
 		func([]byte) error {
 			writeCount++
 			return nil
@@ -869,6 +870,7 @@ func TestOpenAIGatewayService_OpenAIWSHTTPBridgeSanitizesFailedEventForClient(t 
 		context.Background(), c, account, "sk-test",
 		[]byte(`{"type":"response.create","model":"gpt-5.1","input":[{"role":"user","content":"hello"}]}`),
 		128, "gpt-5.1", "", "", "", "", 1,
+		nil,
 		func(message []byte) error {
 			clientMessages = append(clientMessages, append([]byte(nil), message...))
 			return nil

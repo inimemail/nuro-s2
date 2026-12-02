@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,10 +13,11 @@ import (
 )
 
 type noAccountErrorClassification struct {
-	Status        int
-	ErrType       string
-	Message       string
-	ModelNotFound bool
+	Status            int
+	ErrType           string
+	Message           string
+	ModelNotFound     bool
+	RetryAfterSeconds int
 }
 
 func classifyNoAccountError(
@@ -46,6 +48,7 @@ func classifyNoAccountError(
 			ModelNotFound: true,
 		}
 	}
+	fallback.RetryAfterSeconds = result.RetryAfterSeconds
 	return fallback
 }
 
@@ -61,7 +64,11 @@ func classifyNoAccountErrorFromGin(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	return classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
+	result := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
+	if c != nil && !c.Writer.Written() && result.RetryAfterSeconds > 0 && c.Writer.Header().Get("Retry-After") == "" {
+		c.Header("Retry-After", strconv.Itoa(result.RetryAfterSeconds))
+	}
+	return result
 }
 
 func classifyOpenAICompatibleNoAccountErrorFromGin(

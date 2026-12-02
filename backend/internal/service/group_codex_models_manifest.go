@@ -7,7 +7,7 @@ func normalizeCodexModelsManifestConfig(platform string, cfg GroupCodexModelsMan
 		return GroupCodexModelsManifestConfig{}
 	}
 	seen := make(map[int64]struct{}, len(cfg.AccountIDs))
-	out := GroupCodexModelsManifestConfig{Enabled: cfg.Enabled, FallbackToScheduler: cfg.FallbackToScheduler}
+	out := GroupCodexModelsManifestConfig{Enabled: cfg.Enabled, FallbackToScheduler: cfg.FallbackToScheduler, KeepHiddenAutoModes: cfg.KeepHiddenAutoModes}
 	for _, id := range cfg.AccountIDs {
 		if id <= 0 {
 			continue

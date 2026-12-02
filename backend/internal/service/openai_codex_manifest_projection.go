@@ -144,12 +144,15 @@ func filterCodexManifestForGroup(body []byte, group *Group) ([]byte, error) {
 	filtered := make([]json.RawMessage, 0, len(models))
 	for _, raw := range models {
 		var item struct {
-			Slug string `json:"slug"`
+			Slug       string `json:"slug"`
+			Visibility string `json:"visibility"`
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, err
 		}
-		if groupModelAllowed(group.ModelsListConfig.Models, item.Slug) {
+		keepHidden := group.Platform == PlatformOpenAI && group.CodexModelsManifestConfig.KeepHiddenAutoModes &&
+			strings.HasPrefix(item.Slug, "codex-auto-") && strings.EqualFold(strings.TrimSpace(item.Visibility), "hide")
+		if keepHidden || groupModelAllowed(group.ModelsListConfig.Models, item.Slug) {
 			filtered = append(filtered, raw)
 		}
 	}

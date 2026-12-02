@@ -142,6 +142,73 @@ type contentModerationTestRepo struct {
 	logs []ContentModerationLog
 }
 
+type contentModerationDrainTestRepo struct {
+	contentModerationTestRepo
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *contentModerationDrainTestRepo) CreateLog(ctx context.Context, log *ContentModerationLog) error {
+	if log.RequestID == "first" {
+		close(r.started)
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.contentModerationTestRepo.CreateLog(ctx, log)
+}
+
+func TestContentModerationStopDrainsAcceptedLogs(t *testing.T) {
+	cfg := defaultContentModerationConfig()
+	cfg.WorkerCount = 1
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	repo := &contentModerationDrainTestRepo{started: make(chan struct{}), release: make(chan struct{})}
+	service := NewContentModerationService(&contentModerationTestSettingRepo{values: map[string]string{
+		SettingKeyContentModerationConfig: string(raw),
+	}}, repo, nil, nil, nil, nil, nil)
+	t.Cleanup(service.Stop)
+	var release sync.Once
+	defer release.Do(func() { close(repo.release) })
+
+	for _, requestID := range []string{"first", "second"} {
+		require.True(t, service.enqueueTask(contentModerationTask{
+			log: &ContentModerationLog{RequestID: requestID}, enqueuedAt: time.Now(),
+		}, 4))
+	}
+	select {
+	case <-repo.started:
+	case <-time.After(time.Second):
+		t.Fatal("audit writer did not start")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		service.Stop()
+		close(stopped)
+	}()
+	require.Eventually(t, func() bool {
+		service.asyncEnqueueMu.Lock()
+		defer service.asyncEnqueueMu.Unlock()
+		return service.asyncDrainDone != nil
+	}, time.Second, time.Millisecond)
+	require.False(t, service.enqueueTask(contentModerationTask{}, 4))
+	release.Do(func() { close(repo.release) })
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("audit workers did not exit after draining")
+	}
+	logs := repo.snapshotLogs()
+	require.Len(t, logs, 2)
+	require.Equal(t, "first", logs[0].RequestID)
+	require.Equal(t, "second", logs[1].RequestID)
+}
+
 func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentModerationLog) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

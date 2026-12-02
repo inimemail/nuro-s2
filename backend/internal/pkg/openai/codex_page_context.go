@@ -10,12 +10,24 @@ import (
 	"strings"
 )
 
+var codexExternalContextName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
 var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
 
 // Desktop injects page snapshots as standalone outputs, without a model tool call.
 // Keep them as untrusted user text, including on history replay and mixed bootstrap turns.
 func NormalizeCodexPageContext(body []byte) ([]byte, bool) {
-	if (!bytes.Contains(body, []byte("codex_apps_open_page")) && !bytes.Contains(body, []byte("codex_apps_selected_page_part_")) && !bytes.Contains(body, []byte("browser_info")) && !bytes.Contains(body, []byte("terminal_info")) && !bytes.Contains(body, []byte("goal_objective")) && !bytes.Contains(body, []byte("untrusted_context")) && !bytes.Contains(body, []byte("ide_context")) && !bytes.Contains(body, []byte("proposed_plan")) && !bytes.Contains(body, []byte("untrusted_content"))) || !HasUniqueJSONMembers(body) {
+	return normalizeCodexPageContext(body, false)
+}
+
+func NormalizeCodexAgentContext(body []byte) ([]byte, bool) {
+	return normalizeCodexPageContext(body, true)
+}
+
+func normalizeCodexPageContext(body []byte, allowUnknown bool) ([]byte, bool) {
+	// Escaped JSON keys and values pass the prefilter for strict decoding.
+	if ((!bytes.Contains(body, []byte("function_call_output")) || !bytes.Contains(body, []byte("agent"))) &&
+		!bytes.Contains(body, []byte(`\u`))) || !HasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -53,7 +65,7 @@ func NormalizeCodexPageContext(body []byte) ([]byte, bool) {
 			continue
 		}
 		output := *contextText
-		if !validCodexUntrustedContext(name, output) {
+		if !validCodexUntrustedContext(name, output, allowUnknown) {
 			continue
 		}
 		if parts := codexSelectedPageName.FindStringSubmatch(name); len(parts) == 3 && parts[2] != "1" && !multipartValidated[i] {
@@ -68,7 +80,11 @@ func NormalizeCodexPageContext(body []byte) ([]byte, bool) {
 				multipartValidated[i+n] = true
 			}
 		}
-		text := "<external_" + name + ">" + output + "</external_" + name + ">"
+		tag := name
+		if !codexExternalContextName.MatchString(tag) {
+			tag = "agent_context"
+		}
+		text := "<external_" + tag + ">" + output + "</external_" + tag + ">"
 		if validCodexPageContext(name, output) {
 			text = "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
 		}
@@ -185,16 +201,19 @@ func validCodexPageSnapshot(text string) bool {
 	return json.Unmarshal(id, &value) == nil && strings.TrimSpace(value) != ""
 }
 
-func validCodexUntrustedContext(name, output string) bool {
+func validCodexUntrustedContext(name, output string, allowUnknown bool) bool {
 	switch name {
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "proposed_plan":
 		return output != ""
 	case "untrusted_content":
 		return true
 	default:
-		return validCodexPageContext(name, output)
+		if name == "codex_apps_open_page" || strings.HasPrefix(name, "codex_apps_selected_page_part_") {
+			return validCodexPageContext(name, output)
+		}
+		return allowUnknown && strings.TrimSpace(output) != ""
 	}
 }
 

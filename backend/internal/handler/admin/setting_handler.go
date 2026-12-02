@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/websearch"
 	"html"
 	"log/slog"
 	"net/http"
@@ -4408,6 +4409,11 @@ func (h *SettingHandler) TestWebSearchEmulation(c *gin.Context) {
 	}
 	result, err := service.TestWebSearch(c.Request.Context(), req.Query)
 	if err != nil {
+		var testErr *websearch.SearchTestError
+		if errors.As(err, &testErr) {
+			response.BadRequest(c, testErr.Error())
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

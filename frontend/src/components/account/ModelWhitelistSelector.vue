@@ -90,6 +90,9 @@
     </div>
 
     <!-- Quick Actions -->
+    <p v-if="syncDisabledReason" class="mb-2 text-xs text-gray-500 dark:text-gray-400" role="status">
+      {{ syncDisabledReason }}
+    </p>
     <div class="mb-4 flex flex-wrap gap-2">
       <button
         type="button"
@@ -102,7 +105,7 @@
         v-if="canSyncUpstream"
         type="button"
         @click="syncUpstreamModels"
-        :disabled="isSyncingUpstream"
+        :disabled="isSyncingUpstream || !!syncDisabledReason"
         class="rounded-lg border border-emerald-200 px-3 py-1.5 text-sm text-emerald-600 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-900/30"
       >
         {{ isSyncingUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}
@@ -170,6 +173,7 @@ const props = defineProps<{
   syncActive?: boolean
   syncCredentials?: SyncUpstreamPreviewParams
   syncPreviewError?: string
+  syncDisabledReason?: string
 }>()
 
 const emit = defineEmits<{
@@ -302,7 +306,7 @@ const invalidateUpstreamSync = () => {
   pendingUpstreamModels.value = []
 }
 watch(
-  () => [props.accountId, props.platform, props.platforms, props.syncActive, props.syncCredentials, props.syncPreviewError],
+  () => [props.accountId, props.platform, props.platforms, props.syncActive, props.syncCredentials, props.syncPreviewError, props.syncDisabledReason],
   invalidateUpstreamSync,
   { deep: true, flush: 'sync' }
 )
@@ -310,8 +314,11 @@ onBeforeUnmount(invalidateUpstreamSync)
 
 const applyUpstreamModels = (models = pendingUpstreamModels.value) => {
   const newModels = [...props.modelValue]
+  const seen = new Set(newModels)
   for (const model of models) {
-    if (!newModels.includes(model)) newModels.push(model)
+    if (seen.has(model)) continue
+    seen.add(model)
+    newModels.push(model)
   }
   const addedCount = newModels.length - props.modelValue.length
   emit('update:modelValue', newModels)
@@ -325,6 +332,10 @@ const applyUpstreamModels = (models = pendingUpstreamModels.value) => {
 
 const syncUpstreamModels = async () => {
   if (isSyncingUpstream.value || props.syncActive === false) return
+  if (props.syncDisabledReason) {
+    appStore.showInfo(props.syncDisabledReason)
+    return
+  }
   if (!props.accountId && !props.syncCredentials) return
   if (!props.accountId && props.syncPreviewError) {
     appStore.showError(props.syncPreviewError)

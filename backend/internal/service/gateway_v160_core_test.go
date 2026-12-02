@@ -102,6 +102,7 @@ func TestGrokFreeCacheRouteV160WSHTTPBridgeIntegration(t *testing.T) {
 
 	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(
 		context.Background(), c, account, "grok-token", payload, len(payload), "grok-4.5", "", "", "", "tenant-isolated", 1,
+		nil,
 		func([]byte) error { return nil },
 	)
 	require.NoError(t, err)

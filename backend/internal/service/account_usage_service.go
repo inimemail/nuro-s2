@@ -318,6 +318,9 @@ type OpenAIRateLimitResetCredits struct {
 
 type OpenAIRateLimitResetCreditDetail struct {
 	ExpiresAt string `json:"expires_at,omitempty"`
+	id        string
+	status    string
+	resetType string
 }
 
 type OpenAICodexInvites struct {
@@ -1183,6 +1186,9 @@ func (s *AccountUsageService) queryOpenAIWhamResetCreditDetails(ctx context.Cont
 }
 
 type openAIRateLimitResetCreditDetailPayload struct {
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	ResetType      string `json:"reset_type"`
 	ExpiresAt      string `json:"expires_at,omitempty"`
 	ExpiresAtCamel string `json:"expiresAt,omitempty"`
 }
@@ -1219,10 +1225,13 @@ func parseOpenAIRateLimitResetCreditDetails(body []byte) ([]OpenAIRateLimitReset
 		if expiresAt == "" {
 			expiresAt = strings.TrimSpace(raw.ExpiresAtCamel)
 		}
-		if expiresAt == "" {
+		if expiresAt == "" && raw.ID == "" {
 			continue
 		}
-		credits = append(credits, OpenAIRateLimitResetCreditDetail{ExpiresAt: expiresAt})
+		credits = append(credits, OpenAIRateLimitResetCreditDetail{
+			ExpiresAt: expiresAt, id: strings.TrimSpace(raw.ID),
+			status: strings.TrimSpace(raw.Status), resetType: strings.TrimSpace(raw.ResetType),
+		})
 	}
 	return credits, nil
 }
@@ -1457,7 +1466,12 @@ func (s *AccountUsageService) ConsumeOpenAICodexResetCredit(ctx context.Context,
 		return nil, infraerrors.BadRequest("OPENAI_CODEX_RESET_CREDITS_EMPTY", "no available OpenAI Codex reset credits")
 	}
 
-	payload, err := json.Marshal(map[string]string{"redeem_request_id": uuid.NewString()})
+	redeem := map[string]string{"redeem_request_id": uuid.NewString()}
+	credits := quotaUsage.RateLimitResetCredits
+	if id := earliestOpenAIManualResetCredit(credits.Credits, credits.AvailableCount, time.Now()); id != "" {
+		redeem["credit_id"] = id
+	}
+	payload, err := json.Marshal(redeem)
 	if err != nil {
 		return nil, fmt.Errorf("marshal openai reset credit request: %w", err)
 	}
@@ -1504,6 +1518,35 @@ func (s *AccountUsageService) ConsumeOpenAICodexResetCredit(ctx context.Context,
 		}
 	}
 	return usage, nil
+}
+
+func earliestOpenAIManualResetCredit(details []OpenAIRateLimitResetCreditDetail, available int, now time.Time) string {
+	var id string
+	var earliest time.Time
+	seen := make(map[string]struct{}, len(details))
+	for _, credit := range details {
+		if credit.status != "" && credit.status != "available" || credit.resetType != "" && credit.resetType != "codex_rate_limits" {
+			continue
+		}
+		expires, err := time.Parse(time.RFC3339, credit.ExpiresAt)
+		if err != nil || credit.id == "" {
+			return ""
+		}
+		if !expires.After(now) {
+			continue
+		}
+		if _, duplicate := seen[credit.id]; duplicate {
+			return ""
+		}
+		seen[credit.id] = struct{}{}
+		if earliest.IsZero() || expires.Before(earliest) {
+			earliest, id = expires, credit.id
+		}
+	}
+	if len(seen) != available {
+		return ""
+	}
+	return id
 }
 
 func (s *AccountUsageService) SetOpenAICodexAutoResetMode(ctx context.Context, accountID int64, mode string) (*UsageInfo, error) {

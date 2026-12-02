@@ -10,6 +10,11 @@ on:
         description: 'Tag to release (e.g., v1.0.0)'
         required: true
         type: string
+      allow_version_mismatch:
+        description: 'Re-release an older tag with a different committed version'
+        required: false
+        type: boolean
+        default: false
       simple_release:
         description: 'Simple release: only x86_64 GHCR image, skip other artifacts'
         required: false
@@ -73,11 +78,21 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
-      - name: Update VERSION file
+      - name: Verify committed version
+        env:
+          ALLOW_VERSION_MISMATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_version_mismatch }}
         run: |
-          VERSION=${RELEASE_TAG#v}
-          echo "$VERSION" > backend/cmd/server/VERSION
-          echo "Updated VERSION file to: $VERSION"
+          set -euo pipefail
+          expected="${RELEASE_TAG#v}"
+          backend_version=$(tr -d '\r\n' < backend/cmd/server/VERSION)
+          frontend_version=$(python3 -c 'import json; print(json.load(open("frontend/package.json"))["version"])')
+          if [[ "$backend_version" != "$expected" || "$frontend_version" != "$expected" ]]; then
+            if [[ "$ALLOW_VERSION_MISMATCH" != true ]]; then
+              echo "Release tag must match both committed version files" >&2
+              exit 1
+            fi
+            printf '%s\n' "$expected" > backend/cmd/server/VERSION
+          fi
 
       - name: Bind version artifact
         run: |
