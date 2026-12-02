@@ -4063,6 +4063,8 @@ const platformOptions = computed(() => [
   { value: "deepseek", label: "DeepSeek" },
   { value: "minimax", label: "MiniMax" },
   { value: "opencode_go", label: "OpenCode" },
+  { value: "command_code", label: "Command Code" },
+  { value: "cline", label: "Cline" },
   { value: "typesafe", label: "TypeSafe" },
   { value: "composite", label: "Composite" },
 ]);
@@ -4079,6 +4081,8 @@ const platformFilterOptions = computed(() => [
   { value: "deepseek", label: "DeepSeek" },
   { value: "minimax", label: "MiniMax" },
   { value: "opencode_go", label: "OpenCode" },
+  { value: "command_code", label: "Command Code" },
+  { value: "cline", label: "Cline" },
   { value: "typesafe", label: "TypeSafe" },
   { value: "composite", label: "Composite" },
 ]);

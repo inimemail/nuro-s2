@@ -22,6 +22,8 @@ const allNullQuotas: DefaultPlatformQuotasMap = {
   minimax:   { daily: null, weekly: null, monthly: null },
   opencode_go: { daily: null, weekly: null, monthly: null },
   typesafe:  { daily: null, weekly: null, monthly: null },
+  command_code: { daily: null, weekly: null, monthly: null },
+  cline: { daily: null, weekly: null, monthly: null },
 }
 
 describe("admin settings auth source defaults helpers", () => {

@@ -70,7 +70,7 @@
       <!-- Platform Selection - Segmented Control Style -->
       <div>
         <label class="input-label">{{ t('admin.accounts.platform') }}</label>
-        <div class="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 sm:grid-cols-3 lg:grid-cols-4 dark:bg-dark-700" data-tour="account-form-platform">
+        <div class="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1 sm:grid-cols-3 lg:grid-cols-4 dark:bg-dark-700" role="group" :aria-label="t('admin.accounts.platform')" data-tour="account-form-platform">
           <button
             type="button"
             @click="form.platform = 'anthropic'"
@@ -172,6 +172,7 @@
             v-for="provider in [{ value: 'kimi', label: 'Kimi' }, { value: 'zhipu', label: 'Zhipu' }, { value: 'deepseek', label: 'DeepSeek' }, { value: 'minimax', label: 'MiniMax' }, { value: 'opencode_go', label: 'OpenCode Go' }]"
             :key="provider.value"
             type="button"
+            :aria-pressed="form.platform === provider.value"
             @click="form.platform = provider.value as AccountPlatform"
             :class="[
               'flex min-w-0 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
@@ -183,8 +184,31 @@
             <Icon name="sparkles" size="sm" />
             {{ provider.label }}
           </button>
+          <button
+            v-for="provider in additionalProviderOptions"
+            :key="provider.value"
+            type="button"
+            :aria-pressed="form.platform === provider.value"
+            @click="form.platform = provider.value"
+            class="flex min-w-0 items-center justify-center gap-1.5 rounded-md px-2 py-2.5 text-center text-sm font-medium leading-tight transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
+            :class="form.platform === provider.value
+              ? ['bg-white shadow-sm dark:bg-dark-600', platformTextClass(provider.value)]
+              : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'"
+          >
+            <PlatformIcon :platform="provider.value" />
+            <span>{{ provider.label }}</span>
+          </button>
         </div>
       </div>
+
+      <p v-if="getAdditionalProvider(form.platform)" class="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
+        {{ t(`admin.accounts.additionalProviders.${form.platform}`) }}
+      </p>
+
+      <details v-if="form.platform === 'command_code'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
+        <summary class="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</summary>
+        <OpenCodeSettings class="mt-3" mode="go" v-model:rules="openCodeRules" adaptive command-code />
+      </details>
 
       <!-- Account Type Selection (Anthropic) -->
       <div v-if="form.platform === 'anthropic'">
@@ -1250,7 +1274,7 @@
             class="input"
             @input="syncCNChatBaseUrl"
             :placeholder="
-              form.platform === 'openai'
+              getAdditionalProvider(form.platform)?.baseURL ?? (form.platform === 'openai'
                 ? 'https://api.openai.com'
                 : form.platform === 'gemini'
                   ? 'https://generativelanguage.googleapis.com'
@@ -1268,7 +1292,7 @@
                         ? 'https://api.minimaxi.com/v1'
                       : form.platform === 'typesafe'
                         ? 'https://api.typesafe.ai'
-                  : 'https://api.anthropic.com'
+                  : 'https://api.anthropic.com')
             "
           />
           <p class="input-hint">{{ baseUrlHint }}</p>
@@ -1336,13 +1360,13 @@
                           ? 'ts-...'
                         : form.platform === 'minimax'
                           ? 'sk-...'
-                  : 'sk-ant-...'
+                  : getAdditionalProvider(form.platform) ? t('admin.accounts.apiKeyRequired') : 'sk-ant-...'
             "
           />
           <p class="input-hint">{{ apiKeyHint }}</p>
         </div>
 
-        <div v-if="form.platform !== 'typesafe'" class="flex flex-col gap-3 border-t border-gray-200 pt-4 dark:border-dark-600 sm:flex-row sm:items-center sm:justify-between">
+        <div v-if="form.platform !== 'typesafe' && !getAdditionalProvider(form.platform)" class="flex flex-col gap-3 border-t border-gray-200 pt-4 dark:border-dark-600 sm:flex-row sm:items-center sm:justify-between">
           <div class="min-w-0">
             <label class="input-label mb-0">{{ t('admin.accounts.upstreamBilling.autoProbe') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -4591,6 +4615,9 @@
 </template>
 
 <script setup lang="ts">
+import { additionalProviderOptions, getAdditionalProvider } from '@/utils/additionalProviders'
+import { platformTextClass } from '@/utils/platformColors'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import VertexAuthFields from './VertexAuthFields.vue'
 import GeminiCacheCapabilityFields from './GeminiCacheCapabilityFields.vue'
@@ -4708,6 +4735,7 @@ const oauthStepTitle = computed(() => {
 
 // Platform-specific hints for API Key type
 const baseUrlHint = computed(() => {
+  if (getAdditionalProvider(form.platform)) return t('admin.accounts.additionalProviders.baseUrlHint')
   if (form.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (form.platform === 'grok') return ''
@@ -4716,6 +4744,7 @@ const baseUrlHint = computed(() => {
 })
 
 const apiKeyHint = computed(() => {
+  if (getAdditionalProvider(form.platform)) return t('admin.accounts.cnProviders.apiKeyHint')
   if (form.platform === 'openai') return t('admin.accounts.openai.apiKeyHint')
   if (form.platform === 'gemini') return t('admin.accounts.gemini.apiKeyHint')
   if (form.platform === 'grok') return ''
@@ -5754,7 +5783,7 @@ watch(
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
         .catch(() => { tlsFingerprintProfiles.value = [] })
       // Modal opened - fill related models
-      allowedModels.value = [...getModelsByPlatform(form.platform)]
+      allowedModels.value = getAdditionalProvider(form.platform) ? [] : [...getModelsByPlatform(form.platform)]
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'
@@ -5802,13 +5831,17 @@ watch(
 // Reset platform-specific settings when platform changes
 watch(
   () => form.platform,
-  (newPlatform) => {
-    upstreamBillingAutoProbeEnabled.value = newPlatform !== 'typesafe'
+  (newPlatform, previousPlatform) => {
+    if (getAdditionalProvider(newPlatform) || getAdditionalProvider(previousPlatform)) {
+      apiKeyValue.value = ''
+      form.group_ids = []
+    }
+    upstreamBillingAutoProbeEnabled.value = newPlatform !== 'typesafe' && !getAdditionalProvider(newPlatform)
     if (newPlatform !== 'anthropic') {
       addMethod.value = 'oauth'
     }
     // Reset base URL based on platform
-    apiKeyBaseUrl.value =
+    apiKeyBaseUrl.value = getAdditionalProvider(newPlatform)?.baseURL ?? (
       (newPlatform === 'openai')
         ? 'https://api.openai.com'
         : newPlatform === 'gemini'
@@ -5825,7 +5858,7 @@ watch(
             ? 'https://api.minimaxi.com/v1'
           : newPlatform === 'typesafe'
             ? 'https://api.typesafe.ai'
-          : 'https://api.anthropic.com'
+          : 'https://api.anthropic.com')
     // Clear model-related settings
     allowedModels.value = []
     modelMappings.value = []
@@ -5841,7 +5874,8 @@ watch(
       accountCategory.value = 'oauth-based'
       antigravityAccountType.value = 'oauth'
     } else {
-      if (newPlatform === 'typesafe') {
+      if (newPlatform === 'typesafe' || getAdditionalProvider(newPlatform)) {
+        openCodeRules.value = null
         accountCategory.value = 'apikey'
       } else if (newPlatform === 'kimi' || newPlatform === 'zhipu' || newPlatform === 'deepseek' || newPlatform === 'minimax' || newPlatform === 'opencode_go') {
         if (newPlatform === 'opencode_go') {
@@ -6045,7 +6079,7 @@ watch(
   [modelRestrictionMode, () => form.platform],
   ([newMode]) => {
     if (newMode === 'whitelist') {
-      allowedModels.value = [...getModelsByPlatform(form.platform)]
+      allowedModels.value = getAdditionalProvider(form.platform) ? [] : [...getModelsByPlatform(form.platform)]
     }
   }
 )
@@ -7259,11 +7293,18 @@ const handleSubmit = async () => {
 
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {
-    base_url: apiKeyBaseUrl.value.trim() || defaultBaseUrl,
+    base_url: apiKeyBaseUrl.value.trim() || getAdditionalProvider(form.platform)?.baseURL || defaultBaseUrl,
     api_key: apiKeyValue.value.trim()
   }
   if (form.platform === 'opencode_go') {
     credentials.account_mode = openCodeMode.value
+    credentials.protocol_rules = openCodeRules.value
+  }
+  if (form.platform === 'command_code') {
+    if (!validOpenCodeRules(openCodeRules.value)) {
+      appStore.showError(t('admin.accounts.openCode.invalidRules'))
+      return
+    }
     credentials.protocol_rules = openCodeRules.value
   }
   if (isCNProvider.value && cnApiMode.value === 'adaptive') {
@@ -7391,7 +7432,7 @@ const handleSubmit = async () => {
     ...form,
     group_ids: form.group_ids,
     extra,
-    upstream_billing_probe_enabled: form.platform === 'typesafe' ? false : upstreamBillingAutoProbeEnabled.value,
+    upstream_billing_probe_enabled: (form.platform === 'typesafe' || getAdditionalProvider(form.platform)) ? false : upstreamBillingAutoProbeEnabled.value,
     auto_pause_on_expired: autoPauseOnExpired.value
   })
 }

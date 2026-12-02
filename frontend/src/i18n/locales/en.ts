@@ -895,6 +895,7 @@ export default {
     useKey: 'Use Key',
     useKeyModal: {
       title: 'Use API Key',
+      openCodeDescription: 'Add this provider to your opencode.json configuration to use the gateway API key.',
       description:
         'Add the following environment variables to your terminal profile or run directly in terminal to configure API access.',
       copy: 'Copy',
@@ -2557,6 +2558,8 @@ export default {
         zhipu: 'Zhipu',
         deepseek: 'DeepSeek',
         typesafe: 'TypeSafe',
+        command_code: 'Command Code',
+        cline: 'Cline',
       },
       deleteConfirm:
         "Are you sure you want to delete '{name}'? All associated API keys will no longer belong to any group.",
@@ -3472,6 +3475,13 @@ export default {
 
     // Accounts
     accounts: {
+      additionalProviders: {
+        addSuggestedModels: 'Add suggested models',
+        baseUrlHint: 'Leave blank to use the provider’s official API endpoint.',
+        rulesHint: 'Rules match upstream model names in order and support a trailing *. Other models use the provider catalog or the default routing rules.',
+        command_code: 'Use an API key. The upstream protocol is selected by model.',
+        cline: 'One API key covers credits and ClinePass. The gateway selects the quota by model.'
+      },
       usageRefreshFailed: 'Refresh failed; showing the previous snapshot',
       refreshProjectPending: 'Credentials refreshed, but the project ID is not available yet. Please retry later.',
       title: 'Account Management',
@@ -3588,6 +3598,8 @@ export default {
         zhipu: 'Zhipu',
         deepseek: 'DeepSeek',
         typesafe: 'TypeSafe',
+        command_code: 'Command Code',
+        cline: 'Cline',
       },
       types: {
         oauth: 'OAuth',

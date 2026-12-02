@@ -161,6 +161,8 @@ import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import type { GroupPlatform } from '@/types'
 import { selectDefaultCodexModel, CODEX_IMAGE_ACTOR_HEADERS } from '@/utils/codexExport'
+import { getAdditionalProvider } from '@/utils/additionalProviders'
+import { platformLabel } from '@/utils/platformColors'
 
 interface Props {
   show: boolean
@@ -231,6 +233,8 @@ const remoteCatalogFeature = computed(() => remoteCatalogConfig.value ? '\napi_k
 // Reset tabs when platform changes
 const defaultClientTab = computed(() => {
   switch (props.platform) {
+    case 'cline':
+      return 'opencode'
     case 'openai':
       return 'codex'
     case 'grok':
@@ -347,6 +351,8 @@ const clientTabs = computed((): TabConfig[] => {
         { id: 'grok', label: t('keys.useKeyModal.cliTabs.grokCli'), icon: TerminalIcon },
         { id: 'opencode', label: t('keys.useKeyModal.cliTabs.opencode'), icon: TerminalIcon }
       ]
+    case 'cline':
+      return [{ id: 'opencode', label: t('keys.useKeyModal.cliTabs.opencode'), icon: TerminalIcon }]
     default:
       return [
         { id: 'claude', label: t('keys.useKeyModal.cliTabs.claudeCode'), icon: TerminalIcon },
@@ -379,6 +385,9 @@ const currentTabs = computed(() => {
 })
 
 const platformDescription = computed(() => {
+  if (activeClientTab.value === 'opencode' && getAdditionalProvider(props.platform ?? undefined)) {
+    return t('keys.useKeyModal.openCodeDescription')
+  }
   switch (props.platform) {
     case 'openai':
       if (activeClientTab.value === 'claude') {
@@ -461,6 +470,23 @@ const currentFiles = computed((): FileConfig[] => {
 
   if (activeClientTab.value === 'opencode') {
     switch (props.platform) {
+      case 'command_code':
+      case 'cline': {
+        const configured = props.modelsListConfig?.enabled ? props.modelsListConfig.models : []
+        const models = configured.map(model => model.trim()).filter(model => model && !model.includes('*'))
+        if (!models.length) models.push('deepseek/deepseek-v4-flash')
+        return [{ path: 'opencode.json', content: JSON.stringify({
+          $schema: 'https://opencode.ai/config.json',
+          provider: {
+            [props.platform]: {
+              npm: '@ai-sdk/openai-compatible',
+              name: platformLabel(props.platform),
+              options: { baseURL: apiBase, apiKey },
+              models: Object.fromEntries(models.map(model => [model, { name: model }]))
+            }
+          }
+        }, null, 2) }]
+      }
       case 'anthropic':
         return [generateOpenCodeConfig('anthropic', apiBase, apiKey)]
       case 'openai':

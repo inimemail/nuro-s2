@@ -1,6 +1,6 @@
 <template>
   <section class="space-y-4 rounded-xl border border-sky-200 bg-sky-50/50 p-4 dark:border-sky-800/50 dark:bg-sky-950/20">
-    <div>
+    <div v-if="!commandCode">
       <h3 class="text-sm font-semibold text-gray-900 dark:text-white">OpenCode</h3>
       <div class="mt-3 grid grid-cols-2 gap-3">
         <button v-for="option in modes" :key="option.value" type="button"
@@ -12,22 +12,23 @@
         </button>
       </div>
     </div>
-    <div v-if="adaptive" class="space-y-3 border-t border-sky-100 pt-4 dark:border-sky-900">
+    <div v-if="adaptive" class="space-y-3" :class="{ 'border-t border-sky-100 pt-4 dark:border-sky-900': !commandCode }">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <label class="text-sm font-medium text-gray-800 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</label>
-        <button type="button" class="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400" @click="$emit('update:rules', rules === null ? defaultOpenCodeRules(mode) : null)">
+        <label v-if="!commandCode" class="text-sm font-medium text-gray-800 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</label>
+        <button type="button" class="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400" :class="{ 'ml-auto': commandCode }" @click="$emit('update:rules', rules === null ? defaultRules : null)">
           {{ rules === null ? t('admin.accounts.openCode.customize') : t('admin.accounts.openCode.restore') }}
         </button>
       </div>
-      <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openCode.rulesHint') }}</p>
-      <div v-for="(rule, index) in displayedRules" :key="index" class="flex flex-wrap items-center gap-2 rounded-lg bg-white/80 p-2 dark:bg-dark-800/70">
+      <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(commandCode ? 'admin.accounts.additionalProviders.rulesHint' : 'admin.accounts.openCode.rulesHint') }}</p>
+      <div v-for="(rule, index) in displayedRules" :key="index" class="items-center gap-2 rounded-lg bg-white/80 p-2 dark:bg-dark-800/70"
+        :class="commandCode ? 'grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_minmax(8.5rem,auto)_auto]' : 'flex flex-wrap'">
         <input :value="rule.pattern" :disabled="rules === null" :aria-label="t('admin.accounts.openCode.pattern')" maxlength="128"
-          class="input min-w-0 flex-1 font-mono text-xs" placeholder="gpt-*" @input="updateRule(index, 'pattern', ($event.target as HTMLInputElement).value)" />
+          class="input min-w-0 flex-1 font-mono text-xs" :class="{ 'col-span-2 sm:col-span-1': commandCode }" placeholder="gpt-*" @input="updateRule(index, 'pattern', ($event.target as HTMLInputElement).value)" />
         <select :value="rule.protocol" :disabled="rules === null" :aria-label="t('admin.accounts.cnProviders.apiProtocol')"
-          class="input w-auto text-xs" @change="updateRule(index, 'protocol', ($event.target as HTMLSelectElement).value)">
+          class="input text-xs" :class="commandCode ? 'min-w-0' : 'w-auto'" @change="updateRule(index, 'protocol', ($event.target as HTMLSelectElement).value)">
           <option value="responses">Responses</option><option value="anthropic">Anthropic</option><option value="chat_completions">Chat Completions</option>
         </select>
-        <button v-if="rules !== null" type="button" class="rounded px-2 py-1 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-950" :aria-label="t('common.delete')" @click="$emit('update:rules', rules.filter((_, i) => i !== index))">×</button>
+        <button v-if="rules !== null" type="button" class="rounded px-2 py-1 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-950" :class="{ 'min-h-9 min-w-9 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-500': commandCode }" :aria-label="t('common.delete')" @click="$emit('update:rules', rules.filter((_, i) => i !== index))">×</button>
       </div>
       <button v-if="rules !== null && rules.length < 64" type="button" class="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400" @click="$emit('update:rules', [...rules, { pattern: '', protocol: 'chat_completions' }])">+ {{ t('admin.accounts.openCode.addRule') }}</button>
       <p v-if="!validOpenCodeRules(rules)" role="alert" class="text-xs text-red-600 dark:text-red-400">{{ t('admin.accounts.openCode.invalidRules') }}</p>
@@ -39,14 +40,17 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { defaultOpenCodeRules, validOpenCodeRules, type OpenCodeMode, type OpenCodeRule } from '@/utils/opencode'
-const props = defineProps<{ mode: OpenCodeMode; rules: OpenCodeRule[] | null; adaptive: boolean }>()
+const props = defineProps<{ mode: OpenCodeMode; rules: OpenCodeRule[] | null; adaptive: boolean; commandCode?: boolean }>()
 const emit = defineEmits<{ 'update:mode': [OpenCodeMode]; 'update:rules': [OpenCodeRule[] | null] }>()
 const { t } = useI18n()
 const modes = computed(() => [
   { value: 'go' as const, label: 'Go', description: t('admin.accounts.openCode.goDesc') },
   { value: 'zen' as const, label: 'Zen', description: t('admin.accounts.openCode.zenDesc') }
 ])
-const displayedRules = computed(() => props.rules ?? defaultOpenCodeRules(props.mode))
+const defaultRules = computed<OpenCodeRule[]>(() => props.commandCode
+  ? [{ pattern: 'claude-*', protocol: 'anthropic' }]
+  : defaultOpenCodeRules(props.mode))
+const displayedRules = computed(() => props.rules ?? defaultRules.value)
 function updateRule(index: number, key: keyof OpenCodeRule, value: string) {
   if (props.rules === null) return
   emit('update:rules', props.rules.map((rule, i) => i === index ? { ...rule, [key]: value } as OpenCodeRule : rule))

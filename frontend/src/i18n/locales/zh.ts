@@ -893,6 +893,7 @@ export default {
     lastUsedIP: '最后使用 IP',
     useKey: '使用密钥',
     useKeyModal: {
+      openCodeDescription: '将此服务商加入 opencode.json，即可使用网关 API Key。',
       title: '使用 API 密钥',
       description: '将以下环境变量添加到您的终端配置文件或直接在终端中运行。',
       copy: '复制',
@@ -2578,6 +2579,8 @@ export default {
         zhipu: '智谱',
         deepseek: 'DeepSeek',
         typesafe: 'TypeSafe',
+        command_code: 'Command Code',
+        cline: 'Cline',
       },
       saving: '保存中...',
       noGroups: '暂无分组',
@@ -3546,6 +3549,13 @@ export default {
 
     // Accounts Management
     accounts: {
+      additionalProviders: {
+        addSuggestedModels: '添加示例模型',
+        baseUrlHint: '留空时使用该平台的官方 API 地址。',
+        rulesHint: '按顺序匹配上游模型名，支持末尾 *。未命中的模型按供应商目录或默认规则选择协议。',
+        command_code: '按模型自动选用上游协议，使用 API Key 接入。',
+        cline: '按量积分与 ClinePass 共用一把 API Key，网关按模型识别额度。'
+      },
       usageRefreshFailed: '刷新失败，显示上次额度',
       refreshProjectPending: '凭据已刷新，但项目 ID 暂未获取到，请稍后重试。',
       title: '账号管理',
@@ -3861,6 +3871,8 @@ export default {
         zhipu: '智谱',
         deepseek: 'DeepSeek',
         typesafe: 'TypeSafe',
+        command_code: 'Command Code',
+        cline: 'Cline',
       },
       types: {
         oauth: 'OAuth',

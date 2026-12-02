@@ -39,7 +39,9 @@ const pOpts = computed(() => [
   { value: 'deepseek', label: 'DeepSeek' },
   { value: 'minimax', label: 'MiniMax' },
   { value: 'opencode_go', label: 'OpenCode Go' },
-  { value: 'typesafe', label: 'TypeSafe' }
+  { value: 'typesafe', label: 'TypeSafe' },
+  { value: 'command_code', label: 'Command Code' },
+  { value: 'cline', label: 'Cline' }
 ])
 const tOpts = computed(() => [
   { value: '', label: t('admin.accounts.allTypes') },

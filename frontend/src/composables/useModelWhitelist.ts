@@ -485,6 +485,8 @@ export function getModelsByPlatform(platform: string): string[] {
     case 'doubao': return doubaoModels
     case 'minimax': return minimaxModels
     case 'typesafe': return ['jev-latest']
+    case 'command_code': return ['deepseek/deepseek-v4-flash']
+    case 'cline': return ['deepseek/deepseek-v4-flash', 'cline-pass/glm-5.3-flash']
     case 'baidu': return baiduModels
     case 'spark': return sparkModels
     case 'hunyuan': return hunyuanModels
@@ -500,7 +502,7 @@ export function getPresetMappingsByPlatform(platform: string) {
   if (platform === 'antigravity') return antigravityPresetMappings
   if (platform === 'grok') return grokPresetMappings
   if (platform === 'bedrock') return bedrockPresetMappings
-  if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax' || platform === 'opencode_go' || platform === 'typesafe') return []
+  if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax' || platform === 'opencode_go' || platform === 'typesafe' || platform === 'command_code' || platform === 'cline') return []
   return anthropicPresetMappings
 }
 

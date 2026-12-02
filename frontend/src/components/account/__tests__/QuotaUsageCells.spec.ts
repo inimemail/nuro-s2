@@ -14,6 +14,27 @@ const state = (id: number, percent: number): OllamaCloudUsageState => ({ account
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
 beforeEach(() => { vi.resetAllMocks() })
 describe('quota snapshots and request ownership', () => {
+  it('displays Cline balance and plan windows from the same result', async () => {
+    api.getCNProviderQuota.mockResolvedValue({
+      provider: 'cline', success: true, plan_level: 'ClinePass',
+      balance: { provider: 'cline', success: true, balance: '4.25' },
+      tiers: [{ window: '5h', used_percent: 32 }]
+    })
+    const wrapper = mount(CNProviderUsageCell, { props: { account: { ...account(1), platform: 'cline' } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('ClinePass')
+    expect(wrapper.text()).toContain('4.25')
+    expect(wrapper.text()).toContain('32%')
+    wrapper.unmount()
+  })
+  it('checks the effective Command Code upstream before enabling its quota probe', () => {
+    const wrapper = mount(CNProviderUsageCell, { props: { account: { ...account(1), platform: 'command_code',
+      credentials: { api_base_urls: { chat_completions: 'https://relay.example/v1' } }
+    } } })
+    expect(wrapper.text()).toBe('')
+    expect(api.getCNProviderQuota).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('distinguishes missing values from zero and renders Kimi monthly', () => {
     api.getCNProviderQuota.mockReturnValue(new Promise(() => {}))
     const wrapper = mount(CNProviderUsageCell, { props: { account: account(1, { kimi_5h_used_percent: null, kimi_weekly_used_percent: '', kimi_monthly_used_percent: 0 }) } })

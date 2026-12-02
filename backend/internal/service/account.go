@@ -115,6 +115,9 @@ type Account struct {
 	GroupIDs      []int64
 	Groups        []*Group
 
+	// Request-local Composite target for the provider protocol adapters.
+	additionalProviderRoutedModel string
+
 	// model_mapping 热路径缓存（非持久化字段）
 	modelMappingCache               map[string]string
 	modelMappingCacheReady          bool
@@ -2404,7 +2407,7 @@ func (a *Account) IsOpenAICompatible() bool {
 		return false
 	}
 	switch a.Platform {
-	case PlatformOpenAI, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo:
+	case PlatformOpenAI, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline:
 		return true
 	default:
 		return false
@@ -2456,6 +2459,9 @@ func (a *Account) IsGrokAPIKey() bool {
 }
 
 func (a *Account) GetOpenAIBaseURL() string {
+	if a != nil && IsAdditionalAPIKeyProvider(a.Platform) {
+		return a.additionalProviderBaseURL(APIProtocolChatCompletions)
+	}
 	if !a.IsOpenAICompatible() {
 		return ""
 	}
@@ -2649,6 +2655,10 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	}
 	if capability == "" {
 		return true
+	}
+	if IsAdditionalAPIKeyProvider(a.Platform) {
+		return a.Type == AccountTypeAPIKey &&
+			(capability == OpenAIEndpointCapabilityChatCompletions || capability == OpenAIEndpointCapabilityResponses)
 	}
 	if a.IsGrok() {
 		switch capability {

@@ -41,7 +41,7 @@ var Routes = []Route{
 	{"GET", "/api/v1/admin/proxies", "proxies.read"},
 }
 var Permissions = []string{"accounts.read", "accounts.update", "accounts.create", "accounts.delete", "accounts.models.read", "accounts.models.write", "accounts.notes.write", "accounts.status.write", "accounts.network.write", "accounts.credentials.write", "accounts.schedule.write", "accounts.groups.write", "groups.read", "groups.update", "proxies.read"}
-var platforms = map[string]bool{"openai": true, "anthropic": true, "gemini": true, "antigravity": true, "grok": true, "deepseek": true, "kimi": true, "zhipu": true, "minimax": true, "opencode_go": true, "typesafe": true, "composite": true}
+var platforms = map[string]bool{"openai": true, "anthropic": true, "gemini": true, "antigravity": true, "grok": true, "deepseek": true, "kimi": true, "zhipu": true, "minimax": true, "opencode_go": true, "typesafe": true, "command_code": true, "cline": true, "composite": true}
 var types = map[string]bool{"apikey": true, "oauth": true, "setup-token": true, "upstream": true, "service_account": true, "bedrock": true}
 
 func Contains[T comparable](items []T, value T) bool {

@@ -28,7 +28,7 @@ import type {
 } from '@/types'
 
 export interface CNProviderQuotaTier { window: '5h' | 'weekly' | 'monthly'; used_percent: number; reset_at?: string }
-export interface CNProviderQuotaResult { provider: string; success: boolean; tiers?: CNProviderQuotaTier[]; error?: string; fetched_at?: number }
+export interface CNProviderQuotaResult { provider: string; success: boolean; tiers?: CNProviderQuotaTier[]; balance?: CNProviderBalanceResult; plan_level?: string; error?: string; fetched_at?: number }
 export interface CNProviderBalanceEntry { currency: string; balance: number }
 export interface CNProviderBalanceResult { provider: string; success: boolean; balance: number; currency?: string; balances?: CNProviderBalanceEntry[]; available?: boolean; error?: string; fetched_at?: number }
 

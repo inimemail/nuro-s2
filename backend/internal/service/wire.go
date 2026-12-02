@@ -397,6 +397,12 @@ func ProvideSchedulerSnapshotService(
 	eventBus SchedulerEventBus,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg, eventBus)
+	if cache != nil {
+		svc.cache = additionalProviderSchedulerCache{SchedulerCache: cache, accounts: accountRepo, groups: groupRepo, snapshot: svc}
+	}
+	if outboxRepo != nil {
+		svc.outboxRepo = &additionalProviderSchedulerOutbox{SchedulerOutboxRepository: outboxRepo, snapshot: svc}
+	}
 	svc.Start()
 	return svc
 }

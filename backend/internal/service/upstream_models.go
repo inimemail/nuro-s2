@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/tidwall/gjson"
 )
 
 // UpstreamModelSyncErrorKind classifies model sync failures for safe HTTP mapping.
@@ -135,6 +136,7 @@ func (s *AccountTestService) fetchUpstreamSupportedModels(ctx context.Context, a
 		return s.fetchVertexGeminiUpstreamModels(ctx, account)
 	}
 
+	started := time.Now().UTC()
 	req, err := s.buildUpstreamModelsRequest(ctx, account)
 	if err != nil {
 		return nil, err
@@ -173,6 +175,31 @@ func (s *AccountTestService) fetchUpstreamSupportedModels(ctx context.Context, a
 	}
 	if len(models) == 0 {
 		return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
+	}
+	if store, ok := s.accountRepo.(additionalProviderUsageRepository); ok && windows != nil && account.ID > 0 && IsAdditionalAPIKeyProvider(account.Platform) {
+		ids := make([]string, 0, min(len(models), 1024))
+		for _, model := range models {
+			if len(model) <= 160 && !strings.Contains(model, "*") {
+				ids = append(ids, model)
+			}
+			if len(ids) == 1024 {
+				break
+			}
+		}
+		updates := map[string]any{
+			account.Platform + "_model_ids":          ids,
+			account.Platform + "_catalog_updated_at": started.Format(time.RFC3339Nano),
+		}
+		if account.Platform == PlatformCommandCode && account.additionalProviderOfficialHost() != "" {
+			updates["command_code_model_protocols"] = commandCodeModelProtocols(gjson.ParseBytes(body))
+		}
+		persisted, err := store.UpdateAdditionalProviderUsage(ctx, account, updates)
+		if err != nil {
+			return nil, newUpstreamModelSyncUpstreamError("Model catalog could not be saved safely; retry sync", err)
+		}
+		if !persisted {
+			return nil, newUpstreamModelSyncUpstreamError("Account or model catalog changed during sync", nil)
+		}
 	}
 
 	if windows != nil && account.IsAnthropic() {
@@ -213,7 +240,7 @@ func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, acc
 		return s.buildAntigravityAPIKeyModelsRequest(ctx, account)
 	case account.IsGrok():
 		return s.buildGrokUpstreamModelsRequest(ctx, account)
-	case account.IsOpenAI():
+	case account.IsOpenAI() || IsAdditionalAPIKeyProvider(account.Platform):
 		return s.buildOpenAIUpstreamModelsRequest(ctx, account)
 	case account.IsGemini():
 		return s.buildGeminiUpstreamModelsRequest(ctx, account)
@@ -396,6 +423,10 @@ func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Contex
 		)
 	}
 	apiKey := strings.TrimSpace(account.GetOpenAIApiKey())
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		apiKey = account.additionalProviderAPIKey()
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+	}
 	if apiKey == "" {
 		return nil, newUpstreamModelSyncConfigError("No OpenAI API key is available", nil)
 	}

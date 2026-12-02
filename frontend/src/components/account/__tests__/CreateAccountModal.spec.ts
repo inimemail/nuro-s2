@@ -156,6 +156,45 @@ describe('CreateAccountModal', () => {
     checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
   })
 
+  it.each([
+    ['Command Code', 'command_code', 'https://api.commandcode.ai/provider/v1'],
+    ['Cline', 'cline', 'https://api.cline.bot/api/v1']
+  ])('creates a %s API Key account with its own upstream', async (label, platform, baseURL) => {
+    const wrapper = mountModal()
+    const options = wrapper.get('[data-tour="account-form-platform"]').findAll('button')
+    expect(options).toHaveLength(13)
+    await options.find(button => button.text() === label)!.trigger('click')
+    await flushPromises()
+    await wrapper.get('input[data-tour="account-form-name"]').setValue(label)
+    await wrapper.get('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]').setValue('fixture-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+      platform,
+      type: 'apikey',
+      credentials: expect.objectContaining({ base_url: baseURL, api_key: 'fixture-key' })
+    }))
+    expect(createAccountMock.mock.lastCall?.[0].credentials.model_mapping).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('clears the previous provider key on switching and keeps all platform choices', async () => {
+    const wrapper = mountModal()
+    const picker = wrapper.get('[data-tour="account-form-platform"]')
+    expect(picker.findAll('button').map(button => button.text())).toEqual([
+      'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok', 'TypeSafe', 'Kimi', 'Zhipu',
+      'DeepSeek', 'MiniMax', 'OpenCode Go', 'Command Code', 'Cline'
+    ])
+    await picker.findAll('button').find(button => button.text() === 'Command Code')!.trigger('click')
+    const password = () => wrapper.get<HTMLInputElement>('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]')
+    await password().setValue('old-fixture-key')
+    await picker.findAll('button').find(button => button.text() === 'Cline')!.trigger('click')
+    expect(password().element.value).toBe('')
+    expect(picker.get('[aria-pressed="true"]').text()).toBe('Cline')
+    expect(wrapper.findAll('details summary').some(summary => summary.text() === 'admin.accounts.openCode.rules')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows and submits Anthropic API Key upstream auth scheme from the base API Key section', async () => {
     const wrapper = mountModal()
 

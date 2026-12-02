@@ -416,6 +416,9 @@ func (a *Account) GetOpenAIProtocolAPIKey() string {
 	if a == nil {
 		return ""
 	}
+	if IsAdditionalAPIKeyProvider(a.Platform) {
+		return a.additionalProviderAPIKey()
+	}
 	if a.IsCNProvider() || a.IsOpenCodeGo() {
 		return a.GetCNAPIKey()
 	}
@@ -693,6 +696,9 @@ func (a *Account) GetCNProtocolBaseURL(protocol string) string {
 }
 
 func (a *Account) GetAnthropicProtocolBaseURL() string {
+	if a != nil && a.Platform == PlatformCommandCode {
+		return a.additionalProviderBaseURL(APIProtocolAnthropic)
+	}
 	if a == nil || (!a.IsAnthropicProtocol() && !a.IsAdaptiveAPIProtocol()) {
 		return ""
 	}

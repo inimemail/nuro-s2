@@ -253,6 +253,8 @@ var providerAdapters = map[string]providerAdapter{
 	MonitorProviderZhipu:    providerZhipuChatAdapter,
 	MonitorProviderDeepSeek: providerDeepSeekChatAdapter,
 	MonitorProviderMiniMax:  providerMiniMaxChatAdapter,
+	PlatformCommandCode:     providerOpenAIChatAdapter,
+	PlatformCline:           providerOpenAIChatAdapter,
 	MonitorProviderAnthropic: {
 		buildPath: func(string) string { return providerAnthropicPath },
 		buildBody: func(model, prompt string) ([]byte, error) {
@@ -370,14 +372,18 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 	if !ok {
 		return "", 0, fmt.Errorf("unsupported provider %q", provider)
 	}
+	adapter, prefix := additionalProviderMonitorAdapter(provider, endpoint, model, adapter)
 	body, err := buildRequestBody(adapter, provider, apiMode, model, prompt, opts)
 	if err != nil {
 		return "", 0, err
 	}
 	headers := mergeHeaders(adapter.buildHeaders(apiKey), opts)
-	full := joinURL(endpoint, adapter.buildPath(model))
+	full := joinURL(endpoint, prefix+adapter.buildPath(model))
 	if provider == MonitorProviderZhipu {
 		full = zhipuMonitorURL(endpoint)
+	}
+	if IsAdditionalAPIKeyProvider(provider) {
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 	}
 	respBytes, status, err := postRawJSON(ctx, full, body, headers)
 	if err != nil {
@@ -387,6 +393,20 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 		return extractOpenAIResponsesText(respBytes), status, nil
 	}
 	return gjson.GetBytes(respBytes, adapter.textPath).String(), status, nil
+}
+
+func additionalProviderMonitorAdapter(provider, endpoint, model string, adapter providerAdapter) (providerAdapter, string) {
+	if !IsAdditionalAPIKeyProvider(provider) || additionalProviderOfficialHost(provider, endpoint) == "" {
+		return adapter, ""
+	}
+	if provider == PlatformCline {
+		return adapter, "/api"
+	}
+	account := Account{Platform: provider}
+	if account.additionalProviderProtocol(model, APIProtocolChatCompletions) == APIProtocolAnthropic {
+		return providerAdapters[MonitorProviderAnthropic], "/provider"
+	}
+	return adapter, "/provider"
 }
 
 // extractOpenAIResponsesText 聚合 Responses API 的最终 assistant 文本。
@@ -514,6 +534,8 @@ var bodyMergeKeyDenyList = map[string]map[string]bool{
 	MonitorProviderZhipu:     {"model": true, "messages": true, "stream": true},
 	MonitorProviderDeepSeek:  {"model": true, "messages": true, "stream": true},
 	MonitorProviderMiniMax:   {"model": true, "messages": true, "stream": true},
+	PlatformCommandCode:      {"model": true, "messages": true, "stream": true},
+	PlatformCline:            {"model": true, "messages": true, "stream": true},
 	MonitorProviderAnthropic: {"model": true, "messages": true},
 	MonitorProviderGemini:    {"contents": true},
 }
@@ -584,7 +606,13 @@ func postRawJSON(ctx context.Context, fullURL string, payload []byte, headers ma
 		req.Header.Set(k, v)
 	}
 
-	resp, err := monitorHTTPClient.Do(req)
+	client := monitorHTTPClient
+	if HTTPUpstreamRedirectsDisabled(ctx) {
+		scoped := *client
+		scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &scoped
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("do request: %w", err)
 	}

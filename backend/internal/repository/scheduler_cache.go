@@ -556,7 +556,7 @@ func schedulerMGetKeyChunkSize(configuredAccounts, keyCount int) int {
 }
 
 func buildSchedulerMetadataAccount(account service.Account) service.Account {
-	return service.Account{
+	metadata := service.Account{
 		ID:                          account.ID,
 		Name:                        account.Name,
 		Platform:                    account.Platform,
@@ -592,6 +592,26 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:                            filterSchedulerCredentials(account.Credentials),
 		Extra:                                  filterSchedulerExtra(account.Extra),
 	}
+	if service.IsAdditionalAPIKeyProvider(account.Platform) {
+		for _, key := range []string{"api_base_urls", "protocol_rules"} {
+			if value := account.Credentials[key]; value != nil {
+				if metadata.Credentials == nil {
+					metadata.Credentials = make(map[string]any)
+				}
+				metadata.Credentials[key] = value
+			}
+		}
+		for _, key := range []string{"command_code_model_protocols", "command_code_purchased_credits",
+			"cline_5h_reset_at", "cline_weekly_reset_at", "cline_monthly_reset_at"} {
+			if value := account.Extra[key]; value != nil {
+				if metadata.Extra == nil {
+					metadata.Extra = make(map[string]any)
+				}
+				metadata.Extra[key] = value
+			}
+		}
+	}
+	return metadata
 }
 
 func filterSchedulerAccountGroups(accountPlatform string, accountGroups []service.AccountGroup) []service.AccountGroup {

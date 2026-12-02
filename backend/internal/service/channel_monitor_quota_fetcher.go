@@ -82,8 +82,8 @@ func (f *ChannelMonitorQuotaFetcher) fetch(ctx context.Context, id int64, now ti
 	if err != nil {
 		return monitorQuotaError("usage", err, now)
 	}
-	if account.IsCNProvider() {
-		if account.IsCodingPlan() || account.IsOpenCodeGoPlan() {
+	if account.IsCNProvider() || IsAdditionalAPIKeyProvider(account.Platform) {
+		if account.IsCodingPlan() || account.IsOpenCodeGoPlan() || IsAdditionalAPIKeyProvider(account.Platform) {
 			if f.cnQuota == nil {
 				return monitorQuotaError("cn_quota", fmt.Errorf("quota service unavailable"), now)
 			}
@@ -92,6 +92,11 @@ func (f *ChannelMonitorQuotaFetcher) fetch(ctx context.Context, id int64, now ti
 				return monitorQuotaError("cn_quota", err, now)
 			}
 			snapshot := &domain.MonitorQuotaSnapshot{Source: "cn_quota", Success: result.Success, PlanLevel: result.PlanLevel, CredentialInvalid: result.StatusCode == 401 || result.StatusCode == 403, Error: result.Error, FetchedAt: now}
+			if result.Balance != nil {
+				snapshot.Balance = &result.Balance.Balance
+				snapshot.Currency = result.Balance.Currency
+				snapshot.BalanceLow = result.Balance.Balance <= 0
+			}
 			for _, tier := range result.Tiers {
 				snapshot.Tiers = append(snapshot.Tiers, domain.MonitorQuotaTier{Window: tier.Window, UsedPercent: tier.UsedPercent, ResetAt: tier.ResetAt})
 			}

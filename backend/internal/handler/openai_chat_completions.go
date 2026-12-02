@@ -111,6 +111,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	routingModel := service.AdditionalProviderRoutingModel(c.Request.Context(), requestPlatform, reqModel)
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
@@ -181,7 +182,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if failoverClientGone(c) {
 			return false
 		}
-		h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+		if !service.IsAdditionalProviderQuotaFailure(account, failoverErr) {
+			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
+		}
 		h.gatewayService.HandleOpenAIAccountFailoverSwitch(c.Request.Context(), apiKey.GroupID, sessionHash, account, failoverErr)
 		if !openAIExecutionAllowsAccountSwitch(account, failoverErr) {
 			h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -225,7 +228,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		)
 		if sameAccountRetryAccountID > 0 {
 			selection, scheduleDecision, err = h.gatewayService.SelectRequiredAccountForCapabilityOnPlatformLockedPriority(
-				c.Request.Context(), apiKey.GroupID, sameAccountRetryAccountID, reqModel, excludedAccountIDs,
+				c.Request.Context(), apiKey.GroupID, sameAccountRetryAccountID, routingModel, excludedAccountIDs,
 				service.OpenAIUpstreamTransportAny, service.OpenAIEndpointCapabilityChatCompletions,
 				false, requestPlatform, modelRoutingLockedPriority,
 			)
@@ -235,7 +238,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				apiKey.GroupID,
 				"",
 				sessionHash,
-				reqModel,
+				routingModel,
 				excludedAccountIDs,
 				service.OpenAIUpstreamTransportAny,
 				service.OpenAIEndpointCapabilityChatCompletions,
@@ -264,7 +267,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
 			if len(failedAccountIDs) == 0 {
-				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -280,7 +283,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		if selection == nil || selection.Account == nil {
-			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
@@ -401,7 +404,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					continue
 				}
 				if service.GetOpsCyberPolicy(c) == nil {
-					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
@@ -442,7 +445,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			switch {
 			case successfulOutcome:
-				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, true, result.FirstTokenMs)
+				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, true, result.FirstTokenMs)
 				// Health-first deliberately defers sticky binding until an upstream
 				// turn succeeds, so a failed candidate cannot poison the session.
 				if sessionHash != "" && apiKey.Group != nil && service.IsAdaptiveHealthSchedulingStrategy(apiKey.Group.AccountSchedulingStrategy) {
@@ -452,13 +455,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				}
 			case neutralOutcome:
 			default:
-				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 			}
 			if !successfulOutcome && !openAIEdgeUsageIsBillable(result.Usage) && service.GetOpsCyberPolicy(c) == nil {
 				return
 			}
 		} else {
-			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, true, nil)
+			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, true, nil)
 			if sessionHash != "" && apiKey.Group != nil && service.IsAdaptiveHealthSchedulingStrategy(apiKey.Group.AccountSchedulingStrategy) {
 				if bindErr := h.gatewayService.BindStickySession(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
 					reqLog.Warn("openai_chat_completions.bind_health_first_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))

@@ -54,16 +54,17 @@ type CNQuotaTier struct {
 
 // CNProviderQuotaProbeResult 是 Coding Plan 额度探测的返回结构（管理端 + UI 消费）。
 type CNProviderQuotaProbeResult struct {
-	Provider        string        `json:"provider"`
-	Source          string        `json:"source"`
-	Success         bool          `json:"success"`
-	CredentialValid bool          `json:"credential_valid"` // false = 401/403 鉴权失败
-	Tiers           []CNQuotaTier `json:"tiers,omitempty"`
-	PlanLevel       string        `json:"plan_level,omitempty"` // 智谱套餐等级
-	StatusCode      int           `json:"status_code,omitempty"`
-	FetchedAt       int64         `json:"fetched_at"`
-	Persisted       bool          `json:"persisted"`
-	Error           string        `json:"error,omitempty"`
+	Balance         *CNProviderBalanceResult `json:"balance,omitempty"`
+	Provider        string                   `json:"provider"`
+	Source          string                   `json:"source"`
+	Success         bool                     `json:"success"`
+	CredentialValid bool                     `json:"credential_valid"` // false = 401/403 鉴权失败
+	Tiers           []CNQuotaTier            `json:"tiers,omitempty"`
+	PlanLevel       string                   `json:"plan_level,omitempty"` // 智谱套餐等级
+	StatusCode      int                      `json:"status_code,omitempty"`
+	FetchedAt       int64                    `json:"fetched_at"`
+	Persisted       bool                     `json:"persisted"`
+	Error           string                   `json:"error,omitempty"`
 }
 
 // CNProviderQuotaService 探测国产 Coding Plan 的滚动窗口用量。
@@ -114,7 +115,7 @@ func (s *CNProviderQuotaService) QueryUsageForAccount(ctx context.Context, accou
 	if IsOllamaCloudUsageAccount(account) {
 		return nil, infraerrors.New(http.StatusBadRequest, "CN_QUOTA_OLLAMA_CLOUD", "Ollama Cloud accounts use the Ollama usage endpoint")
 	}
-	key := "cn_quota:" + strconv.FormatInt(account.ID, 10)
+	key := additionalProviderProbeFlightKey("cn_quota:"+strconv.FormatInt(account.ID, 10), account)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		probeCtx, cancel := context.WithTimeout(context.Background(), cnQuotaUpstreamTimeout+5*time.Second)
 		defer cancel()
@@ -137,6 +138,9 @@ func (s *CNProviderQuotaService) QueryUsageForAccount(ctx context.Context, accou
 }
 
 func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, account *Account) (*CNProviderQuotaProbeResult, error) {
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		return s.queryAdditionalProviderUsage(ctx, account)
+	}
 	provider := account.GetCodingPlanProvider()
 	if provider == PlatformOpenCodeGo {
 		target := openCodeGoConfiguredUsageURL(account)
@@ -319,6 +323,12 @@ func (s *CNProviderQuotaService) loadCodingPlanAccount(ctx context.Context, acco
 func validateCodingPlanAccount(account *Account) error {
 	if account == nil {
 		return infraerrors.New(http.StatusNotFound, "CN_QUOTA_ACCOUNT_NOT_FOUND", "account not found")
+	}
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		if account.additionalProviderOfficialHost() == "" {
+			return infraerrors.BadRequest("PROVIDER_PROBE_UNAVAILABLE", "Provider probes require the official HTTPS endpoint")
+		}
+		return validateAdditionalProviderAccount(account)
 	}
 	if !account.IsCNProvider() {
 		return infraerrors.New(http.StatusBadRequest, "CN_QUOTA_INVALID_PLATFORM", "account is not a CN provider account")

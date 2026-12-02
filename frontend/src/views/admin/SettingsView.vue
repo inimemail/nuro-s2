@@ -8814,6 +8814,8 @@ const platformQuotaLabels: Record<PlatformType, string> = {
   deepseek: "DeepSeek",
   minimax: "MiniMax",
   typesafe: "TypeSafe",
+  command_code: "Command Code",
+  cline: "Cline",
 };
 
 function defaultLoginAgreementDocuments(): LoginAgreementDocument[] {

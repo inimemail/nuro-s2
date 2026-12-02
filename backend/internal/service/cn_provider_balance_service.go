@@ -101,7 +101,7 @@ func (s *CNProviderBalanceService) QueryBalanceForAccount(ctx context.Context, a
 	if err := validatePayGAccount(account); err != nil {
 		return nil, err
 	}
-	key := "cn_balance:" + strconv.FormatInt(account.ID, 10)
+	key := additionalProviderProbeFlightKey("cn_balance:"+strconv.FormatInt(account.ID, 10), account)
 	resultCh := s.flight.DoChan(key, func() (any, error) {
 		probeCtx, cancel := context.WithTimeout(context.Background(), cnBalanceUpstreamTimeout+5*time.Second)
 		defer cancel()
@@ -124,6 +124,9 @@ func (s *CNProviderBalanceService) QueryBalanceForAccount(ctx context.Context, a
 }
 
 func (s *CNProviderBalanceService) queryBalanceForAccount(ctx context.Context, account *Account) (*CNProviderBalanceResult, error) {
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		return s.queryAdditionalProviderBalance(ctx, account)
+	}
 	provider := account.Platform
 	if provider != PlatformKimi && provider != PlatformDeepseek {
 		return nil, infraerrors.New(http.StatusBadRequest, "CN_BALANCE_NO_ENDPOINT", "account provider has no balance endpoint")
@@ -277,6 +280,12 @@ func (s *CNProviderBalanceService) loadPayGAccount(ctx context.Context, accountI
 func validatePayGAccount(account *Account) error {
 	if account == nil {
 		return infraerrors.New(http.StatusNotFound, "CN_BALANCE_ACCOUNT_NOT_FOUND", "account not found")
+	}
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		if account.additionalProviderOfficialHost() == "" {
+			return infraerrors.BadRequest("PROVIDER_PROBE_UNAVAILABLE", "Provider probes require the official HTTPS endpoint")
+		}
+		return validateAdditionalProviderAccount(account)
 	}
 	if !account.IsCNProvider() {
 		return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_INVALID_PLATFORM", "account is not a CN provider account")

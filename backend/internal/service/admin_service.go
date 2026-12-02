@@ -3858,6 +3858,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		Credentials: input.Credentials,
 		Extra:       input.Extra,
 	}
+	if err := validateAdditionalProviderAccount(createCandidate); err != nil {
+		return nil, err
+	}
 	if err := normalizeVertexGeminiCredentials(createCandidate); err != nil {
 		return nil, infraerrors.BadRequest("INVALID_VERTEX_AUTH", err.Error())
 	}
@@ -3874,6 +3877,13 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	}
 	if err := validateOpenAIAPIKeyFirstTokenTimeoutTarget(createCandidate, input.Type); err != nil {
 		return nil, err
+	}
+	if IsAdditionalAPIKeyProvider(input.Platform) {
+		for key := range input.Extra {
+			if key == modelRateLimitsKey || strings.HasPrefix(key, input.Platform+"_") {
+				delete(input.Extra, key)
+			}
+		}
 	}
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
 	if err != nil {
@@ -4214,6 +4224,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		if err := NormalizeHeaderOverrideCredentials(account.Credentials); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateAdditionalProviderAccount(account); err != nil {
+		return nil, err
 	}
 	// Re-check after applying the candidate credentials. A single update may
 	// turn a normal API-key account into an image-pool account; that final
@@ -5103,6 +5116,17 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		known := make(map[int64]*Account, len(accounts))
 		for _, account := range accounts {
 			if account != nil {
+				if IsAdditionalAPIKeyProvider(account.Platform) && (len(input.Credentials) > 0 || len(input.CredentialsRemoveKeys) > 0) {
+					candidate := *account
+					candidate.Credentials = cloneAccountCredentials(account.Credentials)
+					for _, key := range input.CredentialsRemoveKeys {
+						delete(candidate.Credentials, strings.TrimSpace(key))
+					}
+					maps.Copy(candidate.Credentials, input.Credentials)
+					if err := validateAdditionalProviderAccount(&candidate); err != nil {
+						return nil, err
+					}
+				}
 				known[account.ID] = account
 			}
 		}

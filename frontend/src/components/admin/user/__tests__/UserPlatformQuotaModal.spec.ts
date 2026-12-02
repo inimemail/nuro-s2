@@ -99,7 +99,7 @@ describe('UserPlatformQuotaModal', () => {
     const w = await mountAndOpen()
     const inputs = w.findAll('input[type=number]')
     // Eleven platforms, including TypeSafe, each have three quota windows.
-    expect(inputs.length).toBe(33)
+    expect(inputs.length).toBe(39)
     // 第一个 input 是 anthropic.daily = 10
     expect((inputs[0].element as HTMLInputElement).value).toBe('10')
   })
@@ -122,7 +122,7 @@ describe('UserPlatformQuotaModal', () => {
     const [uid, payload] = apiMocks.updatePlatformQuotas.mock.calls[0]
     expect(uid).toBe(99)
     expect(payload.map((p: { platform: string }) => p.platform).sort()).toEqual(
-      ['anthropic', 'openai', 'gemini', 'grok', 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe'].sort()
+      ['anthropic', 'openai', 'gemini', 'grok', 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'typesafe', 'command_code', 'cline'].sort()
     )
     const openai = payload.find((p: any) => p.platform === 'openai')
     expect(openai.weekly_limit_usd).toBe(20)

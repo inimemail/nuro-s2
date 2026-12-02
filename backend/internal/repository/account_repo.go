@@ -354,7 +354,8 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 	}
 	preserveProbeSnapshot := service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type)
 	preserveGrokRuntimeSnapshots := account.Platform == service.PlatformGrok
-	preserveRuntimeSnapshot := preserveProbeSnapshot || preserveGrokRuntimeSnapshots
+	preserveAdditionalUsage := service.IsAdditionalAPIKeyProvider(account.Platform)
+	preserveRuntimeSnapshot := preserveProbeSnapshot || preserveGrokRuntimeSnapshots || preserveAdditionalUsage
 	client := clientFromContext(ctx, r.client)
 	var ownedTx *dbent.Tx
 	if preserveRuntimeSnapshot && dbent.TxFromContext(ctx) == nil {
@@ -470,6 +471,27 @@ func (r *accountRepository) Update(ctx context.Context, account *service.Account
 		builder.ClearNotes()
 	}
 
+	if preserveAdditionalUsage {
+		current, err := client.Account.Query().Where(dbaccount.IDEQ(account.ID)).ForUpdate().Only(ctx)
+		if err != nil {
+			return translatePersistenceError(err, service.ErrAccountNotFound, nil)
+		}
+		extra := make(map[string]any, len(account.Extra))
+		for key, value := range account.Extra {
+			if key != "model_rate_limits" && !strings.HasPrefix(key, account.Platform+"_") {
+				extra[key] = value
+			}
+		}
+		if reflect.DeepEqual(current.Credentials, account.Credentials) && reflect.DeepEqual(current.ProxyID, account.ProxyID) {
+			for key, value := range current.Extra {
+				if key == "model_rate_limits" || strings.HasPrefix(key, account.Platform+"_") {
+					extra[key] = value
+				}
+			}
+		}
+		account.Extra = extra
+		builder.SetExtra(extra)
+	}
 	updated, err := builder.Save(ctx)
 	if err != nil {
 		if guardRequiresAutoProbePredicate && dbent.IsNotFound(err) {
@@ -1393,10 +1415,12 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 	// Keep the account -> account_groups lock order consistent with BindGroups
 	// and composite account edits. This avoids a delete/rebind deadlock where
 	// each transaction holds one side and waits for the other.
-	if _, err := txClient.Account.Query().
+	lockedAccount, err := txClient.Account.Query().
 		Where(dbaccount.IDEQ(id)).
 		ForUpdate().
-		OnlyID(ctx); err != nil {
+		Select(dbaccount.FieldPlatform).
+		Only(ctx)
+	if err != nil {
 		return translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
 	var groupIDs []int64
@@ -1423,7 +1447,14 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		}
 	}
 	r.deleteSchedulerAccountSnapshot(ctx, id)
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, buildSchedulerGroupPayload(groupIDs)); err != nil {
+	payload := buildSchedulerGroupPayload(groupIDs)
+	if service.IsAdditionalAPIKeyProvider(lockedAccount.Platform) {
+		if payload == nil {
+			payload = make(map[string]any)
+		}
+		payload["deleted_provider_platform"] = lockedAccount.Platform
+	}
+	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, payload); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue account delete failed: account=%d err=%v", id, err)
 	}
 	return nil
@@ -3359,6 +3390,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
+	var providerIdentityChanges []string
 
 	idx := 1
 	if updates.Name != nil {
@@ -3370,8 +3402,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		// 0 表示清除代理（前端发送 0 而不是 null 来表达清除意图）
 		if *updates.ProxyID == 0 {
 			setClauses = append(setClauses, "proxy_id = NULL")
+			providerIdentityChanges = append(providerIdentityChanges, "proxy_id IS NOT NULL")
 		} else {
 			setClauses = append(setClauses, "proxy_id = $"+itoa(idx))
+			providerIdentityChanges = append(providerIdentityChanges, "proxy_id IS DISTINCT FROM $"+itoa(idx))
 			args = append(args, *updates.ProxyID)
 			idx++
 		}
@@ -3437,9 +3471,19 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			idx++
 		}
 		setClauses = append(setClauses, "credentials = "+credentialsExpr)
+		providerIdentityChanges = append(providerIdentityChanges, "credentials IS DISTINCT FROM ("+credentialsExpr+")")
 	}
-	if len(updates.ExtraRemoveKeys) > 0 || len(updates.Extra) > 0 {
+	if len(updates.ExtraRemoveKeys) > 0 || len(updates.Extra) > 0 || len(providerIdentityChanges) > 0 {
 		extraExpr := "COALESCE(extra, '{}'::jsonb)"
+		if len(providerIdentityChanges) > 0 {
+			extraExpr = `(CASE WHEN platform IN ('command_code', 'cline') AND (` + strings.Join(providerIdentityChanges, " OR ") + `)
+			THEN COALESCE((SELECT jsonb_object_agg(key, value) FROM jsonb_each(` + extraExpr + `)
+				WHERE key <> 'model_rate_limits' AND left(key, length(platform) + 1) <> platform || '_'), '{}'::jsonb)
+			ELSE extra END)`
+			if len(updates.ExtraRemoveKeys) > 0 || len(updates.Extra) > 0 {
+				extraExpr = "COALESCE(" + extraExpr + ", '{}'::jsonb)"
+			}
+		}
 		if len(updates.ExtraRemoveKeys) > 0 {
 			removeKeys := make([]string, 0, len(updates.ExtraRemoveKeys))
 			seen := make(map[string]struct{}, len(updates.ExtraRemoveKeys))
@@ -3508,6 +3552,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	if rows > 0 {
 		payload := map[string]any{"account_ids": ids}
+		if updates.Status != nil || updates.Schedulable != nil {
+			payload["account_eligibility_changed"] = true
+		}
 		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
 			logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue bulk update failed: err=%v", err)
 		}

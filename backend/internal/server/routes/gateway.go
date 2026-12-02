@@ -15,12 +15,12 @@ import (
 )
 
 func isOpenAIMessagesGatewayPlatform(platform string) bool {
-	return platform == service.PlatformOpenAI || platform == service.PlatformGrok
+	return platform == service.PlatformOpenAI || platform == service.PlatformGrok || service.IsAdditionalAPIKeyProvider(platform)
 }
 
 func isOpenAIChatCompletionsGatewayPlatform(platform string) bool {
 	switch platform {
-	case service.PlatformOpenAI, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo:
+	case service.PlatformOpenAI, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline:
 		return true
 	default:
 		return false
@@ -106,6 +106,9 @@ func RegisterGatewayRoutes(
 			ctx := service.WithResolvedTargetPlatform(c.Request.Context(), decision.TargetPlatform)
 			if decision.UpstreamModel != "" {
 				ctx = service.WithResolvedUpstreamModel(ctx, decision.UpstreamModel)
+				if service.IsAdditionalAPIKeyProvider(decision.TargetPlatform) {
+					ctx = service.WithAdditionalProviderPublicModel(ctx, model)
+				}
 			}
 			c.Request = c.Request.WithContext(ctx)
 			httputil.RestorePreReadRequestBody(c.Request, body)
@@ -136,14 +139,14 @@ func RegisterGatewayRoutes(
 		switch getGroupPlatform(c) {
 		case service.PlatformOpenAI:
 			h.OpenAIGateway.CountTokens(c)
-		case service.PlatformGrok:
+		case service.PlatformGrok, service.PlatformCommandCode, service.PlatformCline:
 			h.OpenAIGateway.GrokCountTokens(c)
 		default:
 			h.Gateway.CountTokens(c)
 		}
 	}
 	modelsHandler := func(c *gin.Context) {
-		if (isOpenAIGatewayPlatform(c) || getGroupPlatform(c) == service.PlatformComposite) && c.Query("client_version") != "" {
+		if (isOpenAIGatewayPlatform(c) || getGroupPlatform(c) == service.PlatformComposite || getGroupPlatform(c) == service.PlatformCommandCode) && c.Query("client_version") != "" {
 			h.OpenAIGateway.CodexModels(c)
 			return
 		}
@@ -277,11 +280,11 @@ func RegisterGatewayRoutes(
 			}
 			h.Gateway.Messages(c)
 		})
-		// OpenAI bridges upstream, Grok estimates locally without scheduling,
+		// OpenAI bridges upstream, compatible providers estimate locally without scheduling,
 		// and Anthropic-compatible platforms retain their existing path.
 		gateway.POST("/messages/count_tokens", countTokensHandler)
 		gateway.GET("/models", modelsHandler)
-		gateway.GET("/models/:model", h.Gateway.Model)
+		gateway.GET("/models/*model", h.Gateway.Model)
 		gateway.GET("/usage", h.Gateway.Usage)
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
@@ -428,7 +431,7 @@ func RegisterGatewayRoutes(
 	r.POST("/alpha/search", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, requireGroupAnthropic, h.OpenAIGateway.AlphaSearch)
 	r.GET("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic, h.OpenAIGateway.ResponsesWebSocket)
 	r.GET("/models", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, modelsHandler)
-	r.GET("/models/:model", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.Gateway.Model)
+	r.GET("/models/*model", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.Gateway.Model)
 	codexDirect := r.Group("/backend-api/codex")
 	codexDirect.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic)
 	{

@@ -17,6 +17,20 @@ vi.mock('@/composables/useClipboard', () => ({
 import UseKeyModal from '../UseKeyModal.vue'
 
 describe('UseKeyModal', () => {
+  it('exports Cline with the gateway, the configured models and its own provider ID', () => {
+    const wrapper = mount(UseKeyModal, {
+      props: { show: true, apiKey: 'sk-test', baseUrl: 'https://example.com/v1/', platform: 'cline',
+        modelsListConfig: { enabled: true, models: ['cline-pass/glm-5.3-flash', 'vendor/*'] } },
+      global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' }, Icon: true } }
+    })
+    expect(JSON.parse(wrapper.get('pre code').text()).provider).toEqual({
+      cline: { npm: '@ai-sdk/openai-compatible', name: 'Cline',
+        options: { baseURL: 'https://example.com/v1', apiKey: 'sk-test' },
+        models: { 'cline-pass/glm-5.3-flash': { name: 'cline-pass/glm-5.3-flash' } } }
+    })
+    expect(wrapper.text()).not.toContain('cliTabs.claudeCode')
+    wrapper.unmount()
+  })
   it.each(['anthropic', 'antigravity'])('scopes Claude 5.2 OpenCode entries to supported %s providers', async (platform) => {
     const wrapper = mount(UseKeyModal, {
       props: { show: true, apiKey: 'sk-test', baseUrl: 'https://example.com/v1', platform },

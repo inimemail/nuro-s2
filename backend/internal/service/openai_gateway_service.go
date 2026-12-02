@@ -685,6 +685,9 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
+	if public := additionalProviderPublicModel(ctx); public != "" {
+		requestedModel = public
+	}
 	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
 	if billingModel == "" {
@@ -1927,7 +1930,7 @@ func openAICompactSupportTier(account *Account, native ...bool) int {
 // compact-support checks used during account selection.
 func normalizeOpenAICompatibleRequestPlatform(platform string) string {
 	switch strings.TrimSpace(platform) {
-	case PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo:
+	case PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline:
 		return strings.TrimSpace(platform)
 	default:
 		return PlatformOpenAI
@@ -4080,6 +4083,12 @@ func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Acco
 		}
 		account = credentialAccount
 	}
+	if account != nil && IsAdditionalAPIKeyProvider(account.Platform) {
+		if key := account.additionalProviderAPIKey(); key != "" {
+			return key, "apikey", nil
+		}
+		return "", "", errors.New("provider account requires an API key")
+	}
 	if account != nil && account.Platform == PlatformGrok {
 		switch account.Type {
 		case AccountTypeOAuth:
@@ -4266,6 +4275,9 @@ func (s *OpenAIGatewayService) IsOpenAIPoolDownstreamModelLimitProtectionEnabled
 }
 
 func (s *OpenAIGatewayService) classifyOpenAIPoolFailover(ctx context.Context, account *Account, statusCode int, upstreamMsg string, upstreamBody []byte) openAIPoolFailoverDecision {
+	if reason, _ := additionalProviderQuotaError(account, statusCode, upstreamBody); reason != "" {
+		return openAIPoolFailoverDecision{Failover: true, SkipSoftCooldown: true}
+	}
 	return classifyOpenAIPoolFailoverWithModelLimitProtection(
 		account,
 		statusCode,
@@ -4284,6 +4296,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIAccountResponse(ctx context.C
 	}
 	if account != nil && account.IsOpenAI() && account.IsPoolMode() {
 		return s.classifyOpenAIPoolFailover(ctx, account, statusCode, upstreamMsg, upstreamBody).Failover
+	}
+	if reason, _ := additionalProviderQuotaError(account, statusCode, upstreamBody); reason != "" {
+		return true
 	}
 	return s.shouldFailoverOpenAIUpstreamResponse(statusCode, upstreamMsg, upstreamBody)
 }
@@ -4578,6 +4593,22 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	clearOpenAIResponsesNamespaceNames(c)
+	additionalProvider := account != nil && IsAdditionalAPIKeyProvider(account.Platform)
+	if additionalProvider {
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		account = account.forAdditionalProviderForward(ctx, model)
+		switch account.additionalProviderProtocol(resolveOpenAIForwardModel(account, model, ""), APIProtocolResponses) {
+		case APIProtocolAnthropic:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
+			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, model)
+		case APIProtocolChatCompletions:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
+			return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
+		case APIProtocolResponses:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+		}
+	}
 	if account != nil && account.IsOpenCodeGo() {
 		reqModel, _, _ := extractOpenAIRequestMetaFromBody(body)
 		reqModel = strings.TrimSpace(reqModel)
@@ -4644,7 +4675,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}})
 		return nil, err
 	}
-	if upstreamModel, ok := ResolvedUpstreamModelFromContext(ctx); ok && upstreamModel != reqModel {
+	if upstreamModel, ok := ResolvedUpstreamModelFromContext(ctx); ok && !additionalProvider && upstreamModel != reqModel {
 		body = ReplaceModelInBody(body, upstreamModel)
 		reqModel = upstreamModel
 	}
@@ -4654,7 +4685,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardGrokResponses(ctx, c, account, body, originalModel, reqStream, startTime)
 	}
 
-	if account.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
+	if account.Type == AccountTypeAPIKey && !additionalProvider && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
 	}
 
@@ -4904,7 +4935,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 
 	// 对所有请求执行模型映射（包含 Codex CLI）。
-	billingModel := account.GetMappedModel(reqModel)
+	billingModel := resolveOpenAIForwardModel(account, reqModel, "")
 	if billingModel != reqModel {
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Model mapping applied: %s -> %s (account: %s, isCodexCLI: %v)", reqModel, billingModel, account.Name, isCodexCLI)
 		reqBody["model"] = billingModel
@@ -8766,6 +8797,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	case AccountTypeAPIKey:
 		// API Key accounts use Platform API or custom base URL
 		baseURL := account.GetOpenAIBaseURL()
+		if account.Platform == PlatformCommandCode {
+			baseURL = account.additionalProviderBaseURL(APIProtocolResponses)
+		}
 		if account.IsOpenCodeGo() {
 			baseURL = account.GetCNProtocolBaseURL(APIProtocolResponses)
 		}
@@ -11998,6 +12032,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		result.UpstreamModel,
 		result.Model,
 	)
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		// Keep exact channel pricing first. Provider-qualified IDs may use the
+		// public model price when an exact provider price was not configured.
+		for _, model := range append([]string(nil), billingModels...) {
+			if leaf := lastOpenAIModelSegment(model); leaf != model {
+				billingModels = append(billingModels, leaf)
+			}
+		}
+	}
+
 	serviceTier := ""
 	if result.ServiceTier != nil {
 		serviceTier = strings.TrimSpace(*result.ServiceTier)

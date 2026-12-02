@@ -46,7 +46,7 @@
             class="input"
             @input="syncCNChatBaseUrl"
             :placeholder="
-              account.platform === 'openai'
+              getAdditionalProvider(account.platform)?.baseURL ?? (account.platform === 'openai'
                 ? 'https://api.openai.com'
                 : account.platform === 'gemini'
                   ? 'https://generativelanguage.googleapis.com'
@@ -64,7 +64,7 @@
                               ? 'https://api.minimaxi.com/v1'
                             : account.platform === 'typesafe'
                               ? 'https://api.typesafe.ai'
-                            : 'https://api.anthropic.com'
+                            : 'https://api.anthropic.com')
             "
           />
           <p class="input-hint">{{ baseUrlHint }}</p>
@@ -92,6 +92,10 @@
             </div>
           </div>
         </div>
+        <details v-if="account.platform === 'command_code'" class="rounded-lg border border-gray-200 px-3 py-2 dark:border-dark-600">
+          <summary class="cursor-pointer text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.openCode.rules') }}</summary>
+          <OpenCodeSettings class="mt-3" mode="go" v-model:rules="openCodeRules" adaptive command-code />
+        </details>
         <div v-if="isCNProvider && cnApiMode === 'adaptive'" class="rounded-lg border border-sky-200 bg-sky-50/70 p-3 dark:border-sky-800/50 dark:bg-sky-900/10">
           <div class="mb-2 flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-200"><Icon name="swap" size="sm" />{{ t('admin.accounts.cnProviders.adaptiveEndpoints', '自适应协议端点') }}</div>
           <p class="mb-3 text-xs leading-5 text-sky-700/80 dark:text-sky-300/80">{{ t('admin.accounts.cnProviders.adaptiveEndpointsDesc', '根据下游请求协议选择对应端点，未填写时使用供应商默认地址。') }}</p>
@@ -167,7 +171,9 @@
             data-lpignore="true"
             data-bwignore="true"
             :placeholder="
-              account.platform === 'openai'
+              getAdditionalProvider(account.platform)
+                ? t('admin.accounts.apiKey')
+                : account.platform === 'openai'
                 ? 'sk-proj-...'
                 : account.platform === 'gemini'
                   ? 'AIza...'
@@ -3926,6 +3932,7 @@
 </template>
 
 <script setup lang="ts">
+import { getAdditionalProvider } from '@/utils/additionalProviders'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import type { UpstreamModelMetadata } from '@/api/admin/accounts'
 import VertexAuthFields from './VertexAuthFields.vue'
@@ -4045,6 +4052,7 @@ const authStore = useAuthStore()
 // Platform-specific hint for Base URL
 const baseUrlHint = computed(() => {
   if (!props.account) return t('admin.accounts.baseUrlHint')
+  if (getAdditionalProvider(props.account.platform)) return t('admin.accounts.additionalProviders.baseUrlHint')
   if (props.account.platform === 'openai') return t('admin.accounts.openai.baseUrlHint')
   if (props.account.platform === 'gemini') return t('admin.accounts.gemini.baseUrlHint')
   if (props.account.platform === 'grok') return '留空使用官方 xAI API'
@@ -4407,7 +4415,8 @@ const showHeaderOverrideConfig = computed(() =>
 const showUpstreamBillingProbeConfig = computed(() =>
   !isSparkShadowAccount.value &&
   props.account?.type === 'apikey' &&
-  props.account?.platform !== 'typesafe'
+  props.account?.platform !== 'typesafe' &&
+  !getAdditionalProvider(props.account?.platform)
 )
 const upstreamBillingProbeStatus = computed(() => props.account?.extra?.upstream_billing_probe?.status)
 const showGrokMediaEligibilityConfig = computed(() =>
@@ -4965,6 +4974,8 @@ const defaultBaseUrl = computed(() => {
   if (props.account?.platform === 'deepseek') return 'https://api.deepseek.com/v1'
   if (props.account?.platform === 'minimax') return 'https://api.minimaxi.com/v1'
   if (props.account?.platform === 'typesafe') return 'https://api.typesafe.ai'
+  const provider = getAdditionalProvider(props.account?.platform)
+  if (provider) return provider.baseURL
   return 'https://api.anthropic.com'
 })
 
@@ -5921,7 +5932,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
                 : newAccount.platform === 'typesafe'
                   ? 'https://api.typesafe.ai'
             : 'https://api.anthropic.com'
-    editBaseUrl.value = (credentials.base_url as string) || platformDefaultUrl
+    editBaseUrl.value = (credentials.base_url as string) || getAdditionalProvider(newAccount.platform)?.baseURL || platformDefaultUrl
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
@@ -6816,6 +6827,13 @@ const handleSubmit = async () => {
         }
         newCredentials.gemini_explicit_cache_enabled = geminiCacheEnabled.value
         newCredentials.gemini_explicit_cache_max_ttl_seconds = geminiCacheTTL.value
+      }
+      if (props.account.platform === 'command_code') {
+        if (!validOpenCodeRules(openCodeRules.value)) {
+          appStore.showError(t('admin.accounts.openCode.invalidRules'))
+          return
+        }
+        newCredentials.protocol_rules = openCodeRules.value
       }
       if (isCNProvider.value && cnApiMode.value === 'adaptive') {
         newCredentials.base_url = (adaptiveBaseUrls.value.chat_completions || cnAdaptiveProtocolOptions.value[0]?.url || newBaseUrl).trim()

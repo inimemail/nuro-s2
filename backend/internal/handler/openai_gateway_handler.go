@@ -142,8 +142,8 @@ func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping servi
 	return billingModel
 }
 
-func resolveOpenAIMessagesDispatchMappedModel(apiKey *service.APIKey, requestedModel string) string {
-	if apiKey == nil || apiKey.Group == nil {
+func resolveOpenAIMessagesDispatchMappedModel(ctx context.Context, apiKey *service.APIKey, requestedModel string) string {
+	if apiKey == nil || apiKey.Group == nil || service.IsAdditionalAPIKeyProvider(openAICompatibleRequestPlatform(ctx, apiKey)) {
 		return ""
 	}
 	return strings.TrimSpace(apiKey.Group.ResolveMessagesDispatchModel(requestedModel))
@@ -158,7 +158,7 @@ func openAICompatibleRequestPlatform(ctx context.Context, apiKey *service.APIKey
 	}
 	if apiKey != nil && apiKey.Group != nil {
 		switch apiKey.Group.Platform {
-		case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax:
+		case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformCommandCode, service.PlatformCline:
 			return apiKey.Group.Platform
 		}
 	}
@@ -176,12 +176,12 @@ func allowOpenAICompatibleMessagesDispatch(c *gin.Context, apiKey *service.APIKe
 	// Provider-native Messages routes are enabled by the platform contract;
 	// unlike OpenAI/Grok's configurable dispatch, CN groups do not expose this
 	// mapping switch in the admin UI and are sanitized to false on persistence.
-	if platform == service.PlatformGrok || service.IsCNProvider(platform) {
+	if platform == service.PlatformGrok || service.IsCNProvider(platform) || service.IsAdditionalAPIKeyProvider(platform) {
 		return true
 	}
 	if platform == service.PlatformComposite && c != nil && c.Request != nil {
 		if resolved, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok &&
-			(resolved == service.PlatformGrok || service.IsCNProvider(resolved)) {
+			(resolved == service.PlatformGrok || service.IsCNProvider(resolved) || service.IsAdditionalAPIKeyProvider(resolved)) {
 			return true
 		}
 	}
@@ -536,6 +536,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 	// The body passed JSON validation. The Codex normalizers preserve validity.
+	routingModel := service.AdditionalProviderRoutingModel(c.Request.Context(), requestPlatform, reqModel)
 	imageIntent := service.IsExplicitImageGenerationIntentForValidJSON("/v1/responses", reqModel, body)
 	if imageIntent && !service.GroupAllowsImageGenerationForRequest(c.Request.Context(), apiKey.Group, "/v1/responses", reqModel, body) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
@@ -673,8 +674,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.handleFailoverExhausted(c, failoverErr, streamStarted)
 			return false
 		}
-		if !failoverErr.SkipSchedulePenalty {
-			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+		if !failoverErr.SkipSchedulePenalty && !service.IsAdditionalProviderQuotaFailure(account, failoverErr) {
+			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 		}
 		h.gatewayService.HandleOpenAIAccountFailoverSwitch(requestCtx, apiKey.GroupID, sessionHash, account, failoverErr)
 		if !openAIExecutionAllowsAccountSwitch(account, failoverErr) {
@@ -743,7 +744,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				subject.Concurrency,
 				previousResponseID,
 				sessionHash,
-				reqModel,
+				routingModel,
 				excludedAccountIDs,
 				service.OpenAIUpstreamTransportAny,
 				requiredCapability,
@@ -775,7 +776,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					requestCtx,
 					apiKey.GroupID,
 					sameAccountRetryAccountID,
-					reqModel,
+					routingModel,
 					excludedAccountIDs,
 					service.OpenAIUpstreamTransportAny,
 					requiredCapability,
@@ -789,7 +790,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					apiKey.GroupID,
 					previousResponseID,
 					sessionHash,
-					reqModel,
+					routingModel,
 					excludedAccountIDs,
 					service.OpenAIUpstreamTransportAny,
 					requiredCapability,
@@ -828,7 +829,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", message, streamStarted)
 					return
 				}
-				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+				cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -843,7 +844,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
-			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
+			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
@@ -1028,7 +1029,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					continue
 				}
 				if !healthProbe && service.GetOpsCyberPolicy(c) == nil {
-					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
@@ -1078,12 +1079,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if !healthProbe {
 				switch {
 				case successfulOutcome:
-					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, true, result.FirstTokenMs)
+					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, true, result.FirstTokenMs)
 				case neutralOutcome:
 					// Client disconnect and incomplete/cancelled terminal states are
 					// billable when usage exists, but are not account-health samples.
 				default:
-					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
+					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 			}
 			if !successfulOutcome && !openAIEdgeUsageIsBillable(result.Usage) && service.GetOpsCyberPolicy(c) == nil {
@@ -1095,7 +1096,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		} else {
 			if !healthProbe {
-				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, true, nil)
+				h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, true, nil)
 				if sessionHash != "" && apiKey.Group != nil && service.IsAdaptiveHealthSchedulingStrategy(apiKey.Group.AccountSchedulingStrategy) {
 					_ = h.gatewayService.BindStickySession(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID)
 				}
@@ -1428,7 +1429,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 	reqModel := modelResult.String()
 	routingModel := service.NormalizeOpenAICompatRequestedModel(reqModel)
-	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(apiKey, reqModel)
+	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c.Request.Context(), apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
 
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
@@ -1452,6 +1453,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	routingModel = service.AdditionalProviderRoutingModel(c.Request.Context(), requestPlatform, routingModel)
 	c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), requestPlatform))
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
@@ -1523,7 +1525,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if failoverClientGone(c) {
 			return false
 		}
-		h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
+		if !service.IsAdditionalProviderQuotaFailure(account, failoverErr) {
+			h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
+		}
 		h.gatewayService.HandleOpenAIAccountFailoverSwitch(c.Request.Context(), apiKey.GroupID, sessionHash, account, failoverErr)
 		if !openAIExecutionAllowsAccountSwitch(account, failoverErr) {
 			h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)

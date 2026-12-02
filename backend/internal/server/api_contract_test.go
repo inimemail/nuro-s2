@@ -1384,7 +1384,7 @@ func applyCurrentContractAdditions(name string, expected any) {
 		}
 		quotas, ok := settings["default_platform_quotas"].(map[string]any)
 		if ok {
-			for _, platform := range []string{"deepseek", "kimi", "zhipu", "minimax", "opencode_go", "typesafe"} {
+			for _, platform := range []string{"deepseek", "kimi", "zhipu", "minimax", "opencode_go", "typesafe", "command_code", "cline"} {
 				quotas[platform] = map[string]any{"daily": nil, "weekly": nil, "monthly": nil}
 			}
 		}

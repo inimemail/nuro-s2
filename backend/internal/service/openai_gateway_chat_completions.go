@@ -130,6 +130,22 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
 	beginUpstreamResponseModelObservation(c)
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+		requested := gjson.GetBytes(body, "model").String()
+		account = account.forAdditionalProviderForward(ctx, requested)
+		model := resolveOpenAIForwardModel(account, requested, defaultMappedModel)
+		switch account.additionalProviderProtocol(model, APIProtocolChatCompletions) {
+		case APIProtocolAnthropic:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
+			return s.forwardChatCompletionsViaNativeAnthropic(ctx, c, account, body, defaultMappedModel)
+		case APIProtocolChatCompletions:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
+			return s.forwardAsCompatibleRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+		case APIProtocolResponses:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+		}
+	}
 	if account.IsOpenCodeGo() {
 		model := resolveOpenAIForwardModel(account, gjson.GetBytes(body, "model").String(), defaultMappedModel)
 		if err := validateStandardOpenCodeZenModel(account, model); err != nil {
@@ -165,7 +181,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	}
 	// APIKey auto/unknown goes raw chat completions so a real user request does
 	// not pay an extra /responses 404/405 RTT before fallback.
-	if account.Type == AccountTypeAPIKey && !account.IsOpenCodeGo() && !shouldForwardAPIKeyChatViaResponses(account) {
+	if account.Type == AccountTypeAPIKey && !account.IsOpenCodeGo() && !IsAdditionalAPIKeyProvider(account.Platform) && !shouldForwardAPIKeyChatViaResponses(account) {
 		return s.forwardAsCompatibleRawChatCompletions(ctx, c, account, body, defaultMappedModel)
 	}
 	attempt := newOpenAIUpstreamAttempt()

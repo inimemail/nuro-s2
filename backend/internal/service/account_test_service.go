@@ -223,6 +223,30 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if account.IsTypeSafe() {
 		return s.testTypeSafeAccountConnection(c, account, modelID, prompt)
 	}
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		c.Request = c.Request.WithContext(WithHTTPUpstreamRedirectsDisabled(ctx))
+		if strings.TrimSpace(modelID) == "" {
+			modelID = "deepseek/deepseek-v4-flash"
+			if account.Platform == PlatformCline && account.getExtraString("cline_plan") == "ClinePass" &&
+				!account.isRateLimitActiveForKey(clinePassRateLimitKey) {
+				modelID = "cline-pass/glm-5.3-flash"
+			}
+		}
+		switch account.additionalProviderProtocol(account.GetMappedModel(modelID), APIProtocolChatCompletions) {
+		case APIProtocolAnthropic:
+			clone := *account
+			clone.Credentials = cloneAccountCredentials(account.Credentials)
+			clone.Credentials["base_url"] = account.GetAnthropicProtocolBaseURL()
+			return s.testClaudeAccountConnection(c, &clone, modelID)
+		case APIProtocolResponses:
+			return s.testCNProviderResponsesConnection(c, account, modelID, prompt)
+		}
+		baseURL, err := s.validateUpstreamBaseURL(account.GetOpenAIBaseURL())
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Invalid provider base URL")
+		}
+		return s.testOpenAIChatCompletionsConnection(c, account, account.GetMappedModel(modelID), prompt, baseURL, account.additionalProviderAPIKey())
+	}
 	if account.IsCNProvider() {
 		protocol := account.GetAPIProtocol()
 		if account.IsOpenCodeGo() {
@@ -367,7 +391,11 @@ func (s *AccountTestService) testCNProviderResponsesConnection(c *gin.Context, a
 	// OpenAI capability marker. CN accounts use their own protocol marker, so
 	// preserve the actual endpoint while explicitly selecting the same path.
 	clone.Extra[openai_compat.ExtraKeyResponsesSupported] = true
-	clone.Credentials["base_url"] = buildOpenAIResponsesURLForPlatform(account.Platform, account.GetCNProtocolBaseURL(APIProtocolResponses))
+	baseURL := account.GetCNProtocolBaseURL(APIProtocolResponses)
+	if account.Platform == PlatformCommandCode {
+		baseURL = account.additionalProviderBaseURL(APIProtocolResponses)
+	}
+	clone.Credentials["base_url"] = buildOpenAIResponsesURLForPlatform(account.Platform, baseURL)
 	return s.testOpenAIAccountConnection(c, &clone, modelID, prompt, AccountTestModeDefault)
 }
 
@@ -432,7 +460,10 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 		}
-		apiURL = strings.TrimSuffix(normalizedBaseURL, "/") + "/v1/messages?beta=true"
+		apiURL = strings.TrimSuffix(normalizedBaseURL, "/") + "/v1/messages"
+		if account.Platform != PlatformCommandCode {
+			apiURL += "?beta=true"
+		}
 	} else {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Unsupported account type: %s", account.Type))
 	}
@@ -497,7 +528,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && account.Platform != PlatformCommandCode {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 

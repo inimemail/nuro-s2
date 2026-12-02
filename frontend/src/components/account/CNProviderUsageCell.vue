@@ -1,16 +1,17 @@
 <template>
   <div v-if="eligible" class="mt-1 w-40 max-w-full space-y-1.5 rounded-lg border border-gray-100 bg-gray-50/60 p-2 text-[10px] dark:border-dark-700 dark:bg-dark-800/60" :aria-busy="loading">
     <div class="flex items-center justify-between gap-2 text-gray-500 dark:text-gray-400">
-      <span class="flex min-w-0 items-center gap-1 font-medium"><Icon name="chart" size="xs" /><span class="truncate">{{ account.platform }}</span></span>
+      <span class="flex min-w-0 items-center gap-1 font-medium"><Icon name="chart" size="xs" /><span class="truncate">{{ getAdditionalProvider(account.platform)?.label ?? account.platform }}</span></span>
       <button type="button" class="rounded p-0.5 text-primary-600 transition hover:bg-primary-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 disabled:opacity-50 dark:text-primary-400 dark:hover:bg-dark-700" :disabled="loading" :aria-label="t('quotaDisplay.refresh')" :title="t('quotaDisplay.refresh')" @click="refresh(true)">
         <Icon name="refresh" size="xs" :class="{ 'animate-spin motion-reduce:animate-none': loading }" />
       </button>
     </div>
+    <p v-if="additionalProvider && plan" class="truncate font-medium text-gray-600 dark:text-gray-300">{{ plan }}</p>
     <template v-if="isCodingPlan">
       <QuotaUsageBar v-for="tier in quotaTiers" :key="tier.window" :label="tier.window === '5h' ? '5h' : tier.window === 'weekly' ? '7d' : '1mo'" :value="tier.used_percent" :reset-at="tier.reset_at" />
-      <span v-if="!quotaTiers.length" class="text-gray-400">{{ t('quotaDisplay.unknown') }} · —</span>
+      <span v-if="!quotaTiers.length && !additionalProvider" class="text-gray-400">{{ t('quotaDisplay.unknown') }} · —</span>
     </template>
-    <div v-else class="flex items-center justify-between gap-2">
+    <div v-if="!isCodingPlan || additionalProvider" class="flex items-center justify-between gap-2">
       <span class="text-gray-400">{{ balance?.currency || 'USD' }}</span>
       <span class="font-medium tabular-nums" :class="balance?.available === false ? 'text-red-500' : 'text-gray-600 dark:text-gray-300'">{{ balance ? balance.balance.toFixed(2) : '—' }}</span>
     </div>
@@ -20,6 +21,7 @@
 </template>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { getAdditionalProvider, supportsAdditionalProviderUsage } from '@/utils/additionalProviders'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import QuotaUsageBar from './QuotaUsageBar.vue'
@@ -31,6 +33,7 @@ import type { CNProviderBalanceResult, CNProviderQuotaTier } from '@/api/admin/a
 const props = defineProps<{ account: Account }>()
 const { t } = useI18n()
 const quotaTiers = ref<CNProviderQuotaTier[]>([])
+const plan = ref('')
 const balance = ref<CNProviderBalanceResult | null>(null)
 const loading = ref(false)
 const probeError = ref('')
@@ -41,7 +44,16 @@ let successAt = 0
 let failedAt = 0
 let loadedSnapshot = ''
 const baseURL = computed(() => String(props.account.credentials?.base_url || '').trim().replace(/\/$/, ''))
+const additionalProvider = computed(() => getAdditionalProvider(props.account.platform))
+const usageBaseURL = computed(() => {
+  const overrides = props.account.credentials?.api_base_urls as Record<string, unknown> | undefined
+  if (props.account.platform === 'command_code' && typeof overrides?.chat_completions === 'string') {
+    return overrides.chat_completions.trim() || baseURL.value
+  }
+  return baseURL.value
+})
 const isCodingPlan = computed(() => {
+  if (additionalProvider.value) return true
   if (props.account.platform === 'opencode_go') return (props.account.credentials?.account_mode ?? props.account.extra?.account_mode) !== 'zen'
   if (!['kimi', 'zhipu', 'minimax'].includes(props.account.platform)) return false
   // Match GetCNBillingMode: an explicit local mode overrides legacy credentials.
@@ -49,7 +61,9 @@ const isCodingPlan = computed(() => {
   if (mode === 'payg' || mode === 'coding_plan') return mode === 'coding_plan'
   return ['coding', 'coding_plan'].includes(String(props.account.credentials?.account_mode ?? '').trim())
 })
-const eligible = computed(() => ['kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go'].includes(props.account.platform) && props.account.type === 'apikey' && !['https://ollama.com', 'https://ollama.com/v1'].includes(baseURL.value.toLowerCase()) && (!['minimax', 'opencode_go'].includes(props.account.platform) || isCodingPlan.value))
+const eligible = computed(() => additionalProvider.value
+  ? props.account.type === 'apikey' && supportsAdditionalProviderUsage(props.account.platform, usageBaseURL.value)
+  : ['kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go'].includes(props.account.platform) && props.account.type === 'apikey' && !['https://ollama.com', 'https://ollama.com/v1'].includes(baseURL.value.toLowerCase()) && (!['minimax', 'opencode_go'].includes(props.account.platform) || isCodingPlan.value))
 const identity = computed(() => {
   const a = props.account, c = a.credentials || {}, e = a.extra || {}
   return JSON.stringify([a.id, a.platform, a.type, c.api_key, baseURL.value, c.account_mode, e.account_mode,
@@ -58,18 +72,20 @@ const identity = computed(() => {
 })
 const snapshot = computed(() => {
   const p = props.account.platform, e = props.account.extra || {}
-  return JSON.stringify(['5h', 'weekly', 'monthly'].flatMap(w => [e[`${p}_${w}_used_percent`], e[`${p}_${w}_reset_at`]]).concat([e[`${p}_balance`], e[`${p}_balance_currency`], e[`${p}_balance_available`]]))
+  return JSON.stringify(['5h', 'weekly', 'monthly'].flatMap(w => [e[`${p}_${w}_used_percent`], e[`${p}_${w}_reset_at`]]).concat([e[`${p}_balance`], e[`${p}_balance_currency`], e[`${p}_balance_available`], e[`${p}_plan`]]))
 })
 function loadSnapshot() {
   loadedSnapshot = snapshot.value
   if (!eligible.value) return
   const provider = props.account.platform, extra = props.account.extra || {}
+  plan.value = String(extra[`${provider}_plan`] || '')
   if (isCodingPlan.value) {
     quotaTiers.value = (['5h', 'weekly', 'monthly'] as const).flatMap(window => {
       const n = finiteQuotaNumber(extra[`${provider}_${window}_used_percent`])
       return n === null ? [] : [{ window, used_percent: n, reset_at: String(extra[`${provider}_${window}_reset_at`] || '') }]
     })
-  } else {
+  }
+  if (!isCodingPlan.value || additionalProvider.value) {
     const n = finiteQuotaNumber(extra[`${provider}_balance`])
     balance.value = n === null ? null : { provider, success: true, balance: n, currency: String(extra[`${provider}_balance_currency`] || 'USD'), available: extra[`${provider}_balance_available`] !== false }
   }
@@ -87,8 +103,14 @@ async function refresh(force = false) {
     const result = quota ? await adminAPI.accounts.getCNProviderQuota(id, { signal: request.signal }) : await adminAPI.accounts.getCNProviderBalance(id, { signal: request.signal })
     if (current !== generation || request.signal.aborted) return
     if (!result.success) throw new Error(result.error || t('quotaDisplay.failed'))
-    if ('tiers' in result && quota) {
-      quotaTiers.value = (result.tiers || []).filter(tier => ['5h', 'weekly', 'monthly'].includes(tier.window) && finiteQuotaNumber(tier.used_percent) !== null)
+    if (quota) {
+      const usage = result as Awaited<ReturnType<typeof adminAPI.accounts.getCNProviderQuota>>
+      plan.value = usage.plan_level || ''
+      if (usage.balance?.success) {
+        const amount = finiteQuotaNumber(usage.balance.balance)
+        if (amount !== null) balance.value = { ...usage.balance, balance: amount }
+      }
+      quotaTiers.value = (usage.tiers || []).filter(tier => ['5h', 'weekly', 'monthly'].includes(tier.window) && finiteQuotaNumber(tier.used_percent) !== null)
     } else if (!quota && 'balance' in result && finiteQuotaNumber(result.balance) !== null) {
       balance.value = { ...result, balance: finiteQuotaNumber(result.balance)! }
     } else throw new Error(t('quotaDisplay.unknown'))
@@ -110,6 +132,7 @@ watch(identity, () => {
   controller = null
   loading.value = false
   quotaTiers.value = []
+  plan.value = ''
   balance.value = null
   fetchedAt.value = ''
   probeError.value = ''

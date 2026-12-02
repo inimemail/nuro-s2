@@ -19,6 +19,9 @@ func resolveOpenAIForwardModel(account *Account, requestedModel, messagesDispatc
 		return requestedModel
 	}
 
+	if account.additionalProviderRoutedModel != "" {
+		return account.GetMappedModel(account.additionalProviderRoutedModel)
+	}
 	mappedModel, matched := account.ResolveMappedModel(requestedModel)
 	if !matched && useMessagesDispatchModel {
 		return messagesDispatchMappedModel

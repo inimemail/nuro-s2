@@ -131,6 +131,13 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("clone extra: %w", err)
 	}
+	if IsAdditionalAPIKeyProvider(source.Platform) {
+		for name := range extra {
+			if strings.HasPrefix(name, source.Platform+"_") {
+				delete(extra, name)
+			}
+		}
+	}
 	if err := NormalizeHeaderOverrideCredentials(credentials); err != nil {
 		return nil, err
 	}

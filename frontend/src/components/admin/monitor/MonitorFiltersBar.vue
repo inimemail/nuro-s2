@@ -104,6 +104,8 @@ const providerFilterOptions = computed(() => [
   { value: PROVIDER_ZHIPU, label: t('monitorCommon.providers.zhipu') },
   { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
   { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
+  { value: 'command_code', label: 'Command Code' },
+  { value: 'cline', label: 'Cline' },
 ])
 
 const enabledFilterOptions = computed(() => [

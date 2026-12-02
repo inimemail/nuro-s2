@@ -59,6 +59,8 @@ import { useI18n } from 'vue-i18n'
 import type { AccountPlatform, AccountType } from '@/types'
 import PlatformIcon from './PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { getAdditionalProvider } from '@/utils/additionalProviders'
+import { platformBadgeLightClass } from '@/utils/platformColors'
 
 const { t } = useI18n()
 
@@ -83,6 +85,8 @@ const platformLabel = computed(() => {
   if (props.platform === 'minimax') return 'MiniMax'
   if (props.platform === 'opencode_go') return 'OpenCode'
   if (props.platform === 'typesafe') return 'TypeSafe'
+  if (props.platform === 'command_code') return 'Command Code'
+  if (props.platform === 'cline') return 'Cline'
   return 'Gemini'
 })
 
@@ -128,6 +132,7 @@ const planLabel = computed(() => {
 })
 
 const platformClass = computed(() => {
+  if (getAdditionalProvider(props.platform)) return platformBadgeLightClass(props.platform)
   if (props.platform === 'anthropic') {
     return 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
   }
@@ -162,6 +167,7 @@ const platformClass = computed(() => {
 })
 
 const typeClass = computed(() => {
+  if (getAdditionalProvider(props.platform)) return platformBadgeLightClass(props.platform)
   if (props.platform === 'anthropic') {
     return 'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400'
   }

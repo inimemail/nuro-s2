@@ -239,6 +239,7 @@ import { getPlatformTextClass } from '@/components/admin/channel/types'
 import MonitorKeyPickerDialog from '@/components/admin/monitor/MonitorKeyPickerDialog.vue'
 import MonitorAdvancedRequestConfig from '@/components/admin/monitor/MonitorAdvancedRequestConfig.vue'
 import ProviderIcon from '@/components/user/monitor/ProviderIcon.vue'
+import { getAdditionalProvider } from '@/utils/additionalProviders'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import {
   PROVIDER_OPENAI,
@@ -449,6 +450,8 @@ const providerOptions = computed<ProviderOption[]>(() => [
   { value: PROVIDER_ZHIPU, label: t('monitorCommon.providers.zhipu') },
   { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
   { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
+  { value: 'command_code', label: 'Command Code' },
+  { value: 'cline', label: 'Cline' },
 ])
 
 const checkModeOptions = computed(() => [
@@ -527,6 +530,8 @@ watch(() => [props.show, form.provider, form.check_mode] as const, ([show]) => {
 function selectProvider(provider: Provider) {
   if (form.provider === provider) return
   const previousProvider = form.provider
+  const previousAdditionalProvider = getAdditionalProvider(previousProvider)
+  const nextAdditionalProvider = getAdditionalProvider(provider)
   const clearGrokEndpoint = previousProvider === PROVIDER_GROK && form.endpoint === DEFAULT_GROK_ENDPOINT
   const clearGrokModel = previousProvider === PROVIDER_GROK && form.primary_model === DEFAULT_GROK_MODEL
 	const defaults: Partial<Record<Provider, string>> = {
@@ -538,6 +543,9 @@ function selectProvider(provider: Provider) {
   form.account_id = null
   pinnedAccount.value = null
   accountHydrationFailed.value = false
+  if (previousAdditionalProvider && form.endpoint === `https://${previousAdditionalProvider.host}`) form.endpoint = ''
+  if (clearGrokEndpoint) form.endpoint = ''
+  if (clearGrokModel) form.primary_model = ''
   if (provider === PROVIDER_ANTIGRAVITY) form.check_mode = CHECK_MODE_QUOTA
   if (previousProvider === PROVIDER_ANTIGRAVITY && provider !== PROVIDER_ANTIGRAVITY) form.check_mode = CHECK_MODE_PROBE
   if (provider === PROVIDER_GROK) {
@@ -545,8 +553,10 @@ function selectProvider(provider: Provider) {
     if (!form.primary_model.trim()) form.primary_model = DEFAULT_GROK_MODEL
     return
   }
-  if (clearGrokEndpoint) form.endpoint = ''
-  if (clearGrokModel) form.primary_model = ''
+
+  if (nextAdditionalProvider && (!form.endpoint.trim() || form.endpoint === defaults[previousProvider])) {
+    form.endpoint = `https://${nextAdditionalProvider.host}`
+  }
 	if (defaults[provider] && !form.endpoint.trim()) form.endpoint = defaults[provider] || ''
 }
 

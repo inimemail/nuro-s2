@@ -62,6 +62,22 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}
 	}
 
+	if IsAdditionalAPIKeyProvider(account.Platform) {
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+		requested := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		account = account.forAdditionalProviderForward(ctx, requested)
+		model := resolveOpenAIForwardModel(account, requested, defaultMappedModel)
+		switch account.additionalProviderProtocol(model, APIProtocolAnthropic) {
+		case APIProtocolAnthropic:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
+			return s.forwardAnthropicViaNativeAnthropicEndpoint(ctx, c, account, body, defaultMappedModel)
+		case APIProtocolChatCompletions:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
+			return s.forwardAnthropicViaRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+		case APIProtocolResponses:
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+		}
+	}
 	if account.IsOpenCodeGo() {
 		model := resolveOpenAIForwardModel(account, gjson.GetBytes(body, "model").String(), defaultMappedModel)
 		if err := validateStandardOpenCodeZenModel(account, model); err != nil {

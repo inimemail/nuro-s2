@@ -45,7 +45,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		c.Data(http.StatusOK, "application/json", body)
 		return
 	}
-	if apiKey.Group.Platform != service.PlatformOpenAI {
+	if apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformCommandCode {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Models manifest is not available for this group")
 		return
 	}

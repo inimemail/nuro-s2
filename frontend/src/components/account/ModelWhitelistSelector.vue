@@ -96,7 +96,7 @@
         @click="fillRelated"
         class="rounded-lg border border-blue-200 px-3 py-1.5 text-sm text-blue-600 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-900/30"
       >
-        {{ t('admin.accounts.fillRelatedModels') }}
+        {{ t(normalizedPlatforms.length === 1 && getAdditionalProvider(normalizedPlatforms[0]) ? 'admin.accounts.additionalProviders.addSuggestedModels' : 'admin.accounts.fillRelatedModels') }}
       </button>
       <button
         v-if="canSyncUpstream"
@@ -149,6 +149,7 @@
 
 <script setup lang="ts">
 import { extractSafeApiErrorMessage, isApiRequestCancelled } from '@/utils/apiError'
+import { getAdditionalProvider } from '@/utils/additionalProviders'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -204,7 +205,7 @@ const normalizedPlatforms = computed(() => {
   )
 })
 
-const upstreamSyncPlatforms = new Set(['anthropic', 'openai', 'gemini', 'antigravity'])
+const upstreamSyncPlatforms = new Set(['anthropic', 'openai', 'gemini', 'antigravity', 'command_code', 'cline'])
 const canSyncUpstream = computed(() => {
   if (props.accountId) {
     if (normalizedPlatforms.value.length === 0) return true

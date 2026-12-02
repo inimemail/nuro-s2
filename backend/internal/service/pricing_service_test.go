@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -485,16 +486,20 @@ func TestPricingService_Gemini4ArgonThinkingTiersUseBasePricing(t *testing.T) {
 func TestBillingService_Gemini4ArgonFallbacksAreBillable(t *testing.T) {
 	svc := NewBillingService(&config.Config{}, nil)
 	tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000}
+	argonInput, argonOutput, argonRead := 2.0, 10.0, 0.1
+	if !time.Now().Before(geminiArgonLaunchOfferEnd) {
+		argonInput, argonOutput, argonRead = 4.0, 20.0, 0.2
+	}
 
 	for _, tc := range []struct {
 		model               string
 		input, output, read float64
 	}{
-		{"gemini-4-argon", 2, 10, 0.1},
-		{"gemini-4-argon-high", 2, 10, 0.1},
-		{"gemini-4-argon-low", 2, 10, 0.1},
-		{"gemini-4-argon-medium", 2, 10, 0.1},
-		{"models/gemini-4-argon", 2, 10, 0.1},
+		{"gemini-4-argon", argonInput, argonOutput, argonRead},
+		{"gemini-4-argon-high", argonInput, argonOutput, argonRead},
+		{"gemini-4-argon-low", argonInput, argonOutput, argonRead},
+		{"gemini-4-argon-medium", argonInput, argonOutput, argonRead},
+		{"models/gemini-4-argon", argonInput, argonOutput, argonRead},
 		{"gemini-4-argon-cyber-permissive", 4, 20, 0.2},
 		{"gemini-4-argon-cyber", 4, 20, 0.2},
 		{"publishers/google/models/gemini-4-argon-cyber-permissive", 4, 20, 0.2},

@@ -223,7 +223,11 @@ func (s *OpenAIGatewayService) SelectCodexModelsManifestAccountWithExclusions(ct
 		excluded = make(map[int64]struct{})
 	}
 	for {
-		account, err := s.SelectAccountForModelWithExclusions(ctx, groupID, "", "", excluded)
+		platform := PlatformOpenAI
+		if group, ok := groupFromRoutingContext(ctx); ok && group != nil && group.Platform == PlatformCommandCode {
+			platform = PlatformCommandCode
+		}
+		account, err := s.selectAccountForModelWithExclusions(s.withOpenAIQuotaAutoPauseContext(ctx), groupID, "", "", excluded, false, 0, "", "", platform)
 		if err != nil {
 			return nil, err
 		}
@@ -248,6 +252,8 @@ func (s *OpenAIGatewayService) codexModelsManifestAccountUsable(ctx context.Cont
 	switch {
 	case credAccount.IsOpenAIOAuthLike():
 		return credAccount.IsOpenAIAgentIdentity() || strings.TrimSpace(credAccount.GetOpenAIAccessToken()) != ""
+	case credAccount.Platform == PlatformCommandCode:
+		return credAccount.additionalProviderAPIKey() != "" && credAccount.additionalProviderOfficialHost() != ""
 	case credAccount.IsOpenAIApiKey():
 		baseURL := strings.TrimSpace(credAccount.GetCredential("base_url"))
 		return strings.TrimSpace(credAccount.GetOpenAIApiKey()) != "" &&
@@ -330,6 +336,17 @@ func (s *OpenAIGatewayService) fetchRawCodexModelsManifest(ctx context.Context, 
 		if authToken == "" && !credAccount.IsOpenAIAgentIdentity() {
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_TOKEN_MISSING", "account has no Codex backend access token")
 		}
+	case credAccount.Platform == PlatformCommandCode && credAccount.additionalProviderOfficialHost() != "":
+		authToken = credAccount.additionalProviderAPIKey()
+		if authToken == "" {
+			return nil, infraerrors.BadRequest("PROVIDER_API_KEY_REQUIRED", "Command Code account requires an API key")
+		}
+		requestEndpoint, err = s.validateUpstreamBaseURL(credAccount.GetOpenAIBaseURL())
+		if err != nil {
+			return nil, err
+		}
+		useAPIKeyUpstream = true
+		appendModelsPath = true
 	case credAccount.IsOpenAIApiKey():
 		baseURL := strings.TrimSpace(credAccount.GetCredential("base_url"))
 		if baseURL == "" || isOfficialOpenAIModelsBaseURL(baseURL) {
@@ -823,7 +840,7 @@ func applyAccountImageInputCatalog(body []byte, endpoint string, account *Accoun
 	official := err == nil && u.Scheme == "https" && u.User == nil &&
 		strings.EqualFold(u.Hostname(), "api.commandcode.ai") && (u.Port() == "" || u.Port() == "443")
 	var declared map[string]struct{}
-	if account != nil && account.IsOpenAIApiKey() {
+	if account != nil && (account.IsOpenAIApiKey() || account.Platform == PlatformCommandCode) {
 		raw, _ := json.Marshal(account.Extra["image_input_models"])
 		var values []string
 		if json.Unmarshal(raw, &values) == nil && len(values) > 0 && len(values) <= 64 {

@@ -38,7 +38,7 @@ func isOpenAIAccount(account *Account) bool {
 }
 
 func isOpenAICompatibleSchedulingAccount(account *Account) bool {
-	return account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok || account.Platform == PlatformKimi || account.Platform == PlatformZhipu || account.Platform == PlatformDeepSeek || account.Platform == PlatformMiniMax || account.Platform == PlatformOpenCodeGo)
+	return account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok || account.Platform == PlatformKimi || account.Platform == PlatformZhipu || account.Platform == PlatformDeepSeek || account.Platform == PlatformMiniMax || account.Platform == PlatformOpenCodeGo || IsAdditionalAPIKeyProvider(account.Platform))
 }
 
 func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) bool {
@@ -55,6 +55,9 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 	if account != nil && account.IsPoolMode() {
+		if s != nil && s.rateLimitService != nil && IsAdditionalAPIKeyProvider(account.Platform) {
+			s.rateLimitService.handleAdditionalProviderLimit(stateCtx, account, statusCode, responseBody, requestedModel)
+		}
 		return false
 	}
 
@@ -926,7 +929,7 @@ func (s *OpenAIGatewayService) HandleOpenAIAccountFailoverSwitch(
 	failoverErr *UpstreamFailoverError,
 	requestedModel ...string,
 ) {
-	if s == nil || account == nil {
+	if s == nil || account == nil || IsAdditionalProviderQuotaFailure(account, failoverErr) {
 		return
 	}
 	if failoverErr != nil {

@@ -1239,7 +1239,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
-	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
+	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) || service.IsAdditionalAPIKeyProvider(platform) {
 		writeModelsList(c, platform, availableModels)
 		return
 	}
@@ -1277,7 +1277,17 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 // Model returns one model from the same group-scoped catalog as Models.
 func (h *GatewayHandler) Model(c *gin.Context) {
-	modelID := strings.TrimSpace(c.Param("model"))
+	modelPath := strings.TrimPrefix(c.Param("model"), "/")
+	// The catch-all handles provider-qualified IDs and preserves the canonical
+	// redirects for the collection and single-segment model URLs.
+	if strings.HasSuffix(c.Request.URL.Path, "/") && !strings.Contains(strings.TrimSuffix(modelPath, "/"), "/") {
+		target := *c.Request.URL
+		target.Path = strings.TrimSuffix(target.Path, "/")
+		target.RawPath = strings.TrimSuffix(target.RawPath, "/")
+		c.Redirect(http.StatusMovedPermanently, target.RequestURI())
+		return
+	}
+	modelID := strings.TrimSpace(modelPath)
 	if modelID == "" {
 		c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "model not found"}})
 		return
@@ -1291,6 +1301,10 @@ func (h *GatewayHandler) Model(c *gin.Context) {
 	}
 	if forced, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forced) != "" {
 		platform = forced
+	}
+	if strings.Contains(modelID, "/") && !service.IsAdditionalAPIKeyProvider(platform) {
+		c.String(http.StatusNotFound, "404 page not found")
+		return
 	}
 	models := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.CustomModelsListEnabled() {
@@ -1313,6 +1327,14 @@ func (h *GatewayHandler) Model(c *gin.Context) {
 }
 
 func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
+	if service.IsAdditionalAPIKeyProvider(platform) {
+		models := make([]openai.Model, 0, len(modelIDs))
+		for _, modelID := range modelIDs {
+			models = append(models, openai.Model{ID: modelID, Object: "model", OwnedBy: platform, Type: "model", DisplayName: modelID})
+		}
+		c.JSON(http.StatusOK, gin.H{"object": "list", "data": models})
+		return
+	}
 	if platform == service.PlatformGrok {
 		writeGrokModelsList(c, modelIDs)
 		return
@@ -1469,6 +1491,8 @@ func customModelsListAllowsModel(availablePatterns []string, model string) bool 
 
 func defaultModelIDsForPlatform(platform string) []string {
 	switch platform {
+	case service.PlatformCommandCode, service.PlatformCline:
+		return nil
 	case service.PlatformTypeSafe:
 		return []string{"jev-latest"}
 	case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo:

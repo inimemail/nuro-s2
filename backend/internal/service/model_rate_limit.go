@@ -35,7 +35,7 @@ func (a *Account) getRateLimitRemainingForKey(key string) time.Duration {
 }
 
 func (a *Account) isModelRateLimitedWithContext(ctx context.Context, requestedModel string) bool {
-	if a == nil || a.IsPoolMode() {
+	if a == nil || (a.IsPoolMode() && !IsAdditionalAPIKeyProvider(a.Platform)) {
 		return false
 	}
 	for _, key := range a.modelRateLimitKeysForRequest(ctx, requestedModel) {
@@ -53,7 +53,7 @@ func (a *Account) GetModelRateLimitRemainingTime(requestedModel string) time.Dur
 }
 
 func (a *Account) GetModelRateLimitRemainingTimeWithContext(ctx context.Context, requestedModel string) time.Duration {
-	if a == nil || a.IsPoolMode() {
+	if a == nil || (a.IsPoolMode() && !IsAdditionalAPIKeyProvider(a.Platform)) {
 		return 0
 	}
 	remaining := time.Duration(0)
@@ -81,6 +81,12 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 
 	keys := []string{modelKey}
 	switch a.Platform {
+	case PlatformCommandCode:
+		keys = append(keys, commandCodeWalletLimitKey)
+	case PlatformCline:
+		if wallet := clineWalletKey(modelKey); wallet != "" {
+			keys = append(keys, wallet)
+		}
 	case PlatformOpenAI:
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) &&
 			modelKey != openAIImageGenerationRateLimitKey {

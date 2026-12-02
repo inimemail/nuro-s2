@@ -12617,6 +12617,13 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	hasAnyMapping := false
 
 	for _, acc := range accounts {
+		if IsAdditionalAPIKeyProvider(acc.Platform) {
+			for _, model := range acc.AdditionalProviderModelIDs() {
+				modelSet[model] = struct{}{}
+			}
+			hasAnyMapping = true
+			continue
+		}
 		mapping := acc.GetModelMapping()
 		if acc.IsOpenAIPassthroughModelFilterEnabled() {
 			for _, model := range openai.DefaultModelIDs() {
@@ -12777,6 +12784,12 @@ func (s *GatewayService) GetCompositeCatalogModels(ctx context.Context, groupID 
 	seen := make(map[string]bool)
 	for _, account := range accounts {
 		if !includeSystemOne && account.Platform == PlatformTypeSafe {
+			continue
+		}
+		if IsAdditionalAPIKeyProvider(account.Platform) {
+			for _, model := range account.AdditionalProviderModelIDs() {
+				seen[model] = true
+			}
 			continue
 		}
 		mapping := account.GetModelMapping()

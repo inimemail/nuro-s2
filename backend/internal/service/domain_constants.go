@@ -49,6 +49,8 @@ const (
 	PlatformMiniMax     = domain.PlatformMiniMax
 	PlatformOpenCodeGo  = domain.PlatformOpenCodeGo
 	PlatformTypeSafe    = domain.PlatformTypeSafe
+	PlatformCommandCode = domain.PlatformCommandCode
+	PlatformCline       = domain.PlatformCline
 	// PlatformDeepseek is an internal compatibility spelling used by selected
 	// upstream adapters. Public/local code keeps PlatformDeepSeek canonical.
 	PlatformDeepseek  = PlatformDeepSeek
@@ -116,6 +118,8 @@ var AllowedQuotaPlatforms = []string{
 	PlatformMiniMax,
 	PlatformOpenCodeGo,
 	PlatformTypeSafe,
+	PlatformCommandCode,
+	PlatformCline,
 }
 
 // DefaultCNModelIDs returns a small stable catalog for domestic providers when
