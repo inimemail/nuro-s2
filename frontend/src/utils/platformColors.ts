@@ -5,7 +5,7 @@
  * instead of defining their own color mappings.
  */
 
-export type Platform = 'anthropic' | 'openai' | 'antigravity' | 'gemini' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline'
+export type Platform = 'anthropic' | 'openai' | 'antigravity' | 'gemini' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud'
 
 // ── Badge (bg + text + border, for inline badges with border) ───────
 const BADGE: Record<Platform, string> = {
@@ -21,6 +21,7 @@ const BADGE: Record<Platform, string> = {
   opencode_go: 'bg-sky-500/10 text-sky-600 border-sky-500/30 dark:text-sky-400',
   command_code: 'bg-indigo-500/10 text-indigo-600 border-indigo-500/30 dark:text-indigo-400',
   cline: 'bg-cyan-500/10 text-cyan-600 border-cyan-500/30 dark:text-cyan-400',
+  ollama_cloud: 'bg-violet-500/10 text-violet-600 border-violet-500/30 dark:text-violet-400',
   typesafe: 'bg-teal-500/10 text-teal-600 border-teal-500/30 dark:text-teal-400',
 }
 const BADGE_DEFAULT = 'bg-slate-500/10 text-slate-600 border-slate-500/30 dark:text-slate-400'
@@ -39,6 +40,7 @@ const BADGE_LIGHT: Record<Platform, string> = {
   opencode_go: 'bg-sky-500/10 text-sky-600 dark:bg-sky-500/10 dark:text-sky-300',
   command_code: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-300',
   cline: 'bg-cyan-500/10 text-cyan-600 dark:bg-cyan-500/10 dark:text-cyan-300',
+  ollama_cloud: 'bg-violet-500/10 text-violet-600 dark:bg-violet-500/10 dark:text-violet-300',
   typesafe: 'bg-teal-500/10 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300',
 }
 
@@ -56,6 +58,7 @@ const BORDER: Record<Platform, string> = {
   opencode_go: 'border-sky-500/20 dark:border-sky-500/20',
   command_code: 'border-indigo-500/20 dark:border-indigo-500/20',
   cline: 'border-cyan-500/20 dark:border-cyan-500/20',
+  ollama_cloud: 'border-violet-500/20 dark:border-violet-500/20',
   typesafe: 'border-teal-500/20 dark:border-teal-500/20',
 }
 const BORDER_DEFAULT = 'border-gray-200 dark:border-dark-700'
@@ -74,6 +77,7 @@ const ACCENT_BAR: Record<Platform, string> = {
   opencode_go: 'bg-gradient-to-r from-sky-400 to-sky-500',
   command_code: 'bg-gradient-to-r from-indigo-400 to-indigo-500',
   cline: 'bg-gradient-to-r from-cyan-400 to-cyan-500',
+  ollama_cloud: 'bg-gradient-to-r from-violet-400 to-violet-500',
   typesafe: 'bg-gradient-to-r from-teal-400 to-teal-500',
 }
 const ACCENT_BAR_DEFAULT = 'bg-gradient-to-r from-primary-400 to-primary-500'
@@ -92,6 +96,7 @@ const TEXT: Record<Platform, string> = {
   opencode_go: 'text-sky-600 dark:text-sky-400',
   command_code: 'text-indigo-600 dark:text-indigo-400',
   cline: 'text-cyan-600 dark:text-cyan-400',
+  ollama_cloud: 'text-violet-600 dark:text-violet-400',
   typesafe: 'text-teal-600 dark:text-teal-400',
 }
 const TEXT_DEFAULT = 'text-primary-600 dark:text-primary-400'
@@ -110,6 +115,7 @@ const ICON: Record<Platform, string> = {
   opencode_go: 'text-sky-500 dark:text-sky-400',
   command_code: 'text-indigo-500 dark:text-indigo-400',
   cline: 'text-cyan-500 dark:text-cyan-400',
+  ollama_cloud: 'text-violet-500 dark:text-violet-400',
   typesafe: 'text-teal-500 dark:text-teal-400',
 }
 const ICON_DEFAULT = 'text-primary-500 dark:text-primary-400'
@@ -128,6 +134,7 @@ const BUTTON: Record<Platform, string> = {
   opencode_go: 'bg-sky-600 text-white hover:bg-sky-700 active:bg-sky-800 dark:bg-sky-600/80 dark:hover:bg-sky-600',
   command_code: 'bg-indigo-600 text-white hover:bg-indigo-700 active:bg-indigo-800 dark:bg-indigo-600/80 dark:hover:bg-indigo-600',
   cline: 'bg-cyan-600 text-white hover:bg-cyan-700 active:bg-cyan-800 dark:bg-cyan-600/80 dark:hover:bg-cyan-600',
+  ollama_cloud: 'bg-violet-600 text-white hover:bg-violet-700 active:bg-violet-800 dark:bg-violet-600/80 dark:hover:bg-violet-600',
   typesafe: 'bg-teal-600 text-white hover:bg-teal-700 active:bg-teal-800 dark:bg-teal-600/80 dark:hover:bg-teal-600',
 }
 const BUTTON_DEFAULT = 'bg-primary-500 text-white hover:bg-primary-600 dark:bg-primary-600 dark:hover:bg-primary-500'
@@ -146,6 +153,7 @@ const DISCOUNT: Record<Platform, string> = {
   opencode_go: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
   command_code: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
   cline: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300',
+  ollama_cloud: 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300',
   typesafe: 'bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300',
 }
 const DISCOUNT_DEFAULT = 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
@@ -164,6 +172,7 @@ const GRADIENT: Record<Platform, string> = {
   opencode_go: 'from-sky-500 to-sky-600',
   command_code: 'from-indigo-500 to-indigo-600',
   cline: 'from-cyan-500 to-cyan-600',
+  ollama_cloud: 'from-violet-500 to-violet-600',
   typesafe: 'from-teal-500 to-teal-600',
 }
 const GRADIENT_DEFAULT = 'from-primary-500 to-primary-600'
@@ -182,6 +191,7 @@ const GRADIENT_TEXT: Record<Platform, string> = {
   opencode_go: 'text-sky-100',
   command_code: 'text-indigo-100',
   cline: 'text-cyan-100',
+  ollama_cloud: 'text-violet-100',
   typesafe: 'text-teal-100',
 }
 const GRADIENT_TEXT_DEFAULT = 'text-primary-100'
@@ -199,6 +209,7 @@ const GRADIENT_SUBTEXT: Record<Platform, string> = {
   opencode_go: 'text-sky-200',
   command_code: 'text-indigo-200',
   cline: 'text-cyan-200',
+  ollama_cloud: 'text-violet-200',
   typesafe: 'text-teal-200',
 }
 const GRADIENT_SUBTEXT_DEFAULT = 'text-primary-200'
@@ -206,7 +217,7 @@ const GRADIENT_SUBTEXT_DEFAULT = 'text-primary-200'
 // ── Public API ──────────────────────────────────────────────────────
 
 function isPlatform(p: string): p is Platform {
-  return p === 'anthropic' || p === 'openai' || p === 'antigravity' || p === 'gemini' || p === 'grok' || p === 'kimi' || p === 'zhipu' || p === 'deepseek' || p === 'minimax' || p === 'opencode_go' || p === 'typesafe' || p === 'command_code' || p === 'cline'
+  return p === 'anthropic' || p === 'openai' || p === 'antigravity' || p === 'gemini' || p === 'grok' || p === 'kimi' || p === 'zhipu' || p === 'deepseek' || p === 'minimax' || p === 'opencode_go' || p === 'typesafe' || p === 'command_code' || p === 'cline' || p === 'ollama_cloud'
 }
 
 export function platformBadgeClass(p: string): string {
@@ -267,6 +278,7 @@ export function platformLabel(p: string): string {
     case 'opencode_go': return 'OpenCode'
     case 'typesafe': return 'TypeSafe'
     case 'command_code': return 'Command Code'
+    case 'ollama_cloud': return 'Ollama Cloud'
     case 'cline': return 'Cline'
     default: return p || 'API'
   }

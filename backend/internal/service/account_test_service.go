@@ -227,6 +227,13 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		c.Request = c.Request.WithContext(WithHTTPUpstreamRedirectsDisabled(ctx))
 		if strings.TrimSpace(modelID) == "" {
 			modelID = "deepseek/deepseek-v4-flash"
+			if account.Platform == PlatformOllamaCloud {
+				models := account.AdditionalProviderModelIDs()
+				if len(models) == 0 {
+					return s.sendErrorAndEnd(c, "Configure an upstream model before testing")
+				}
+				modelID = models[0]
+			}
 			if account.Platform == PlatformCommandCode {
 				switch account.GetCredential("api_protocol") {
 				case APIProtocolAnthropic:
@@ -244,6 +251,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 				!account.isRateLimitActiveForKey(clinePassRateLimitKey) && account.IsModelSupported("cline-pass/glm-5.3-flash") {
 				modelID = "cline-pass/glm-5.3-flash"
 			}
+		}
+		if account.Platform == PlatformOllamaCloud && !account.IsModelSupported(modelID) {
+			return s.sendErrorAndEnd(c, "The requested model is unavailable")
 		}
 		switch account.additionalProviderProtocol(account.GetMappedModel(modelID), APIProtocolChatCompletions) {
 		case APIProtocolAnthropic:
@@ -405,7 +415,7 @@ func (s *AccountTestService) testCNProviderResponsesConnection(c *gin.Context, a
 	// preserve the actual endpoint while explicitly selecting the same path.
 	clone.Extra[openai_compat.ExtraKeyResponsesSupported] = true
 	baseURL := account.GetCNProtocolBaseURL(APIProtocolResponses)
-	if account.Platform == PlatformCommandCode {
+	if account.Platform == PlatformCommandCode || account.Platform == PlatformOllamaCloud {
 		baseURL = account.additionalProviderBaseURL(APIProtocolResponses)
 	}
 	clone.Credentials["base_url"] = buildOpenAIResponsesURLForPlatform(account.Platform, baseURL)

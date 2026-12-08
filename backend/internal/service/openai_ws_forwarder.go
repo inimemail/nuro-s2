@@ -3547,7 +3547,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 	forceHTTPBridgeForStrongIsolation := strongIsolationEnabled
 	if forceHTTPBridge || forceHTTPBridgeForStrongIsolation || s.shouldBridgeOpenAIWSHTTP(account, firstPayload.payloadBytes, firstPayload.previousResponseID) {
-		bridgeReason := "threshold"
+		bridgeThreshold, bridgeThresholdSource := s.openAIWSHTTPBridgeThreshold(account)
+		bridgeReason := "threshold:" + bridgeThresholdSource
 		if forceHTTPBridge {
 			bridgeReason = "account_mode"
 		} else if forceHTTPBridgeForStrongIsolation {
@@ -3559,7 +3560,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			account.Type,
 			bridgeReason,
 			firstPayload.payloadBytes,
-			s.openAIWSHTTPBridgeThresholdBytes(),
+			bridgeThreshold,
 			sessionHash != "",
 			storeDisabled,
 		)
@@ -3575,6 +3576,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		defer bridgeCollector.reset()
 		var bridgeReplayInput []json.RawMessage
 		bridgeReplayInputExists := false
+		var bridgeResponseID string
+		bridgeWindowID := normalizeOpenAIWSBridgeWindowID(c.GetHeader("x-codex-window-id"))
 		for turn := 1; ; turn++ {
 			if turn > 1 && hooks != nil && hooks.BeforeRequest != nil {
 				if err := hooks.BeforeRequest(turn, currentBridgePayload.payloadRaw, currentBridgePayload.originalModel); err != nil {
@@ -3585,6 +3588,35 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if err := hooks.BeforeTurn(turn); err != nil {
 					return err
 				}
+			}
+			if parent := currentBridgePayload.previousResponseID; parent != "" &&
+				(parent != bridgeResponseID || !bridgeReplayInputExists) {
+				if err := writeClientMessage(buildOpenAIWSBridgeMissingParentEvent()); err != nil {
+					return err
+				}
+				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "previous response not found", nil)
+			}
+			windowID := normalizeOpenAIWSBridgeWindowID(gjson.GetBytes(currentBridgePayload.payloadRaw, "client_metadata.x-codex-window-id").String())
+			if account.Platform == PlatformOpenAI && windowID != "" {
+				if bridgeWindowID != "" && bridgeWindowID != windowID {
+					if currentBridgePayload.previousResponseID != "" {
+						updated, removed, dropErr := dropPreviousResponseIDFromRawPayload(currentBridgePayload.payloadRaw)
+						if dropErr != nil || !removed {
+							return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid window rollover request", dropErr)
+						}
+						currentBridgePayload.payloadRaw = updated
+						currentBridgePayload.payloadBytes = len(updated)
+						currentBridgePayload.previousResponseID = ""
+					}
+					bridgeReplayInput = nil
+					bridgeReplayInputExists = false
+					bridgeResponseID = ""
+					bridgeBudget.retain(0)
+					bridgeCollector.reset()
+					turnState = ""
+					c.Request.Header.Del(openAIWSTurnStateHeader)
+				}
+				bridgeWindowID = windowID
 			}
 			if turnState != "" && c != nil && c.Request != nil {
 				c.Request.Header.Set(openAIWSTurnStateHeader, turnState)
@@ -3691,6 +3723,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			responseID := strings.TrimSpace(result.RequestID)
+			bridgeResponseID = responseID
 			if responseID != "" && stateStore != nil {
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
@@ -3720,6 +3753,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if refreshIngressRouteState(currentBridgePayload) {
 				bridgeReplayInput = nil
 				bridgeReplayInputExists = false
+				bridgeResponseID = ""
+				bridgeWindowID = ""
 				bridgeBudget.retain(0)
 				grokCacheSeedPayload = currentBridgePayload.payloadRaw
 			}

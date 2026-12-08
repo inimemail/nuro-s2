@@ -662,8 +662,9 @@ type openAIWSConnPool struct {
 	// 通过接口解耦底层 WS 客户端实现，默认使用 coder/websocket。
 	clientDialer openAIWSClientDialer
 
-	accounts sync.Map // key: int64(accountID), value: *openAIWSAccountPool
-	seq      atomic.Uint64
+	accounts      sync.Map // key: int64(accountID), value: *openAIWSAccountPool
+	seq           atomic.Uint64
+	messageLimits openAIWSMessageLimits
 
 	metrics openAIWSPoolMetrics
 
@@ -1767,6 +1768,7 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 		}
 	}
 	id := p.nextConnID(req.Account.ID)
+	p.messageLimits.record(req.Account, handshakeHeaders, time.Now())
 	pooledConn := newOpenAIWSConn(id, req.Account.ID, conn, handshakeHeaders)
 	pooledConn.betaFeatures = normalizeOpenAIWSBetaFeatures(req.Headers)
 	callback := func() { p.evictConn(req.Account.ID, id) }

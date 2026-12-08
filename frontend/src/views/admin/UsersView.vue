@@ -5,7 +5,7 @@
       <template #filters>
         <div class="flex flex-wrap items-center gap-3">
           <!-- Left: Search + Active Filters -->
-          <div class="flex flex-1 flex-wrap items-center gap-3">
+          <div class="flex min-w-0 basis-full flex-wrap items-center gap-3 md:basis-auto md:flex-1">
             <!-- Search Box -->
             <div class="relative w-full md:w-64">
               <Icon
@@ -124,7 +124,7 @@
           </div>
 
           <!-- Right: Actions and Settings -->
-          <div class="flex flex-wrap items-center justify-end gap-2">
+          <div class="flex w-full flex-wrap items-center gap-2 md:w-auto md:justify-end">
             <!-- Mobile: Secondary buttons (icon only) -->
             <div class="flex items-center gap-2 md:contents">
               <!-- Refresh Button -->
@@ -149,7 +149,7 @@
                 <!-- Dropdown menu -->
                 <div
                   v-if="showFilterDropdown"
-                  class="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                  class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 md:left-auto md:right-0"
                 >
                   <!-- Built-in filters -->
                   <button
@@ -205,7 +205,7 @@
                 <!-- Dropdown menu -->
                 <div
                   v-if="showColumnDropdown"
-                  class="absolute right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800"
+                  class="absolute left-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-dark-600 dark:bg-dark-800 md:left-auto md:right-0"
                 >
                   <button
                     v-for="col in toggleableColumns"
@@ -243,8 +243,8 @@
             </div>
 
             <!-- Create User Button (full width on mobile, auto width on desktop) -->
-            <button @click="showCreateModal = true" class="btn btn-primary flex-1 md:flex-initial">
-              <Icon name="plus" size="md" class="mr-2" />
+            <button @click="showCreateModal = true" class="btn btn-primary flex-1 whitespace-nowrap md:flex-initial">
+              <Icon name="plus" size="md" class="mr-2 shrink-0" />
               {{ t('admin.users.createUser') }}
             </button>
             <button class="btn btn-secondary flex-1 md:flex-initial" data-test="bulk-edit-limits" @click="showBulkEditModal = true">
@@ -261,7 +261,7 @@
       <template #table>
         <DataTable
           :columns="columns"
-          :data="sortedUsers"
+          :data="users"
           :loading="loading"
           row-key="id"
           selectable
@@ -278,13 +278,13 @@
           <template #cell-email="{ value }">
             <div class="flex items-center gap-2">
               <div
-                class="flex h-8 w-8 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
+                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
               >
                 <span class="text-sm font-medium text-primary-700 dark:text-primary-300">
                   {{ value.charAt(0).toUpperCase() }}
                 </span>
               </div>
-              <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <span class="min-w-0 font-medium text-gray-900 [overflow-wrap:anywhere] dark:text-white">{{ value }}</span>
             </div>
           </template>
 
@@ -525,7 +525,7 @@
                     </svg>
                   </button>
                   <div class="mt-1 border-t border-gray-100 px-3 py-1 text-[10px] normal-case tracking-normal text-gray-400 dark:border-dark-700 dark:text-dark-500">
-                    {{ t('admin.users.sortCurrentPageOnly') }}
+                    {{ t('admin.users.sortAcrossPages') }}
                   </div>
                 </div>
               </div>
@@ -614,7 +614,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-1">
               <!-- Edit Button -->
               <button
                 @click="handleEdit(row)"
@@ -1009,20 +1009,9 @@ const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 // usage 主列或任意 usage_<platform> 子列可见时都需要批量拉取用量数据
 // 列 key → 平台名（'usage' 主列汇总所有平台时为 null）
 // 显式数组取代 Object.keys()：保证迭代顺序（决定列头排序按钮渲染顺序）
-// 不会因 JS 引擎差异或 USAGE_COLUMN_PLATFORMS 属性顺序调整而静默变化。
+// Use a fixed order for the platform usage columns.
 const USAGE_COLUMN_KEYS: readonly string[] = ['usage', 'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity', 'usage_grok', 'usage_kimi', 'usage_zhipu', 'usage_deepseek', 'usage_minimax']
-const USAGE_COLUMN_PLATFORMS: Record<string, string | null> = {
-  usage: null,
-  usage_anthropic: 'anthropic',
-  usage_openai: 'openai',
-  usage_gemini: 'gemini',
-  usage_antigravity: 'antigravity',
-  usage_grok: 'grok',
-  usage_kimi: 'kimi',
-  usage_zhipu: 'zhipu',
-  usage_deepseek: 'deepseek',
-  usage_minimax: 'minimax'
-}
+
 const PLATFORM_USAGE_COLUMNS = USAGE_COLUMN_KEYS.filter((k) => k !== 'usage')
 const hasVisibleUsageColumn = computed(
   () => !hiddenColumns.has('usage') || PLATFORM_USAGE_COLUMNS.some((k) => !hiddenColumns.has(k))
@@ -1205,10 +1194,6 @@ const platformQuotaStats = ref<Record<number, PlatformQuotaItem[]>>({})
 const getPlatformUsage = (userId: number, platform: string) =>
   usageStats.value[userId]?.by_platform?.find((p) => p.platform === platform)
 
-// 用量列前端排序：DataTable 工作在 server-side-sort 模式，所有 sortable
-// 字段都会触发后端查询，而用量列数据是异步批量拉取后再合并到当前页，
-// 因此采用独立的前端排序状态对当前页 users 做本地排序。
-// 排序状态独立于后端 sortState 持久化；缺失数据按 0 处理（desc 沉底、asc 置顶）。
 type UsageMetric = 'today' | 'total'
 type UsageSortState = { key: string; metric: UsageMetric; order: 'asc' | 'desc' } | null
 const USAGE_SORT_STORAGE_KEY = 'admin-users-usage-sort'
@@ -1255,6 +1240,8 @@ const toggleUsageSort = (key: string, metric: UsageMetric) => {
   }
   persistUsageSort()
   openUsageSortMenu.value = null
+  pagination.page = 1
+  void loadUsers()
 }
 
 // 列头排序按钮点击后弹出的"今日/近30天"选择菜单，同时只允许一个列展开。
@@ -1264,36 +1251,8 @@ const toggleUsageSortMenu = (key: string) => {
   openUsageSortMenu.value = openUsageSortMenu.value === key ? null : key
 }
 
-const getUsageValue = (userId: number, key: string, metric: UsageMetric): number => {
-  const stats = usageStats.value[userId]
-  if (!stats) return 0
-  const platform = USAGE_COLUMN_PLATFORMS[key]
-  if (platform === null) {
-    return metric === 'today' ? stats.today_actual_cost ?? 0 : stats.total_actual_cost ?? 0
-  }
-  const p = stats.by_platform?.find((x) => x.platform === platform)
-  if (!p) return 0
-  return metric === 'today' ? p.today_actual_cost ?? 0 : p.total_actual_cost ?? 0
-}
-
-// 在 server-side 排序结果之上叠加用量列的本地排序；无 usageSort 时直接透传原数组。
-// 稳定排序：等值按原 index 保序，避免拉取新用量数据时表行抖动。
-const sortedUsers = computed(() => {
-  const s = usageSort.value
-  if (!s) return users.value
-  return [...users.value]
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => {
-      const av = getUsageValue(a.row.id, s.key, s.metric)
-      const bv = getUsageValue(b.row.id, s.key, s.metric)
-      if (av !== bv) return s.order === 'asc' ? av - bv : bv - av
-      return a.index - b.index
-    })
-    .map((x) => x.row)
-})
-
 const { selectedIds, selectedCount, setSelectedIds, clear: clearSelection } = useTableSelection<AdminUser>({
-  rows: sortedUsers,
+  rows: users,
   getId: user => user.id
 })
 const handleSelectedKeysUpdate = (keys: Array<string | number>) => {
@@ -1579,8 +1538,8 @@ const loadUsers = async () => {
         attributes: Object.keys(attrFilters).length > 0 ? attrFilters : undefined,
         // 始终请求 subscriptions：列隐藏时仍需用于 UserPlatformQuotaModal 的 active-subscription 警示 banner
         include_subscriptions: true,
-        sort_by: sortState.sort_by,
-        sort_order: sortState.sort_order
+        sort_by: usageSort.value ? usageSort.value.key + ':' + usageSort.value.metric : sortState.sort_by,
+        sort_order: usageSort.value?.order ?? sortState.sort_order
       },
       { signal }
     )
@@ -1646,6 +1605,8 @@ const handlePageSizeChange = (pageSize: number) => {
 }
 
 const handleSort = (key: string, order: 'asc' | 'desc') => {
+  usageSort.value = null
+  persistUsageSort()
   sortState.sort_by = key
   sortState.sort_order = order
   pagination.page = 1

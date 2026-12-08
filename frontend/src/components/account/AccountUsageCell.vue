@@ -6,7 +6,7 @@
     </div>
     <OllamaCloudUsageCell :account="account" />
     <OpenCodeGoUsageCell v-if="isOpenCodeUsageAccount(account)" :account="account" />
-    <CNProviderUsageCell v-else :account="account" />
+    <CNProviderUsageCell v-else-if="!ollamaUsageBaseURL(account)" :account="account" />
     <!-- Anthropic OAuth and Setup Token accounts: fetch real usage data -->
     <template
       v-if="
@@ -834,6 +834,7 @@ import AntigravityQuotaWindows from './AntigravityQuotaWindows.vue'
 import UsageProgressBar from './UsageProgressBar.vue'
 import AccountQuotaInfo from './AccountQuotaInfo.vue'
 import OllamaCloudUsageCell from './OllamaCloudUsageCell.vue'
+import { ollamaUsageBaseURL } from '@/utils/additionalProviders'
 import type { OpenAICodexCredits } from '@/api/admin/accounts'
 import ClaudeResetCreditsCell from './ClaudeResetCreditsCell.vue'
 import OpenCodeGoUsageCell from './OpenCodeGoUsageCell.vue'
@@ -914,15 +915,12 @@ let visibilityObserver: IntersectionObserver | null = null
 
 // Show usage windows for OAuth and Setup Token accounts
 const showUsageWindows = computed(() => {
+  if (ollamaUsageBaseURL(props.account)) return true
   if (isOpenCodeUsageAccount(props.account)) return true
   // Domestic API-key accounts expose their provider balance/quota in the
   // dedicated CNProviderUsageCell below. Keep that cell inside the same
   // viewport-gated wrapper used by the other usage panels.
   if (props.account.type === 'apikey' && ['kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'].includes(props.account.platform)) return true
-  if (props.account.type === 'apikey' && (props.account.platform === 'openai' || props.account.platform === 'anthropic')) {
-    const baseURL = String((props.account.credentials as Record<string, unknown> | undefined)?.base_url || '').replace(/\/$/, '')
-    if (baseURL === 'https://ollama.com' || baseURL === 'https://ollama.com/v1') return true
-  }
   // Gemini: we can always compute local usage windows from DB logs (simulated quotas).
   if (props.account.platform === 'gemini') return true
   return props.account.type === 'oauth' || props.account.type === 'setup-token'
@@ -1599,6 +1597,7 @@ const needsReauth = computed(() => !!usageInfo.value?.needs_reauth)
 // 降级错误标签（rate_limited / network_error）
 const usageErrorLabel = computed(() => {
   const code = usageInfo.value?.error_code
+  if (code === 'access_token_expired' || code === 'unauthenticated') return t('admin.accounts.antigravityAwaitingRefresh')
   if (code === 'rate_limited') return t('admin.accounts.rateLimited')
   return t('admin.accounts.usageError')
 })

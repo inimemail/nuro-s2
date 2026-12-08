@@ -771,6 +771,73 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StrongIsolationB
 	require.Empty(t, upstreamHTTP.lastReq.Header.Get(openAIWSTurnMetadataHeader))
 }
 
+func TestOpenAIWSHTTPBridgeRejectsForeignParentOnWindowRollover(t *testing.T) {
+	setGinTestMode()
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.HTTPBridgeEnabled = true
+	cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes = 1
+	upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_local\",\"status\":\"completed\",\"model\":\"gpt-5.1\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+		)),
+	}}}
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+	account := &Account{
+		ID: 455, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "sk-test"},
+		Extra:       map[string]any{"responses_websockets_v2_enabled": true},
+	}
+	serverErr := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		_, first, err := conn.Read(ctx)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = r
+		serverErr <- svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, account, "sk-test", first, nil)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	defer client.CloseNow()
+	first := []byte(`{"type":"response.create","model":"gpt-5.1","client_metadata":{"x-codex-window-id":"1"},"input":[{"role":"user","content":"hello"}]}`)
+	require.NoError(t, client.Write(ctx, coderws.MessageText, first))
+	_, event, err := client.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "resp_local", gjson.GetBytes(event, "response.id").String())
+
+	second := []byte(`{"type":"response.create","model":"gpt-5.1","client_metadata":{"x-codex-window-id":"2"},"previous_response_id":"resp_foreign","input":[{"role":"user","content":"next"}]}`)
+	require.NoError(t, client.Write(ctx, coderws.MessageText, second))
+	_, event, err = client.Read(ctx)
+	require.NoError(t, err)
+	require.Contains(t, string(event), "previous_response_not_found")
+	select {
+	case err := <-serverErr:
+		require.ErrorContains(t, err, "previous response not found")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Len(t, upstream.requestBodies, 1)
+}
+
 func TestOpenAIGatewayService_OpenAIWSHTTPBridgeFailoverPreservesSoftCooldownPath(t *testing.T) {
 	setGinTestMode()
 

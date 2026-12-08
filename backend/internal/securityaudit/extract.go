@@ -138,7 +138,9 @@ func collectAuditContentInto(value any, parts *[]string, argumentValue bool) {
 	switch item := value.(type) {
 	case string:
 		item = strings.TrimSpace(item)
-		if item != "" && !strings.Contains(strings.ToLower(item), ";base64,") {
+		// Structured media fields are handled below. Text fields remain text,
+		// including text that quotes or discusses media encodings.
+		if item != "" {
 			*parts = append(*parts, item)
 		}
 	case []any:

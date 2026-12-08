@@ -290,7 +290,7 @@ func validatePayGAccount(account *Account) error {
 	if !account.IsCNProvider() {
 		return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_INVALID_PLATFORM", "account is not a CN provider account")
 	}
-	if IsOllamaCloudUsageAccount(account) {
+	if account.Platform == PlatformOllamaCloud || IsOllamaCloudUsageAccount(account) {
 		return infraerrors.New(http.StatusBadRequest, "CN_BALANCE_OLLAMA_CLOUD", "Ollama Cloud accounts use the Ollama usage endpoint")
 	}
 	// coding 账号走额度探测，余额端点不适用。

@@ -282,7 +282,8 @@ type OpenAIForwardResult struct {
 	// When non-empty, CalculateCost uses this instead of Model.
 	// This is set by the Anthropic Messages conversion path where
 	// the mapped upstream model differs from the client-facing model.
-	BillingModel string
+	BillingModel     string
+	ollamaCloudPrice *ollamaCloudPrice
 	// UpstreamModel is the actual model sent to the upstream provider after mapping.
 	// Empty when no mapping was applied (requested model was used as-is).
 	UpstreamModel                 string
@@ -1928,7 +1929,7 @@ func openAICompactSupportTier(account *Account, native ...bool) int {
 // compact-support checks used during account selection.
 func normalizeOpenAICompatibleRequestPlatform(platform string) string {
 	switch strings.TrimSpace(platform) {
-	case PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline:
+	case PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline, PlatformOllamaCloud:
 		return strings.TrimSpace(platform)
 	default:
 		return PlatformOpenAI
@@ -4566,7 +4567,7 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 }
 
 // Forward forwards request to OpenAI API
-func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	beginUpstreamResponseModelObservation(c)
 	if sanitizedBody, changed, err := sanitizeOpenAIResponsesToolParameterTypes(body); err != nil {
 		return nil, fmt.Errorf("sanitize OpenAI Responses tool parameters: %w", err)
@@ -4591,13 +4592,23 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	clearOpenAIResponsesNamespaceNames(c)
+	var ollamaPrice *ollamaCloudPrice
 	additionalProvider := account != nil && IsAdditionalAPIKeyProvider(account.Platform)
 	if additionalProvider {
 		s.refreshCommandCodeModelCatalog(account)
 		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
 		model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		account = account.forAdditionalProviderForward(ctx, model)
-		switch account.additionalProviderProtocol(resolveOpenAIForwardModel(account, model, ""), APIProtocolResponses) {
+		upstreamModel := resolveOpenAIForwardModel(account, model, "")
+		var err error
+		ollamaPrice, err = s.preflightOllamaCloud(ctx, c, account, model, upstreamModel)
+		if err != nil {
+			return nil, err
+		}
+		if ollamaPrice != nil {
+			defer func() { ollamaPrice.attach(&forwardResult) }()
+		}
+		switch account.additionalProviderProtocol(upstreamModel, APIProtocolResponses) {
 		case APIProtocolAnthropic:
 			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
 			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, model)
@@ -4609,13 +4620,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	if account != nil && account.IsOpenCodeGo() {
-		reqModel, _, _ := extractOpenAIRequestMetaFromBody(body)
-		reqModel = strings.TrimSpace(reqModel)
-		if err := validateStandardOpenCodeZenModel(account, resolveOpenAIForwardModel(account, reqModel, "")); err != nil {
+		reqModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		upstreamModel := resolveOpenAIForwardModel(account, reqModel, "")
+		if err := validateStandardOpenCodeZenModel(account, upstreamModel); err != nil {
 			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return nil, err
 		}
-		switch account.ResolveOpenCodeGoUpstreamProtocol(resolveOpenAIForwardModel(account, reqModel, ""), APIProtocolResponses) {
+		switch account.ResolveOpenCodeGoUpstreamProtocol(upstreamModel, APIProtocolResponses) {
 		case APIProtocolAnthropic:
 			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
 		case APIProtocolChatCompletions:
@@ -4624,8 +4635,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	if account != nil && (account.IsAnthropicProtocol() ||
 		(account.IsCNProvider() && account.IsAdaptiveAPIProtocol() && !account.IsDeepSeek() && !account.IsOpenCodeGo())) {
-		reqModel, _, _ := extractOpenAIRequestMetaFromBody(body)
-		reqModel = strings.TrimSpace(reqModel)
+		reqModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
 	}
 	if account != nil && account.IsCNProvider() && account.GetAPIProtocol() == APIProtocolChatCompletions {
@@ -5346,6 +5356,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		reqBody = refreshedBody
 	}
 
+	if ollamaPrice != nil && upstreamModel != ollamaPrice.model {
+		var err error
+		ollamaPrice, err = s.preflightOllamaCloud(ctx, c, account, originalModel, upstreamModel)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Get access token
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
@@ -5651,6 +5669,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var requestFirstTokenPlaceholder openAIRequestFirstTokenPlaceholderState
 		var upstreamElapsed time.Duration
 		var resp *http.Response
+		if !IsOpenAIResponsesHealthProbe(c) {
+			compressCodexHTTPRequest(upstreamReq, account)
+			s.compressOpenCodeGoHTTPRequest(upstreamReq, account)
+		}
 		doUpstream := func() (*http.Response, error) {
 			return s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.resolveTLSProfile(account))
 		}
@@ -6220,6 +6242,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		var requestFirstTokenPlaceholder openAIRequestFirstTokenPlaceholderState
 		var upstreamElapsed time.Duration
 		var resp *http.Response
+		if !IsOpenAIResponsesHealthProbe(c) {
+			compressCodexHTTPRequest(upstreamReq, account)
+			s.compressOpenCodeGoHTTPRequest(upstreamReq, account)
+		}
 		doUpstream := func() (*http.Response, error) {
 			return s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.resolveTLSProfile(account))
 		}
@@ -7106,6 +7132,51 @@ func openAIStreamDataStartsRealOutput(data, eventType string) bool {
 	default:
 		return false
 	}
+}
+
+// A terminal that explicitly lists only reasoning and empty messages is not
+// a successful visible completion. Preserve partial envelopes and unknown
+// item types because other frames may already carry their output.
+func openAIResponsesTerminalHasOnlyReasoning(payload []byte) bool {
+	output := gjson.GetBytes(payload, "response.output")
+	if !output.IsArray() {
+		output = gjson.GetBytes(payload, "output")
+	}
+	if !output.IsArray() {
+		return false
+	}
+	seenReasoning := false
+	for _, item := range output.Array() {
+		switch item.Get("type").String() {
+		case "reasoning":
+			seenReasoning = true
+		case "message":
+			if strings.TrimSpace(item.Get("text").String()) != "" {
+				return false
+			}
+			content := item.Get("content")
+			if content.Type == gjson.String && strings.TrimSpace(content.String()) != "" {
+				return false
+			}
+			for _, part := range content.Array() {
+				switch part.Get("type").String() {
+				case "output_text", "text":
+					if strings.TrimSpace(part.Get("text").String()) != "" {
+						return false
+					}
+				case "refusal":
+					if strings.TrimSpace(part.Get("refusal").String()) != "" {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return seenReasoning
 }
 
 // openAIStreamDataStartsDownstreamTTFT matches the compatible downstream
@@ -8004,6 +8075,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	downstreamCacheMarkup := s.openAIDownstreamCacheMarkupPolicyForContext(ctx, account, mappedModel, originalModel)
 	var search grokSearchStreamCount
 	countGrokSearch := account != nil && account.IsGrok()
+	visibleResponsesOutput := false
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		resultTerminalType := terminalEventType
 		if sawFailedEvent {
@@ -8115,6 +8187,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			progressObservation := classifyOpenAIStreamProgress(dataBytes, eventType)
+			visibleResponsesOutput = visibleResponsesOutput || (!progressObservation.terminal && progressObservation.visible)
+			if !visibleResponsesOutput && (eventType == "response.completed" || eventType == "response.done") && openAIResponsesTerminalHasOnlyReasoning(dataBytes) {
+				neutralTerminalEventType = "response.incomplete"
+			}
 			progressTracker.observe(time.Now(), progressObservation)
 			if progressObservation.visible && semanticStallTimer != nil {
 				if semanticStallTimer.Stop() {
@@ -8232,6 +8308,14 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		go func() {
 			defer close(readerDone)
 			defer close(events)
+			defer func() {
+				if recover() != nil {
+					select {
+					case events <- passthroughScanEvent{err: errOpenAISSEReaderPanic}:
+					case <-done:
+					}
+				}
+			}()
 			for passthroughDocumentScanner.Scan() {
 				select {
 				case events <- passthroughScanEvent{line: passthroughDocumentScanner.Text()}:
@@ -8423,7 +8507,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 
 	// Some compatible upstreams answer a non-streaming request with SSE. Detect
 	// that wire format before applying the JSON envelope safety check.
-	if isEventStreamResponse(resp.Header) || (account != nil && account.IsOpenAIOAuthLike() && strings.TrimSpace(resp.Header.Get("Content-Type")) == "" && bodyHasSSEFraming(body)) {
+	if isOpenAINonStreamingSSEResponse(resp, body) || (account != nil && account.IsOpenAIOAuthLike() && strings.TrimSpace(resp.Header.Get("Content-Type")) == "" && bodyHasSSEFraming(body)) {
 		return s.handlePassthroughSSEToJSON(ctx, resp, c, account, body, originalModel, mappedModel)
 	}
 	if openAIResponseTerminalEventTypeFromBody(body) == "response.failed" {
@@ -8797,7 +8881,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	case AccountTypeAPIKey:
 		// API Key accounts use Platform API or custom base URL
 		baseURL := account.GetOpenAIBaseURL()
-		if account.Platform == PlatformCommandCode {
+		if account.Platform == PlatformCommandCode || account.Platform == PlatformOllamaCloud {
 			baseURL = account.additionalProviderBaseURL(APIProtocolResponses)
 		}
 		if account.IsOpenCodeGo() {
@@ -9101,6 +9185,19 @@ func (s *OpenAIGatewayService) handleErrorResponseInternal(
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if account.Platform == PlatformGrok {
+		if message, window := grokContextWindowError(resp.StatusCode, resp.Header, body); message != "" {
+			setOpsUpstreamError(c, resp.StatusCode, message, upstreamDetail)
+			if window != "" && !c.Writer.Written() {
+				c.Header("X-Grok-Context-Window", window)
+			}
+			MarkResponseCommitted(c)
+			writeOpenAIErrorJSON(c, resp.StatusCode, gin.H{"error": gin.H{
+				"type": "invalid_request_error", "code": "context_length_exceeded", "message": message,
+			}})
+			return nil, errors.New("upstream context_length_exceeded")
+		}
+	}
 	if isOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:   opsUpstreamProxyID(account),
@@ -9700,6 +9797,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 	needModelReplace := originalModel != mappedModel
 	streamDoneItems := newResponsesStreamOutputItems()
 	responsesSemanticOutputSeen := false
+	visibleResponsesOutput := false
 	responsesUsageSeen := false
 	responsesErrorSeen := false
 	var search grokSearchStreamCount
@@ -9965,6 +10063,10 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 				data = string(normalizedData)
 				line = "data: " + data
 			}
+			visibleResponsesOutput = visibleResponsesOutput || (!progressObservation.terminal && progressObservation.visible)
+			if !visibleResponsesOutput && (eventType == "response.completed" || eventType == "response.done") && openAIResponsesTerminalHasOnlyReasoning(dataBytes) {
+				neutralTerminalEventType = "response.incomplete"
+			}
 			if restored := restoreOpenAIResponsesInstructions(c, dataBytes, "response.instructions"); !bytes.Equal(restored, dataBytes) {
 				dataBytes = restored
 				data = string(restored)
@@ -10154,6 +10256,11 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		defer func() {
+			if recover() != nil {
+				_ = sendEvent(scanEvent{err: errOpenAISSEReaderPanic})
+			}
+		}()
 		for documentScanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: documentScanner.Text()}) {
@@ -10656,8 +10763,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if err != nil {
 		return nil, err
 	}
+	isSSE := isOpenAINonStreamingSSEResponse(resp, body)
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
-		if isEventStreamResponse(resp.Header) {
+		if isSSE {
 			observeOpenAISSEBody(observer, string(body))
 		} else {
 			observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
@@ -10667,7 +10775,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	// Detect SSE responses for ALL account types via Content-Type header.
 	// Some OpenAI-compatible upstreams (including other sub2api instances)
 	// may return SSE even when stream=false was requested.
-	if isEventStreamResponse(resp.Header) {
+	if isSSE {
 		return s.handleSSEToJSON(ctx, resp, c, account, body, originalModel, mappedModel)
 	}
 	searchCount := 0
@@ -10787,6 +10895,19 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		imageOutputSizes:  collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
 		searchCount:       searchCount,
 	}, nil
+}
+
+var errOpenAISSEReaderPanic = errors.New("upstream stream reader failed")
+
+func isOpenAINonStreamingSSEResponse(resp *http.Response, body []byte) bool {
+	if !isEventStreamResponse(resp.Header) {
+		return false
+	}
+	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '{' && gjson.ValidBytes(trimmed) {
+		resp.Header.Set("Content-Type", "application/json")
+		return false
+	}
+	return true
 }
 
 func isEventStreamResponse(header http.Header) bool {
@@ -12034,7 +12155,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		result.UpstreamModel,
 		result.Model,
 	)
-	if IsAdditionalAPIKeyProvider(account.Platform) {
+	if account.Platform == PlatformOllamaCloud {
+		billingModel = strings.TrimSpace(result.UpstreamModel)
+		billingModels = []string{billingModel}
+		ctx = context.WithValue(ctx, ollamaCloudPricingKey{}, true)
+		if price := result.ollamaCloudPrice; price != nil && price.model == billingModel {
+			ctx = context.WithValue(ctx, ollamaCloudResolvedPriceKey{}, price)
+		}
+	} else if IsAdditionalAPIKeyProvider(account.Platform) {
 		// Keep exact channel pricing first. Provider-qualified IDs may use the
 		// public model price when an exact provider price was not configured.
 		for _, model := range append([]string(nil), billingModels...) {
@@ -12078,7 +12206,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if !isUsagePricingUnavailableError(err) {
 			return err
 		}
-		if account != nil && account.Platform == PlatformOpenAI {
+		if account.Platform == PlatformOllamaCloud {
+			return err
+		}
+		if account.Platform == PlatformOpenAI {
 			logger.L().With(
 				zap.String("component", "service.openai_gateway"),
 				zap.Strings("billing_models", billingModels),
@@ -12536,6 +12667,20 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	reasoningEffort string,
 	longContextBillingEnabled bool,
 ) (*CostBreakdown, error) {
+	if price, _ := ctx.Value(ollamaCloudResolvedPriceKey{}).(*ollamaCloudPrice); price != nil && price.model == billingModel {
+		return s.billingService.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: billingModel, Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier,
+			ServiceTier: serviceTier, ReasoningEffort: reasoningEffort, Resolver: price.resolver,
+			Resolved: price.resolved, LongContextBillingEnabled: &longContextBillingEnabled,
+		})
+	}
+	if exact, _ := ctx.Value(ollamaCloudPricingKey{}).(bool); exact && (s.resolver == nil || apiKey.Group == nil) {
+		pricing, err := s.billingService.getModelPricing(billingModel, true)
+		if err != nil {
+			return nil, err
+		}
+		return s.billingService.computeTokenBreakdown(pricing, tokens, multiplier, serviceTier, longContextBillingEnabled), nil
+	}
 	if s.resolver != nil && apiKey.Group != nil {
 		gid := apiKey.Group.ID
 		return s.billingService.CalculateCostUnified(CostInput{

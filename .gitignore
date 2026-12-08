@@ -156,6 +156,8 @@ __pycache__/
 # Reviewable v0.2.19 implementation and frozen baseline
 !docs/upgrades/v0219-*.md
 !docs/upgrades/v0219-protected.json
+!docs/upgrades/v0228-protected.json
+!docs/upgrades/v0228-status.md
 
 # Reviewable v0.2.20 plan and validation evidence
 !docs/upgrades/v0220-implementation.md

@@ -31,7 +31,7 @@ func TestAntigravityForceBypassesFreshCacheAndKeepsCopies(t *testing.T) {
 		return &QuotaResult{UsageInfo: &UsageInfo{SubscriptionTierRaw: "new"}}, nil
 	}}
 	s := &AccountUsageService{cache: NewUsageCache(), antigravityQuotaFetcher: reader}
-	s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{usageInfo: &UsageInfo{SubscriptionTierRaw: "old"}, timestamp: time.Now()})
+	s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{credentialID: antigravityUsageFlightKey(account), usageInfo: &UsageInfo{SubscriptionTierRaw: "old"}, timestamp: time.Now()})
 	old, err := s.getAntigravityUsage(context.Background(), account)
 	require.NoError(t, err)
 	require.Equal(t, "old", old.SubscriptionTierRaw)
@@ -46,6 +46,46 @@ func TestAntigravityForceBypassesFreshCacheAndKeepsCopies(t *testing.T) {
 	require.EqualValues(t, 1, reader.calls.Load())
 }
 
+func TestAntigravityCredentialRotationKeepsNewerQuotaCache(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	old := &Account{ID: 40, Platform: PlatformAntigravity, UpdatedAt: time.Now(), Credentials: map[string]any{"access_token": "old-fixture"}}
+	current := &Account{ID: old.ID, Platform: old.Platform, UpdatedAt: old.UpdatedAt.Add(time.Second), Credentials: map[string]any{"access_token": "new-fixture"}}
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	reader := &quotaReaderFixture{fetch: func(_ context.Context, account *Account) (*QuotaResult, error) {
+		if account == old {
+			close(started)
+			select {
+			case <-unblock:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &QuotaResult{UsageInfo: &UsageInfo{SubscriptionTierRaw: account.GetCredential("access_token")}}, nil
+	}}
+	s := &AccountUsageService{cache: NewUsageCache(), antigravityQuotaFetcher: reader}
+	oldDone := make(chan error, 1)
+	go func() {
+		_, err := s.getAntigravityUsage(ctx, old)
+		oldDone <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, err := s.getAntigravityUsage(ctx, current)
+	require.NoError(t, err)
+	close(unblock)
+	require.NoError(t, <-oldDone)
+
+	usage, err := s.getAntigravityUsage(ctx, current)
+	require.NoError(t, err)
+	require.Equal(t, "new-fixture", usage.SubscriptionTierRaw)
+	require.EqualValues(t, 2, reader.calls.Load())
+}
+
 func TestAntigravityForceDoesNotAcceptCacheOnlyFlight(t *testing.T) {
 	account := &Account{ID: 12, Platform: PlatformAntigravity}
 	reader := &quotaReaderFixture{fetch: func(context.Context, *Account) (*QuotaResult, error) {
@@ -54,7 +94,7 @@ func TestAntigravityForceDoesNotAcceptCacheOnlyFlight(t *testing.T) {
 	s := &AccountUsageService{cache: NewUsageCache(), antigravityQuotaFetcher: reader}
 	blocked := make(chan struct{})
 	started := make(chan struct{})
-	cachedFlight := s.cache.antigravityFlight.DoChan("ag-usage:12", func() (any, error) {
+	cachedFlight := s.cache.antigravityFlight.DoChan(antigravityUsageFlightKey(account), func() (any, error) {
 		close(started)
 		<-blocked
 		return antigravityUsageFlightResult{usage: &UsageInfo{SubscriptionTierRaw: "cached"}}, nil
@@ -70,7 +110,7 @@ func TestAntigravityForceDoesNotAcceptCacheOnlyFlight(t *testing.T) {
 	require.Eventually(t, func() bool {
 		s.cache.antigravityForceMu.Lock()
 		defer s.cache.antigravityForceMu.Unlock()
-		return s.cache.antigravityForce[account.ID] == 1
+		return s.cache.antigravityForce[antigravityUsageFlightKey(account)] == 1
 	}, time.Second, time.Millisecond)
 	close(blocked)
 	<-cachedFlight
@@ -137,7 +177,7 @@ func TestAntigravityConcurrentForceSharesFetchAndIsolatesAccounts(t *testing.T) 
 	require.Eventually(t, func() bool {
 		s.cache.antigravityForceMu.Lock()
 		defer s.cache.antigravityForceMu.Unlock()
-		return s.cache.antigravityForce[account.ID] == callers
+		return s.cache.antigravityForce[antigravityUsageFlightKey(account)] == callers
 	}, time.Second, time.Millisecond)
 	other, err := s.getAntigravityUsage(context.Background(), &Account{ID: 15, Name: "isolated", Platform: PlatformAntigravity}, true)
 	require.NoError(t, err)
@@ -160,11 +200,11 @@ func TestAntigravityForceReusesFreshPublicationAfterCacheOnlyFlight(t *testing.T
 	s := &AccountUsageService{cache: NewUsageCache(), antigravityQuotaFetcher: reader}
 	started, proceed := make(chan struct{}), make(chan struct{})
 	stale := &UsageInfo{SubscriptionTierRaw: "stale"}
-	flight := s.cache.antigravityFlight.DoChan("ag-usage:16", func() (any, error) {
+	flight := s.cache.antigravityFlight.DoChan(antigravityUsageFlightKey(account), func() (any, error) {
 		close(started)
 		<-proceed
 		// Simulate a stale result delivery racing a newer completed publication.
-		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{usageInfo: &UsageInfo{SubscriptionTierRaw: "fresh"}, timestamp: time.Now()})
+		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{credentialID: antigravityUsageFlightKey(account), usageInfo: &UsageInfo{SubscriptionTierRaw: "fresh"}, timestamp: time.Now()})
 		return antigravityUsageFlightResult{usage: stale}, nil
 	})
 	<-started
@@ -178,7 +218,7 @@ func TestAntigravityForceReusesFreshPublicationAfterCacheOnlyFlight(t *testing.T
 	require.Eventually(t, func() bool {
 		s.cache.antigravityForceMu.Lock()
 		defer s.cache.antigravityForceMu.Unlock()
-		return s.cache.antigravityForce[account.ID] == 1
+		return s.cache.antigravityForce[antigravityUsageFlightKey(account)] == 1
 	}, time.Second, time.Millisecond)
 	close(proceed)
 	<-flight

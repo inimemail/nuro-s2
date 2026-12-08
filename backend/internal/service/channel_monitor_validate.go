@@ -13,7 +13,7 @@ var monitorProviders = map[string]struct{}{
 	MonitorProviderOpenAI: {}, MonitorProviderAnthropic: {}, MonitorProviderGemini: {},
 	MonitorProviderGrok: {}, MonitorProviderAntigravity: {}, MonitorProviderKimi: {},
 	MonitorProviderZhipu: {}, MonitorProviderDeepSeek: {}, MonitorProviderMiniMax: {},
-	PlatformCommandCode: {}, PlatformCline: {},
+	PlatformCommandCode: {}, PlatformCline: {}, PlatformOllamaCloud: {},
 }
 
 // validateProvider 校验 provider 字符串。Antigravity 仅支持配额，因此不在探活 adapter 表中。
@@ -160,6 +160,10 @@ func monitorAccountQuotaCapability(account *Account) error {
 		return ErrChannelMonitorAccountRequired
 	}
 	switch account.Platform {
+	case PlatformOllamaCloud:
+		if !IsOllamaCloudUsageAccount(account) {
+			return ErrChannelMonitorAccountNotSupportable
+		}
 	case PlatformCommandCode, PlatformCline:
 		if account.additionalProviderAPIKey() == "" || account.additionalProviderOfficialHost() == "" {
 			return ErrChannelMonitorAccountNotSupportable

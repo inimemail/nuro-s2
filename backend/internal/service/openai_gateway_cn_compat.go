@@ -23,6 +23,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 	if request != nil && request.URL != nil {
 		applyOpenCodeUpstreamUserAgent(account, request.URL.String(), request.Header)
 	}
+	s.compressOpenCodeGoHTTPRequest(request, account)
 	defer scheduleOpenCodeGoUsageActivity(s.deferredService, account)
 	return s.httpUpstream.DoWithTLS(request, proxyURL, account.ID, account.Concurrency, s.resolveTLSProfile(account))
 }

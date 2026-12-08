@@ -56,6 +56,19 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_JSON(t *testing.T) {
 	require.False(t, parsed.Multipart)
 }
 
+func TestOpenAIImagesNullOptionsKeepPromptOnlyCapability(t *testing.T) {
+	setGinTestMode()
+	body := []byte(`{"prompt":"draw a cat","image":null,"mask":null,"markup":null,"quality":null,"output_compression":null,"partial_images":null}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
+	require.NoError(t, err)
+	require.Equal(t, OpenAIImagesCapabilityBasic, parsed.RequiredCapability)
+	require.False(t, parsed.HasMask)
+}
+
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEdit(t *testing.T) {
 	setGinTestMode()
 

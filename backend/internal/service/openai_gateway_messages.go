@@ -34,7 +34,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	if sanitized, changed, err := sanitizeOpenAIResponsesToolParameterTypes(body); err != nil {
 		return nil, err
 	} else if changed {
@@ -68,6 +68,13 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		requested := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 		account = account.forAdditionalProviderForward(ctx, requested)
 		model := resolveOpenAIForwardModel(account, requested, defaultMappedModel)
+		price, err := s.preflightOllamaCloud(ctx, c, account, requested, model)
+		if err != nil {
+			return nil, err
+		}
+		if price != nil {
+			defer price.attach(&forwardResult)
+		}
 		switch account.additionalProviderProtocol(model, APIProtocolAnthropic) {
 		case APIProtocolAnthropic:
 			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
@@ -498,6 +505,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	if account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	compressCodexHTTPRequest(upstreamReq, account)
 	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.resolveTLSProfile(account))
 	if err != nil {
 		transportErr := s.handleOpenAIUpstreamTransportError(attemptCtx, c, account, err, false)

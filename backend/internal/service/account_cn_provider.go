@@ -696,7 +696,7 @@ func (a *Account) GetCNProtocolBaseURL(protocol string) string {
 }
 
 func (a *Account) GetAnthropicProtocolBaseURL() string {
-	if a != nil && a.Platform == PlatformCommandCode {
+	if a != nil && (a.Platform == PlatformCommandCode || a.Platform == PlatformOllamaCloud) {
 		return a.additionalProviderBaseURL(APIProtocolAnthropic)
 	}
 	if a == nil || (!a.IsAnthropicProtocol() && !a.IsAdaptiveAPIProtocol()) {

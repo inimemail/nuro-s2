@@ -147,6 +147,53 @@ func TestNewFailoverState(t *testing.T) {
 	})
 }
 
+func TestRejectedAttemptRetryAfterHonorsExecutionAndBudget(t *testing.T) {
+	account := &service.Account{
+		ID:       8801,
+		Type:     service.AccountTypeAPIKey,
+		Platform: service.PlatformOpenAI,
+		Credentials: map[string]any{
+			"pool_mode":                         true,
+			"upstream_concurrency_race_enabled": true,
+		},
+	}
+	longHeaders, shortHeaders := make(http.Header), make(http.Header)
+	longHeaders.Set("Retry-After", "8")
+	shortHeaders.Set("Retry-After", "1")
+	longWait := &service.UpstreamFailoverError{
+		StatusCode: http.StatusTooManyRequests, AttemptID: "attempt",
+		ResponseHeaders: longHeaders,
+	}
+	shortWait := &service.UpstreamFailoverError{
+		StatusCode: http.StatusTooManyRequests, AttemptID: "attempt",
+		ResponseHeaders: shortHeaders,
+	}
+	if _, retry := planSameAccountRetryWithMaxElapsed(account, map[int64]int{}, map[int64]time.Time{}, 500*time.Millisecond, 2*time.Second, longWait); retry {
+		t.Fatal("same-account retry must be skipped when Retry-After exceeds its budget")
+	}
+	if _, retry := planSameAccountRetryWithMaxElapsed(account, map[int64]int{}, map[int64]time.Time{}, 500*time.Millisecond, 4*time.Second, shortWait); !retry {
+		t.Fatal("same-account retry should remain eligible when Retry-After fits its budget")
+	}
+	unknown := *shortWait
+	unknown.ExecutionUnknown = true
+	if delay := rejectedAttemptRetryAfter(&unknown, time.Now()); delay != 0 {
+		t.Fatalf("execution-unknown response must not schedule replay, got %v", delay)
+	}
+	preSendHeaders := make(http.Header)
+	preSendHeaders.Set("Retry-After", "3")
+	preSend := &service.UpstreamFailoverError{
+		StatusCode: http.StatusServiceUnavailable, AttemptID: "attempt",
+		ResponseHeaders: preSendHeaders,
+	}
+	if delay := rejectedAttemptRetryAfter(preSend, time.Now()); delay != 3*time.Second {
+		t.Fatalf("expected bounded pre-send Retry-After of 3s, got %v", delay)
+	}
+	preSend.UpstreamRequestBodyStarted = true
+	if delay := rejectedAttemptRetryAfter(preSend, time.Now()); delay != 0 {
+		t.Fatalf("request-body-started 503 must not replay, got %v", delay)
+	}
+}
+
 func TestHandleFailoverErrorForAccountUsesRaceRetryTiming(t *testing.T) {
 	account := &service.Account{
 		ID:       42,

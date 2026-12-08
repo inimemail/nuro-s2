@@ -255,6 +255,7 @@ var providerAdapters = map[string]providerAdapter{
 	MonitorProviderMiniMax:  providerMiniMaxChatAdapter,
 	PlatformCommandCode:     providerOpenAIChatAdapter,
 	PlatformCline:           providerOpenAIChatAdapter,
+	PlatformOllamaCloud:     providerOpenAIChatAdapter,
 	MonitorProviderAnthropic: {
 		buildPath: func(string) string { return providerAnthropicPath },
 		buildBody: func(model, prompt string) ([]byte, error) {
@@ -396,7 +397,7 @@ func callProvider(ctx context.Context, provider, endpoint, apiKey, model, prompt
 }
 
 func additionalProviderMonitorAdapter(provider, endpoint, model string, adapter providerAdapter) (providerAdapter, string) {
-	if !IsAdditionalAPIKeyProvider(provider) || additionalProviderOfficialHost(provider, endpoint) == "" {
+	if provider == PlatformOllamaCloud || !IsAdditionalAPIKeyProvider(provider) || additionalProviderOfficialHost(provider, endpoint) == "" {
 		return adapter, ""
 	}
 	if provider == PlatformCline {
@@ -536,6 +537,7 @@ var bodyMergeKeyDenyList = map[string]map[string]bool{
 	MonitorProviderMiniMax:   {"model": true, "messages": true, "stream": true},
 	PlatformCommandCode:      {"model": true, "messages": true, "stream": true},
 	PlatformCline:            {"model": true, "messages": true, "stream": true},
+	PlatformOllamaCloud:      {"model": true, "messages": true, "stream": true},
 	MonitorProviderAnthropic: {"model": true, "messages": true},
 	MonitorProviderGemini:    {"contents": true},
 }

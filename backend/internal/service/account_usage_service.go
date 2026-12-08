@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,8 +107,11 @@ type windowStatsCache struct {
 
 // antigravityUsageCache 缓存 Antigravity 额度数据
 type antigravityUsageCache struct {
-	usageInfo *UsageInfo
-	timestamp time.Time
+	credentialID     string
+	usageInfo        *UsageInfo
+	timestamp        time.Time
+	accountUpdatedAt time.Time
+	fetchStartedAt   time.Time
 }
 
 const (
@@ -156,7 +160,7 @@ type UsageCache struct {
 	antigravityCache   sync.Map           // accountID -> *antigravityUsageCache
 	apiFlight          singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
 	antigravityForceMu sync.Mutex
-	antigravityForce   map[int64]int      // demand, guarded by antigravityForceMu
+	antigravityForce   map[string]int     // demand, guarded by antigravityForceMu
 	antigravityFlight  singleflight.Group // 防止同一 Antigravity 账号的并发请求击穿缓存
 	openAIProbeCache   sync.Map           // accountID -> time.Time
 	grokProbeCache     sync.Map           // accountID -> time.Time
@@ -1998,17 +2002,30 @@ type antigravityUsageFlightResult struct {
 	fetched bool
 }
 
+func antigravityUsageFlightKey(account *Account) string {
+	token := sha256.Sum256([]byte(account.GetCredential("access_token")))
+	project := sha256.Sum256([]byte(account.GetCredential("project_id")))
+	return fmt.Sprintf("ag-usage:%d:%x:%x", account.ID, token, project)
+}
+
 func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *Account, force ...bool) (*UsageInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if account.Type == AccountTypeOAuth {
+		expiresAt := account.GetCredentialAsTime("expires_at")
+		if antigravityRefreshRejected(account) || (expiresAt != nil && !now.Before(*expiresAt)) {
+			return antigravityUsageWithAccountStatus(&UsageInfo{UpdatedAt: &now, ErrorCode: errorCodeAccessTokenExpired, Error: "OAuth access token expired"}, account), nil
+		}
+	}
 	if s.antigravityQuotaFetcher == nil || !s.antigravityQuotaFetcher.CanFetch(account) {
-		now := time.Now()
 		return &UsageInfo{UpdatedAt: &now}, nil
 	}
 
 	forceProbe := len(force) > 0 && force[0]
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	requestStarted := time.Now()
+	flightKey := antigravityUsageFlightKey(account)
 	fetchDeadline := requestStarted.Add(30 * time.Second)
 	// One total caller budget, even when a force request joined a cache-only flight.
 	waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -2016,38 +2033,37 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	if forceProbe {
 		s.cache.antigravityForceMu.Lock()
 		if s.cache.antigravityForce == nil {
-			s.cache.antigravityForce = make(map[int64]int)
+			s.cache.antigravityForce = make(map[string]int)
 		}
-		s.cache.antigravityForce[account.ID]++
+		s.cache.antigravityForce[flightKey]++
 		s.cache.antigravityForceMu.Unlock()
 		defer func() {
 			s.cache.antigravityForceMu.Lock()
-			s.cache.antigravityForce[account.ID]--
-			if s.cache.antigravityForce[account.ID] == 0 {
-				delete(s.cache.antigravityForce, account.ID)
+			s.cache.antigravityForce[flightKey]--
+			if s.cache.antigravityForce[flightKey] == 0 {
+				delete(s.cache.antigravityForce, flightKey)
 			}
 			s.cache.antigravityForceMu.Unlock()
 		}()
 	}
 	// 1. 检查缓存
 	if cached, ok := s.cache.antigravityCache.Load(account.ID); ok {
-		if cache, ok := cached.(*antigravityUsageCache); ok {
+		if cache, ok := cached.(*antigravityUsageCache); ok && cache.credentialID == flightKey {
 			ttl := antigravityCacheTTL(cache.usageInfo)
 			if !forceProbe && time.Since(cache.timestamp) < ttl {
-				return cloneAntigravityUsageForPresentation(cache.usageInfo), nil
+				return antigravityUsageWithAccountStatus(cache.usageInfo, account), nil
 			}
 		}
 	}
 
 	// 2. singleflight 防止并发击穿
-	flightKey := fmt.Sprintf("ag-usage:%d", account.ID)
 	fetch := func() (any, error) {
 		s.cache.antigravityForceMu.Lock()
-		mustFetch := forceProbe || s.cache.antigravityForce[account.ID] > 0
+		mustFetch := forceProbe || s.cache.antigravityForce[flightKey] > 0
 		s.cache.antigravityForceMu.Unlock()
 		// 再次检查缓存（等待期间可能已被填充）
 		if cached, ok := s.cache.antigravityCache.Load(account.ID); ok {
-			if cache, ok := cached.(*antigravityUsageCache); ok {
+			if cache, ok := cached.(*antigravityUsageCache); ok && cache.credentialID == flightKey {
 				ttl := antigravityCacheTTL(cache.usageInfo)
 				// A force caller can reuse a real fetch published since it arrived.
 				// This also closes the gap between a cache-only flight completing
@@ -2061,7 +2077,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 
 		var previous *UsageInfo
 		if cached, ok := s.cache.antigravityCache.Load(account.ID); ok {
-			if old, ok := cached.(*antigravityUsageCache); ok {
+			if old, ok := cached.(*antigravityUsageCache); ok && old.credentialID == flightKey {
 				previous = old.usageInfo
 			}
 		}
@@ -2075,24 +2091,21 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		if err == nil && (fetchResult == nil || fetchResult.UsageInfo == nil) {
 			err = fmt.Errorf("empty Antigravity quota response")
 		}
+		var usage *UsageInfo
 		if err != nil {
-			degraded := buildAntigravityDegradedUsage(err)
-			degraded = mergeAntigravityLastGood(degraded, previous)
-			enrichUsageWithAccountError(degraded, account)
-			s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-				usageInfo: degraded,
-				timestamp: time.Now(),
-			})
-			return antigravityUsageFlightResult{usage: degraded, fetched: true}, nil
+			usage = buildAntigravityDegradedUsage(err)
+		} else {
+			usage = fetchResult.UsageInfo
 		}
-
-		fetchResult.UsageInfo = mergeAntigravityLastGood(fetchResult.UsageInfo, previous)
-		enrichUsageWithAccountError(fetchResult.UsageInfo, account)
-		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-			usageInfo: fetchResult.UsageInfo,
-			timestamp: time.Now(),
+		usage = mergeAntigravityLastGood(usage, previous)
+		s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+			credentialID:     flightKey,
+			usageInfo:        usage,
+			timestamp:        time.Now(),
+			accountUpdatedAt: account.UpdatedAt,
+			fetchStartedAt:   requestStarted,
 		})
-		return antigravityUsageFlightResult{usage: fetchResult.UsageInfo, fetched: true}, nil
+		return antigravityUsageFlightResult{usage: usage, fetched: true}, nil
 	}
 	// At most one retry after joining an already-resolving cache-only result.
 	// Pending force demand makes every subsequent shared closure bypass inner cache.
@@ -2112,10 +2125,47 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			if forceProbe && !value.fetched {
 				continue
 			}
-			return cloneAntigravityUsageForPresentation(value.usage), nil
+			return antigravityUsageWithAccountStatus(value.usage, account), nil
 		}
 	}
 	return nil, fmt.Errorf("antigravity force refresh did not fetch upstream")
+}
+
+func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) {
+	for {
+		current, loaded := c.antigravityCache.LoadOrStore(accountID, entry)
+		if !loaded {
+			return
+		}
+		cached := current.(*antigravityUsageCache)
+		if cached.accountUpdatedAt.After(entry.accountUpdatedAt) ||
+			(cached.accountUpdatedAt.Equal(entry.accountUpdatedAt) && cached.fetchStartedAt.After(entry.fetchStartedAt)) {
+			return
+		}
+		if c.antigravityCache.CompareAndSwap(accountID, current, entry) {
+			return
+		}
+	}
+}
+
+func antigravityRefreshRejected(account *Account) bool {
+	message := strings.ToLower(strings.TrimSpace(account.ErrorMessage))
+	return account.Status == StatusError && strings.HasPrefix(message, "token refresh failed (non-retryable):") &&
+		(strings.Contains(message, "invalid_grant") || strings.Contains(message, "invalid_refresh_token"))
+}
+
+func antigravityUsageWithAccountStatus(raw *UsageInfo, account *Account) *UsageInfo {
+	usage := cloneAntigravityUsageForPresentation(raw)
+	if account.Type == AccountTypeOAuth && (usage.ErrorCode == errorCodeUnauthenticated || usage.ErrorCode == errorCodeAccessTokenExpired) {
+		rejected := antigravityRefreshRejected(account)
+		usage.NeedsReauth = rejected || strings.TrimSpace(account.GetCredential("refresh_token")) == ""
+		if rejected {
+			usage.ErrorCode = errorCodeUnauthenticated
+			usage.Error = "OAuth refresh credential was rejected"
+		}
+	}
+	enrichUsageWithAccountError(usage, account)
+	return usage
 }
 
 func (s *AccountUsageService) getGrokUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
@@ -2284,12 +2334,9 @@ func antigravityCacheTTL(info *UsageInfo) time.Duration {
 // buildAntigravityDegradedUsage 从 FetchQuota 错误构建降级 UsageInfo
 func buildAntigravityDegradedUsage(err error) *UsageInfo {
 	now := time.Now()
-	errMsg := fmt.Sprintf("usage API error: %v", err)
-	slog.Warn("antigravity usage fetch failed, returning degraded response", "error", err)
-
 	info := &UsageInfo{
 		UpdatedAt: &now,
-		Error:     errMsg,
+		Error:     "Antigravity quota unavailable",
 	}
 
 	// 从错误信息推断 error_code 和状态标记
@@ -2301,11 +2348,13 @@ func buildAntigravityDegradedUsage(err error) *UsageInfo {
 		strings.Contains(errStr, "invalid_grant"):
 		info.ErrorCode = errorCodeUnauthenticated
 		info.NeedsReauth = true
+		info.Error = "OAuth access token was rejected"
 	case strings.Contains(errStr, "HTTP 429"):
 		info.ErrorCode = errorCodeRateLimited
 	default:
 		info.ErrorCode = errorCodeNetworkError
 	}
+	slog.Warn("antigravity usage fetch failed", "code", info.ErrorCode)
 
 	return info
 }

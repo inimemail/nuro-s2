@@ -124,7 +124,11 @@ def main() -> int:
         results.append({"name": "toolchain-preflight", "exit_code": 1})
     else:
         if selected("contracts"):
-            ok &= run("protected", ["python3", "tools/check_upgrade_contracts.py"])
+            ok &= run("protected", [
+                "python3", "tools/check_upgrade_contracts.py",
+                "--manifest", "docs/upgrades/v0228-protected.json",
+                "--baseline", "c38ae7f3d88833f646774ce6ed39e3c22098fa7a",
+            ])
             ok &= run("tool-tests", ["python3", "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py"])
             ok &= run("diff", ["git", "diff", "--check"])
         if selected("go"):

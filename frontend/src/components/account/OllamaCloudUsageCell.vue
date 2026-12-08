@@ -6,9 +6,15 @@
         <Icon name="refresh" size="xs" :class="{ 'animate-spin motion-reduce:animate-none': loading }" />
       </button>
     </div>
-    <QuotaUsageBar :label="t('admin.accounts.ollamaFiveHourShort')" :value="state?.snapshot?.data?.five_hour?.used_percent" />
-    <QuotaUsageBar :label="t('admin.accounts.ollamaSevenDayShort')" :value="state?.snapshot?.data?.seven_day?.used_percent" />
-    <span v-if="error || ['error', 'failed'].includes(state?.snapshot?.status || '')" class="block truncate text-amber-600 dark:text-amber-400" role="status" :title="error">{{ t('quotaDisplay.failed') }}</span>
+    <div v-if="credits" class="flex items-baseline justify-between gap-2 text-gray-600 dark:text-gray-300">
+      <span>{{ t('admin.accounts.ollamaCreditRemaining') }}</span>
+      <strong class="tabular-nums">{{ balance }}</strong>
+    </div>
+    <template v-else>
+      <QuotaUsageBar :label="t('admin.accounts.ollamaFiveHourShort')" :value="state?.snapshot?.data?.five_hour?.used_percent" />
+      <QuotaUsageBar :label="t('admin.accounts.ollamaSevenDayShort')" :value="state?.snapshot?.data?.seven_day?.used_percent" />
+    </template>
+    <span v-if="error || ['error', 'failed', 'unauthorized'].includes(state?.snapshot?.status || '')" class="block truncate text-amber-600 dark:text-amber-400" role="status" :title="error">{{ t('quotaDisplay.failed') }}</span>
     <span v-else-if="state?.snapshot?.fetched_at" class="block truncate text-gray-400" :title="state.snapshot.fetched_at">{{ t('quotaDisplay.updated') }} · {{ state.snapshot.fetched_at }}</span>
   </div>
 </template>
@@ -17,20 +23,27 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import { extractSafeApiErrorMessage, isApiRequestCancelled } from '@/utils/apiError'
+import { ollamaUsageBaseURL } from '@/utils/additionalProviders'
 import Icon from '@/components/icons/Icon.vue'
 import QuotaUsageBar from './QuotaUsageBar.vue'
 import type { Account, OllamaCloudUsageState } from '@/types'
 const props = defineProps<{ account: Account }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const state = ref<OllamaCloudUsageState | null>(null)
 const loading = ref(false)
 const error = ref('')
 let generation = 0
 let snapshotRevision = 0
 let controller: AbortController | null = null
-const baseURL = computed(() => String(props.account.credentials?.base_url || '').replace(/\/$/, '').toLowerCase())
-const eligible = computed(() => props.account.type === 'apikey' && ['openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.account.platform) && ['https://ollama.com', 'https://ollama.com/v1'].includes(baseURL.value))
-const identity = computed(() => JSON.stringify([props.account.id, props.account.platform, props.account.type, props.account.credentials?.api_key, props.account.extra?.ollama_cloud_usage_session, baseURL.value, eligible.value]))
+const baseURL = computed(() => ollamaUsageBaseURL(props.account))
+const eligible = computed(() => Boolean(baseURL.value))
+const credits = computed(() => props.account.credentials?.account_mode === 'ollama_credits')
+const balance = computed(() => {
+  const data = state.value?.snapshot?.data
+  const value = data?.mode === 'ollama_credits' ? data.balance_usd : undefined
+  return value === undefined ? '—' : new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(value)
+})
+const identity = computed(() => JSON.stringify([props.account.id, props.account.platform, props.account.type, props.account.credentials?.api_key, props.account.extra?.ollama_cloud_usage_session, baseURL.value, credits.value]))
 async function load(refresh = false) {
   if (!eligible.value || loading.value || (refresh && !state.value?.configured)) return
   const current = generation, revision = snapshotRevision, id = props.account.id, request = new AbortController()

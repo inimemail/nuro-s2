@@ -33,6 +33,18 @@
           :data-testid="`provider-endpoint-${option.value}`" :placeholder="defaults[option.value]" />
       </label>
     </fieldset>
+    <fieldset v-if="platform === 'ollama_cloud'" class="min-w-0 space-y-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600">
+      <legend class="px-1 text-sm font-medium text-gray-700 dark:text-gray-200">{{ t('admin.accounts.ollamaQuotaMode') }}</legend>
+      <select v-model="connection.ollamaMode" class="input" :aria-label="t('admin.accounts.ollamaQuotaMode')">
+        <option value="ollama_legacy">{{ t('admin.accounts.ollamaLegacyMode') }}</option>
+        <option value="ollama_credits">{{ t('admin.accounts.ollamaCreditsMode') }}</option>
+      </select>
+      <label v-if="connection.ollamaMode === 'ollama_credits'" class="block">
+        <span class="input-label">{{ t('admin.accounts.ollamaMonthlyCredit') }}</span>
+        <input v-model.number="connection.monthlyCredit" type="number" min="0.01" step="0.01"
+          class="input" placeholder="USD" />
+      </label>
+    </fieldset>
     <OpenCodeSettings v-if="platform === 'command_code' && connection.mode === 'adaptive'"
       mode="go" v-model:rules="connection.rules" adaptive command-code />
   </section>
@@ -49,7 +61,7 @@ const props = defineProps<{ platform: string }>()
 const connection = defineModel<ProviderConnection>({ required: true })
 const { t } = useI18n()
 const defaults = computed(() => providerConnection(props.platform).endpoints)
-const nativeProtocols = computed(() => props.platform === 'command_code' ? providerProtocolOptions : providerProtocolOptions.slice(0, 1))
+const nativeProtocols = computed(() => props.platform === 'cline' ? providerProtocolOptions.slice(0, 1) : providerProtocolOptions)
 const options = computed(() => [{ value: 'adaptive', label: 'adaptive', icon: 'swap' } as const, ...nativeProtocols.value])
 const visibleEndpoints = computed(() => connection.value.mode === 'adaptive'
   ? nativeProtocols.value

@@ -149,6 +149,47 @@ func TestAdminServiceCreateAccount_AllowsTypeSafeAPIKeyProbe(t *testing.T) {
 	require.Equal(t, true, created.Extra[UpstreamBillingProbeEnabledExtraKey])
 }
 
+func TestAdminServiceOllamaCloudModelListWrites(t *testing.T) {
+	ctx := context.Background()
+	account := &Account{
+		ID: 42, Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture-key"},
+		Extra:       map[string]any{"allowed_models": []any{"gpt-oss:120b"}},
+	}
+	repo := &accountRepoStubForBulkUpdate{
+		getByIDAccounts:  map[int64]*Account{account.ID: account},
+		getByIDsAccounts: []*Account{account},
+	}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	disabled := map[string]any{"allowed_models": []any{}}
+	created, err := svc.CreateAccount(ctx, &CreateAccountInput{
+		Name: "Ollama", Platform: account.Platform, Type: account.Type,
+		Credentials: account.Credentials, Extra: maps.Clone(disabled), SkipDefaultGroupBind: true,
+	})
+	require.NoError(t, err)
+	require.Empty(t, created.AdditionalProviderModelIDs())
+	require.False(t, created.IsModelSupported("gpt-oss:120b"))
+
+	malformed := map[string]any{"allowed_models": "gpt-oss:120b"}
+	_, err = svc.UpdateAccount(ctx, account.ID, &UpdateAccountInput{Extra: maps.Clone(malformed)})
+	require.ErrorContains(t, err, "Configure upstream models")
+	require.Empty(t, repo.updateCalls)
+
+	updated, err := svc.UpdateAccount(ctx, account.ID, &UpdateAccountInput{Extra: maps.Clone(disabled)})
+	require.NoError(t, err)
+	require.Equal(t, []any{}, updated.Extra["allowed_models"])
+	require.False(t, updated.IsModelSupported("gpt-oss:120b"))
+
+	require.ErrorContains(t, svc.UpdateAccountExtra(ctx, account.ID, maps.Clone(malformed)), "Configure upstream models")
+	_, err = svc.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{account.ID}, Extra: maps.Clone(malformed)})
+	require.ErrorContains(t, err, "Configure upstream models")
+	require.Empty(t, repo.bulkUpdateCalls)
+	_, err = svc.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{account.ID}, Extra: maps.Clone(disabled)})
+	require.NoError(t, err)
+	require.Equal(t, []any{}, repo.bulkUpdatePayload.Extra["allowed_models"])
+}
+
 func TestAdminServiceCreateAccount_RejectsConflictingProbeFlags(t *testing.T) {
 	repo := &accountRepoStubForBulkUpdate{}
 	svc := &adminServiceImpl{accountRepo: repo}

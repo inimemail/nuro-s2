@@ -228,6 +228,27 @@ type smartRetryResult struct {
 	switchError *AntigravityAccountSwitchError // 模型限流时返回账号切换信号
 }
 
+func antigravityRetryAfter(headers http.Header, now time.Time) time.Duration {
+	const cap = 30 * time.Second
+	raw := strings.TrimSpace(headers.Get("Retry-After"))
+	if seconds, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		return time.Duration(min(seconds, uint64(cap/time.Second))) * time.Second
+	}
+	if reset, err := http.ParseTime(raw); err == nil {
+		if reset.After(now) {
+			return min(reset.Sub(now), cap)
+		}
+	}
+	return 0
+}
+
+func maxAntigravityRetryDelay(first, second time.Duration) time.Duration {
+	if second > first {
+		return second
+	}
+	return first
+}
+
 // handleSmartRetry 处理 OAuth 账号的智能重试逻辑
 // 将 429/503 限流处理逻辑抽取为独立函数，减少 antigravityRetryLoop 的复杂度
 func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParams, resp *http.Response, respBody []byte, baseURL string, urlIdx int, availableURLs []string) *smartRetryResult {
@@ -244,6 +265,14 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 	// 判断是否触发智能重试
 	shouldSmartRetry, shouldRateLimitModel, waitDuration, modelName, isModelCapacityExhausted := shouldTriggerAntigravitySmartRetry(p.account, respBody)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if delay := antigravityRetryAfter(resp.Header, time.Now()); delay > waitDuration {
+			waitDuration = delay
+			if shouldSmartRetry && delay >= antigravityRateLimitThreshold {
+				shouldSmartRetry, shouldRateLimitModel = false, true
+			}
+		}
+	}
 	if shouldRateLimitModel && modelName == "" {
 		modelName = resolveFinalAntigravityModelKey(p.ctx, p.account, p.requestedModel)
 	}
@@ -313,6 +342,9 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 		if isModelCapacityExhausted {
 			maxAttempts = antigravityModelCapacityRetryMaxAttempts
 			waitDuration = antigravityModelCapacityRetryWait
+			if resp.StatusCode == http.StatusTooManyRequests {
+				waitDuration = maxAntigravityRetryDelay(waitDuration, antigravityRetryAfter(resp.Header, time.Now()))
+			}
 
 			// 全局去重：如果其他 goroutine 已在重试同一模型且尚在 cooldown 中，直接返回 503
 			if modelName != "" {
@@ -393,27 +425,33 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 
 			if retryResp.StatusCode == http.StatusTooManyRequests {
+				headerWait := antigravityRetryAfter(retryResp.Header, time.Now())
+				rateLimitDuration = maxAntigravityRetryDelay(headerWait, rateLimitDuration)
 				info := parseAntigravitySmartRetryInfo(lastRetryBody)
 				if info != nil && info.IsQuotaExhausted && (info.ModelName == "" || info.ModelName == modelName) &&
 					lastRetryBodyComplete {
 					quotaResponse = bufferedAntigravityRetryResponse(retryResp, lastRetryBody)
 					if info.HasRetryDelay || isModelCapacityExhausted {
-						rateLimitDuration = info.RetryDelay
+						rateLimitDuration = maxAntigravityRetryDelay(headerWait, info.RetryDelay)
 					}
 					break
 				}
 				if !isModelCapacityExhausted && info != nil && !info.IsQuotaExhausted && info.ModelName == modelName {
 					if info.HasRetryDelay {
-						rateLimitDuration = info.RetryDelay
+						rateLimitDuration = maxAntigravityRetryDelay(headerWait, info.RetryDelay)
 					}
-					if info.RetryDelay >= antigravityRateLimitThreshold {
+					if maxAntigravityRetryDelay(headerWait, info.RetryDelay) >= antigravityRateLimitThreshold {
 						break
 					}
-					waitDuration = info.RetryDelay
+					waitDuration = maxAntigravityRetryDelay(headerWait, info.RetryDelay)
 					if waitDuration < antigravitySmartRetryMinWait {
 						waitDuration = antigravitySmartRetryMinWait
 					}
 				}
+				if headerWait >= antigravityRateLimitThreshold {
+					break
+				}
+				waitDuration = maxAntigravityRetryDelay(waitDuration, headerWait)
 			}
 		}
 

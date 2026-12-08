@@ -11068,11 +11068,11 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 	}
 
-	finalizePostUsageBilling(billingCtx, p, deps, result)
+	finalizePostUsageBilling(billingCtx, p, deps, result, strconv.FormatInt(cmd.APIKeyID, 10)+":"+cmd.RequestID)
 	return true, nil
 }
 
-func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
+func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult, deductionKey ...string) {
 	if p == nil || p.Cost == nil || deps == nil {
 		return
 	}
@@ -11130,7 +11130,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	// Notification checks run async — all parameters are already captured,
 	// no dependency on the request context or upstream connection.
 	if deps.balanceNotifyService != nil {
-		deps.balanceNotifyService.enqueueBillingNotification(p, result)
+		deps.balanceNotifyService.enqueueBillingNotification(p, result, deductionKey...)
 	}
 }
 

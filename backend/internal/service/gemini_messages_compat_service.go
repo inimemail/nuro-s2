@@ -3424,7 +3424,7 @@ func unwrapGeminiResponse(raw []byte) ([]byte, error) {
 	return raw, nil
 }
 
-func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel string, rawData []byte, includeInlineData bool) (map[string]any, *ClaudeUsage) {
+func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel string, rawData []byte, includeInlineData bool, observeTool ...func(string, string)) (map[string]any, *ClaudeUsage) {
 	usage := extractGeminiUsage(rawData)
 	if usage == nil {
 		usage = &ClaudeUsage{}
@@ -3464,9 +3464,14 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 							}
 							args := fc["args"]
 							sawToolUse = true
+							toolID := "toolu_" + randomHex(8)
+							if len(observeTool) > 0 {
+								signature, _ := pm["thoughtSignature"].(string)
+								observeTool[0](toolID, signature)
+							}
 							contentBlocks = append(contentBlocks, map[string]any{
 								"type":  "tool_use",
-								"id":    "toolu_" + randomHex(8),
+								"id":    toolID,
 								"name":  name,
 								"input": args,
 							})
@@ -4023,11 +4028,14 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							}
 						}
 					}
-				case "image":
+				case "image", "document":
 					if src, ok := bm["source"].(map[string]any); ok {
 						if srcType, _ := src["type"].(string); srcType == "base64" {
 							mediaType, _ := src["media_type"].(string)
 							data, _ := src["data"].(string)
+							if bt == "document" && (mediaType != "application/pdf" || len(data) > 16<<20 || !isValidGeminiInlineBase64(data)) {
+								return nil, fmt.Errorf("invalid Gemini PDF document")
+							}
 							if mediaType != "" && data != "" {
 								parts = append(parts, map[string]any{
 									"inlineData": map[string]any{

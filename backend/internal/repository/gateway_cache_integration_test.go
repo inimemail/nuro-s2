@@ -107,3 +107,22 @@ func (s *GatewayCacheSuite) TestGetSessionAccountID_CorruptedValue() {
 func TestGatewayCacheSuite(t *testing.T) {
 	suite.Run(t, new(GatewayCacheSuite))
 }
+
+func (s *GatewayCacheSuite) TestGeminiResponseStateScopeAndWriteOnce() {
+	first := NewGatewayCache(s.rdb).(*gatewayCache)
+	second := NewGatewayCache(s.rdb).(*gatewayCache)
+	const id = "resp_fixture"
+	require.NoError(s.T(), first.SaveGeminiResponsesHistory(s.ctx, 7, 9, id, []byte("first"), time.Minute))
+	require.NoError(s.T(), second.SaveGeminiResponsesHistory(s.ctx, 7, 9, id, []byte("second"), time.Hour))
+	body, err := second.LoadGeminiResponsesHistory(s.ctx, 7, 9, id)
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), "first", string(body))
+	_, err = second.LoadGeminiResponsesHistory(s.ctx, 8, 9, id)
+	require.ErrorIs(s.T(), err, redis.Nil)
+	_, err = second.LoadGeminiResponsesHistory(s.ctx, 7, 10, id)
+	require.ErrorIs(s.T(), err, redis.Nil)
+	ttl, err := s.rdb.TTL(s.ctx, "gemini:responses:v1:7:9:"+id).Result()
+	require.NoError(s.T(), err)
+	require.Positive(s.T(), ttl)
+	require.LessOrEqual(s.T(), ttl, time.Minute)
+}

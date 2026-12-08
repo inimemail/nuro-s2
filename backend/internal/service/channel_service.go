@@ -252,7 +252,7 @@ func newEmptyChannelCache() *channelCache {
 func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform string) {
 	for j := range ch.ModelPricing {
 		pricing := &ch.ModelPricing[j]
-		if !isPlatformPricingMatch(platform, pricing.Platform) {
+		if !isPlatformPricingMatch(platform, pricing.Platform) && !(platform == PlatformComposite && pricing.Platform == PlatformOllamaCloud) {
 			continue // 跳过非本平台的定价
 		}
 		// 使用定价条目的原始平台作为缓存 key，防止跨平台同名模型冲突
@@ -276,7 +276,11 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 // expandMappingToCache 将渠道的模型映射展开到缓存（按分组+平台维度）。
 // 各平台严格独立：antigravity 分组只匹配 antigravity 映射。
 func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform string) {
-	for _, mappingPlatform := range matchingPlatforms(platform) {
+	platforms := matchingPlatforms(platform)
+	if platform == PlatformComposite {
+		platforms = append(platforms, PlatformOllamaCloud)
+	}
+	for _, mappingPlatform := range platforms {
 		platformMapping, ok := ch.ModelMapping[mappingPlatform]
 		if !ok {
 			continue
@@ -514,10 +518,19 @@ func (s *ChannelService) lookupGroupChannel(ctx context.Context, groupID int64) 
 	if !ok || !ch.IsActive() {
 		return nil, nil
 	}
+	platform := cache.groupPlatform[groupID]
+	if platform == PlatformComposite {
+		if target, _ := ResolvedTargetPlatformFromContext(ctx); target == PlatformOllamaCloud {
+			platform = target
+		}
+		if exact, _ := ctx.Value(ollamaCloudPricingKey{}).(bool); exact {
+			platform = PlatformOllamaCloud
+		}
+	}
 	return &channelLookup{
 		cache:    cache,
 		channel:  ch,
-		platform: cache.groupPlatform[groupID],
+		platform: platform,
 	}, nil
 }
 

@@ -31,6 +31,7 @@ const (
 	PlatformTypeSafe    = "typesafe"
 	PlatformCommandCode = "command_code"
 	PlatformCline       = "cline"
+	PlatformOllamaCloud = "ollama_cloud"
 	PlatformComposite   = "composite"
 )
 

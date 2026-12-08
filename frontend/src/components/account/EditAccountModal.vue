@@ -3303,6 +3303,17 @@
         </div>
       </div>
 
+      <div
+        v-if="account?.platform === 'openai' && (account.type === 'oauth' || account.type === 'setup-token') && !isSparkShadowAccount"
+        class="flex items-start justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="min-w-0">
+          <p class="input-label mb-0">{{ t('admin.accounts.openai.codexCompression') }}</p>
+          <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.codexCompressionDesc') }}</p>
+        </div>
+        <Toggle v-model="codexRequestCompression" :aria-label="t('admin.accounts.openai.codexCompression')" />
+      </div>
+
       <!-- OpenAI OAuth subscription tier manual override -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && !isSparkShadowAccount"
@@ -4086,6 +4097,7 @@ import {
   resolveOpenAIWSModeFromExtra
 } from '@/utils/openaiWsMode'
 import {
+  getModelsByPlatform,
   getPresetMappingsByPlatform,
   commonErrorCodes,
   buildModelMappingObject,
@@ -4620,6 +4632,7 @@ const openaiFlattenNamespacesEnabled = ref(false)
 const openAIImagesURLToBase64Enabled = ref(false)
 const openAIImageSizeTiers = ref(readOpenAIImageSizeTiers(undefined))
 const codexFingerprintMode = ref<'off' | 'device' | 'session' | 'full'>('off')
+const codexRequestCompression = ref(false)
 const codexFingerprintModeOptions = [
   { value: 'off', label: '关闭（透传，默认）' },
   { value: 'device', label: '设备收敛' },
@@ -5667,6 +5680,13 @@ const loadModelRestrictionFromMapping = (rawMapping?: Record<string, unknown>) =
 const buildModelRestrictionMapping = () =>
   buildModelMappingObject('combined', allowedModels.value, modelMappings.value)
 
+const ollamaModelsWithoutMapping = (account: Account): string[] => {
+  const configured = account.extra?.allowed_models
+  if (configured === undefined || configured === null) return [...getModelsByPlatform('ollama_cloud')]
+  if (!Array.isArray(configured) || !configured.every(model => typeof model === 'string')) return []
+  return [...new Set(configured.map(model => model.trim()))].sort()
+}
+
 const upstreamRequestIdHeader = ref('')
 const upstreamGroupSyncEnabled = ref(false)
 function readUpstreamRequestIdHeader(extra: Account['extra']) {
@@ -5716,6 +5736,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openAIImageSizeTiers.value = readOpenAIImageSizeTiers(accountExtra)
   const fpMode = accountExtra.codex_fingerprint_mode
   codexFingerprintMode.value = fpMode === 'device' || fpMode === 'session' || fpMode === 'full' ? fpMode : 'off'
+  codexRequestCompression.value = newAccount.extra?.codex_request_compression === true
   editPlanType.value = typeof credentials?.plan_type === 'string' ? credentials.plan_type.trim().toLowerCase() : ''
   cnBillingMode.value = accountExtra.cn_billing_mode === 'coding_plan' && ['kimi', 'zhipu', 'minimax'].includes(newAccount.platform)
     ? 'coding_plan'
@@ -6032,6 +6053,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
+    if (newAccount.platform === 'ollama_cloud' && allowedModels.value.length === 0 && modelMappings.value.length === 0) {
+      allowedModels.value = ollamaModelsWithoutMapping(newAccount)
+    }
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -7078,7 +7102,17 @@ const handleSubmit = async () => {
       // Add model mapping if configured（OpenAI 开启自动透传时保留现有映射，不再编辑）
       if (shouldApplyModelMapping) {
         const modelMapping = buildModelRestrictionMapping()
-        if (modelMapping) {
+        let inheritedOllamaModels = false
+        if (props.account.platform === 'ollama_cloud') {
+          const hadMapping = Object.keys((currentCredentials.model_mapping as Record<string, unknown> | undefined) ?? {}).length > 0
+          const inheritedModels = ollamaModelsWithoutMapping(props.account)
+          inheritedOllamaModels = !hadMapping && modelMappings.value.length === 0 &&
+            JSON.stringify([...allowedModels.value].sort()) === JSON.stringify(inheritedModels.sort())
+          if (!modelMapping && !inheritedOllamaModels && allowedModels.value.length === 0 && modelMappings.value.length === 0) {
+            updatePayload.extra = { ...props.account.extra, allowed_models: [] }
+          }
+        }
+        if (modelMapping && !inheritedOllamaModels) {
           newCredentials.model_mapping = modelMapping
         } else {
           delete newCredentials.model_mapping
@@ -7848,6 +7882,9 @@ const handleSubmit = async () => {
       if (props.account.type === 'oauth' || props.account.type === 'setup-token') {
         if (codexFingerprintMode.value === 'off') delete newExtra.codex_fingerprint_mode
         else newExtra.codex_fingerprint_mode = codexFingerprintMode.value
+        if (codexRequestCompression.value || props.account.extra?.codex_request_compression === true) {
+          newExtra.codex_request_compression = codexRequestCompression.value
+        }
         if (codexCLIOnlyEnabled.value) {
           newExtra.codex_cli_only = true
         } else if (hadCodexCLIOnlyEnabled) {

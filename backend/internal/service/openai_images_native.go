@@ -140,6 +140,8 @@ func buildOpenAIImagesOAuthPayload(parsed *OpenAIImagesRequest, model string) ([
 	endpoint := "/images/generations"
 	if parsed.IsEdits() {
 		endpoint = "/images/edits"
+	}
+	if parsed.IsEdits() || len(parsed.Uploads) > 0 || len(parsed.InputImageURLs) > 0 {
 		images := make([]map[string]string, 0, len(parsed.Uploads)+len(parsed.InputImageURLs))
 		for _, url := range parsed.InputImageURLs {
 			images = append(images, map[string]string{"image_url": url})
@@ -154,7 +156,11 @@ func buildOpenAIImagesOAuthPayload(parsed *OpenAIImagesRequest, model string) ([
 		if len(images) == 0 {
 			return nil, "", fmt.Errorf("image input is required")
 		}
-		payload["images"] = images
+		if parsed.IsEdits() {
+			payload["images"] = images
+		} else {
+			payload["image"] = images
+		}
 		for key, input := range map[string]struct {
 			url    string
 			upload *OpenAIImagesUpload

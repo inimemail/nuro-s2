@@ -334,6 +334,19 @@ func TestLoadDefaultOpenAIResponseHeaderTimeoutUnlimited(t *testing.T) {
 	require.Equal(t, 0, cfg.Gateway.OpenAIResponseHeaderTimeout)
 }
 
+func TestLoadUpstreamGzipRequestHosts(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.Gateway.UpstreamGzipRequestHosts)
+
+	t.Setenv("GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS", "opencode.ai")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{"opencode.ai"}, cfg.Gateway.UpstreamGzipRequestHosts)
+}
+
 func TestLoadDefaultCodexIdentityEnforcementEnabled(t *testing.T) {
 	resetViperWithJWTSecret(t)
 

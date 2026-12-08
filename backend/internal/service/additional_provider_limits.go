@@ -107,7 +107,7 @@ func (s *RateLimitService) handleAdditionalProviderLimit(
 }
 
 func additionalProviderQuotaError(account *Account, status int, body []byte) (reason, message string) {
-	if account == nil || !IsAdditionalAPIKeyProvider(account.Platform) || account.additionalProviderOfficialHost() == "" {
+	if account == nil || account.Platform == PlatformOllamaCloud || !IsAdditionalAPIKeyProvider(account.Platform) || account.additionalProviderOfficialHost() == "" {
 		return "", ""
 	}
 	switch status {

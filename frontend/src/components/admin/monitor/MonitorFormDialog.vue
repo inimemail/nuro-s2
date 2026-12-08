@@ -451,6 +451,7 @@ const providerOptions = computed<ProviderOption[]>(() => [
   { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
   { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
   { value: 'command_code', label: 'Command Code' },
+  { value: 'ollama_cloud', label: 'Ollama Cloud' },
   { value: 'cline', label: 'Cline' },
 ])
 

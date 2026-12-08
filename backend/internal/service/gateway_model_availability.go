@@ -38,7 +38,18 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
-	accounts, _, err := s.listSchedulableAccounts(ctx, groupID, platform, false)
+	var accounts []Account
+	var err error
+	if s.schedulerSnapshot != nil {
+		var found bool
+		_, forced := ResolvedTargetPlatformFromContext(ctx)
+		accounts, found = localAccountsForAvailability(ctx, s.schedulerSnapshot, groupID, platform, forced)
+		if !found {
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		}
+	} else {
+		accounts, _, err = s.listSchedulableAccounts(ctx, groupID, platform, false)
+	}
 	if err != nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
@@ -60,6 +71,17 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	}
 	diag.RetryAfterSeconds = clientRetryAfterSeconds(earliest, s.cfg)
 	return diag
+}
+
+func localAccountsForAvailability(ctx context.Context, snapshot *SchedulerSnapshotService, groupID *int64, platform string, forced bool) ([]Account, bool) {
+	if ctx.Err() != nil || snapshot.localSnapshot == nil {
+		return nil, false
+	}
+	bucket := snapshot.bucketFor(groupID, platform, snapshot.resolveMode(platform, forced))
+	if !snapshot.localSnapshotEnabledForBucket(bucket) {
+		return nil, false
+	}
+	return snapshot.localSnapshot.Get(bucket, time.Now())
 }
 
 func persistedAccountCooldown(ctx context.Context, account *Account, model string) time.Duration {

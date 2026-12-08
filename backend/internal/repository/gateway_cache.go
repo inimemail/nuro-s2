@@ -84,6 +84,16 @@ func NewGatewayCache(rdb *redis.Client) service.GatewayCache {
 	return &gatewayCache{rdb: rdb}
 }
 
+func (c *gatewayCache) LoadGeminiResponsesHistory(ctx context.Context, groupID, keyID int64, responseID string) ([]byte, error) {
+	key := fmt.Sprintf("gemini:responses:v1:%d:%d:%s", groupID, keyID, responseID)
+	return c.rdb.Get(ctx, key).Bytes()
+}
+
+func (c *gatewayCache) SaveGeminiResponsesHistory(ctx context.Context, groupID, keyID int64, responseID string, value []byte, ttl time.Duration) error {
+	key := fmt.Sprintf("gemini:responses:v1:%d:%d:%s", groupID, keyID, responseID)
+	return c.rdb.SetNX(ctx, key, value, ttl).Err()
+}
+
 // buildSessionKey 构建 session key，包含 groupID 实现分组隔离
 // 格式: sticky_session:{groupID}:{sessionHash}
 func buildSessionKey(groupID int64, sessionHash string) string {

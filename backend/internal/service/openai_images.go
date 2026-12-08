@@ -258,7 +258,7 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 			}
 		}
 	}
-	if markup := gjson.GetBytes(body, "markup"); markup.Exists() {
+	if markup := gjson.GetBytes(body, "markup"); markup.Exists() && markup.Type != gjson.Null {
 		if !markup.IsObject() || markup.Get("file_id").Exists() || markup.Get("image_url").Type != gjson.String || strings.TrimSpace(markup.Get("image_url").String()) == "" {
 			return fmt.Errorf("markup requires image_url; file_id is not supported")
 		}
@@ -300,15 +300,14 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	req.Moderation = strings.TrimSpace(gjson.GetBytes(body, "moderation").String())
 	req.InputFidelity = strings.TrimSpace(gjson.GetBytes(body, "input_fidelity").String())
 	req.Style = strings.TrimSpace(gjson.GetBytes(body, "style").String())
-	req.HasMask = gjson.GetBytes(body, "mask").Exists()
-	if outputCompression := gjson.GetBytes(body, "output_compression"); outputCompression.Exists() {
+	if outputCompression := gjson.GetBytes(body, "output_compression"); outputCompression.Type != gjson.Null {
 		if outputCompression.Type != gjson.Number {
 			return fmt.Errorf("invalid output_compression field type")
 		}
 		v := int(outputCompression.Int())
 		req.OutputCompression = &v
 	}
-	if partialImages := gjson.GetBytes(body, "partial_images"); partialImages.Exists() {
+	if partialImages := gjson.GetBytes(body, "partial_images"); partialImages.Type != gjson.Null {
 		if partialImages.Type != gjson.Number {
 			return fmt.Errorf("invalid partial_images field type")
 		}
@@ -331,20 +330,70 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 				}
 			}
 		}
-		if maskImageURL := strings.TrimSpace(gjson.GetBytes(body, "mask.image_url").String()); maskImageURL != "" {
-			req.MaskImageURL = maskImageURL
+		if mask := gjson.GetBytes(body, "mask"); mask.Type != gjson.Null {
+			url := mask.Get("image_url")
+			if !mask.IsObject() || mask.Get("file_id").Exists() || url.Type != gjson.String || strings.TrimSpace(url.String()) == "" {
+				return fmt.Errorf("mask requires image_url; file_id is not supported")
+			}
+			req.MaskImageURL = strings.TrimSpace(url.String())
 			req.HasMask = true
-		}
-		if gjson.GetBytes(body, "mask.file_id").Exists() {
-			return fmt.Errorf("mask.file_id is not supported (use mask.image_url instead)")
 		}
 		if len(req.InputImageURLs) == 0 {
 			return fmt.Errorf("images[].image_url is required")
 		}
+	} else if err := parseOpenAIImagesGenerationInputs(body, req); err != nil {
+		return err
 	}
 	req.HasNativeOptions = req.HasNativeOptions || hasOpenAINativeImageOptions(func(path string) bool {
-		return gjson.GetBytes(body, path).Exists()
+		return gjson.GetBytes(body, path).Type != gjson.Null
 	})
+	return nil
+}
+
+func parseOpenAIImagesGenerationInputs(body []byte, req *OpenAIImagesRequest) error {
+	readURL := func(value gjson.Result, field string) (string, error) {
+		if value.Type == gjson.Null {
+			return "", nil
+		}
+		if value.IsObject() && !value.Get("file_id").Exists() {
+			value = value.Get("image_url")
+		}
+		if value.Type != gjson.String || strings.TrimSpace(value.String()) == "" {
+			return "", fmt.Errorf("%s requires image_url; file_id is not supported", field)
+		}
+		return strings.TrimSpace(value.String()), nil
+	}
+	for _, field := range []string{"images", "image"} {
+		value := gjson.GetBytes(body, field)
+		if value.Type == gjson.Null {
+			continue
+		}
+		var items []gjson.Result
+		if value.IsArray() {
+			items = value.Array()
+		} else if field == "image" {
+			items = []gjson.Result{value}
+		} else {
+			return fmt.Errorf("invalid images field type")
+		}
+		for _, item := range items {
+			imageURL, err := readURL(item, field)
+			if err != nil {
+				return err
+			}
+			if imageURL != "" {
+				req.InputImageURLs = append(req.InputImageURLs, imageURL)
+			}
+		}
+	}
+	maskURL, err := readURL(gjson.GetBytes(body, "mask"), "mask")
+	if err != nil {
+		return err
+	}
+	req.MaskImageURL, req.HasMask = maskURL, maskURL != ""
+	if len(req.InputImageURLs) == 0 && (req.HasMask || req.MarkupImageURL != "") {
+		return fmt.Errorf("an input image is required with mask or markup")
+	}
 	return nil
 }
 
@@ -489,7 +538,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 	}
 
-	if len(req.Uploads) == 0 && req.IsEdits() {
+	if len(req.Uploads) == 0 && (req.IsEdits() || req.MaskUpload != nil || req.MarkupUpload != nil) {
 		return fmt.Errorf("image file is required")
 	}
 	return nil
@@ -569,7 +618,7 @@ func classifyOpenAIImagesCapability(req *OpenAIImagesRequest) OpenAIImagesCapabi
 	if req.Stream || req.N != 1 || req.HasMask || req.HasNativeOptions {
 		return OpenAIImagesCapabilityNative
 	}
-	if req.IsEdits() && !req.Multipart {
+	if (req.IsEdits() && !req.Multipart) || (!req.IsEdits() && (len(req.InputImageURLs) > 0 || len(req.Uploads) > 0)) {
 		return OpenAIImagesCapabilityNative
 	}
 	if req.ResponseFormat != "" && req.ResponseFormat != "b64_json" {

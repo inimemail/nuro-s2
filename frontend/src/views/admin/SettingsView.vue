@@ -8816,6 +8816,7 @@ const platformQuotaLabels: Record<PlatformType, string> = {
   typesafe: "TypeSafe",
   command_code: "Command Code",
   cline: "Cline",
+  ollama_cloud: "Ollama Cloud",
 };
 
 function defaultLoginAgreementDocuments(): LoginAgreementDocument[] {

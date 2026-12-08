@@ -158,7 +158,7 @@ func openAICompatibleRequestPlatform(ctx context.Context, apiKey *service.APIKey
 	}
 	if apiKey != nil && apiKey.Group != nil {
 		switch apiKey.Group.Platform {
-		case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformCommandCode, service.PlatformCline:
+		case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformCommandCode, service.PlatformCline, service.PlatformOllamaCloud:
 			return apiKey.Group.Platform
 		}
 	}
@@ -1913,6 +1913,9 @@ func normalizeCodexDelegationBootstrap(body []byte) ([]byte, bool) {
 }
 
 func normalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
+	if normalized, changed := normalizeCodexCallOutputBootstrap(body, isCodexHeartbeatCandidate, true); changed {
+		return normalized, true
+	}
 	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, false)
 }
 
@@ -1956,6 +1959,12 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 				continue
 			}
 			return body, false
+		}
+		if allowHistoricalContext {
+			switch typ {
+			case "web_search_call", "file_search_call", "code_interpreter_call", "image_generation_call":
+				continue
+			}
 		}
 		if strings.HasSuffix(typ, "_call") || isResponsesCallOutputType(typ) {
 			if allowHistoricalContext && strings.TrimSpace(stringField(item, "call_id")) != "" {
@@ -2004,7 +2013,14 @@ func isCodexAutomationCandidate(item map[string]any) bool {
 		return false
 	}
 	output, ok := item["output"].(string)
-	return ok && (validCodexAutomationBootstrap(output) || validCodexAutomationHeartbeat(output))
+	return ok && validCodexAutomationBootstrap(output)
+}
+
+func isCodexHeartbeatCandidate(item map[string]any) bool {
+	return stringField(item, "type") == "function_call_output" &&
+		stringField(item, "namespace") == "codex_app" &&
+		stringField(item, "name") == "automation_update" &&
+		validCodexAutomationHeartbeat(stringField(item, "output"))
 }
 
 func stringField(item map[string]any, key string) string {
@@ -2078,6 +2094,27 @@ func validCodexAutomationLastRun(value string) bool {
 }
 
 func validCodexAutomationHeartbeat(value string) bool {
+	if len(value) > 64<<10 {
+		return false
+	}
+	// Desktop emits the last field as literal text even when it contains
+	// XML-looking examples. Only the exact terminal field may carry raw text.
+	if inner, ok := strings.CutPrefix(strings.TrimSpace(value), "<heartbeat>"); ok {
+		if inner, ok = strings.CutSuffix(strings.TrimSpace(inner), "</heartbeat>"); ok {
+			before, instructions, hasInstructions := strings.Cut(inner, "<instructions>")
+			if hasInstructions {
+				if instructions, ok = strings.CutSuffix(strings.TrimSpace(instructions), "</instructions>"); ok &&
+					strings.TrimSpace(instructions) != "" && !strings.Contains(instructions, "</heartbeat>") &&
+					!strings.Contains(instructions, "<instructions>") && !strings.Contains(instructions, "</instructions>") {
+					return validCodexAutomationHeartbeatXML("<heartbeat>" + before + "<instructions>text</instructions></heartbeat>")
+				}
+			}
+		}
+	}
+	return validCodexAutomationHeartbeatXML(value)
+}
+
+func validCodexAutomationHeartbeatXML(value string) bool {
 	decoder := xml.NewDecoder(strings.NewReader(value))
 	var rootSeen, idSeen bool
 	var childName string
@@ -2483,6 +2520,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	userAgent := strings.TrimSpace(c.GetHeader("User-Agent"))
 	sessionID := service.ExtractClientSessionID(c)
 
+	readLimit := service.ResolveOpenAIWSClientReadLimitBytes(h.cfg)
+	c.Header(service.OpenAIWSMaxMessageBytesHeader, strconv.FormatInt(readLimit, 10))
 	wsConn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
 		CompressionMode: coderws.CompressionContextTakeover,
 	})
@@ -2501,7 +2540,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer func() {
 		_ = wsConn.CloseNow()
 	}()
-	wsConn.SetReadLimit(service.ResolveOpenAIWSClientReadLimitBytes(h.cfg))
+	wsConn.SetReadLimit(readLimit)
 
 	ctx := c.Request.Context()
 	msgType, firstMessage, err := service.ReadOpenAIWSClientMessage(

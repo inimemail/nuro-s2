@@ -958,8 +958,9 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
-	AntigravityPreserveSystemNotices     bool `mapstructure:"antigravity_preserve_system_notices"`
-	AnthropicClaudeCodeCompactCacheTTL5m bool `mapstructure:"anthropic_claude_code_compact_cache_ttl_5m"`
+	UpstreamGzipRequestHosts             []string `mapstructure:"upstream_gzip_request_hosts"`
+	AntigravityPreserveSystemNotices     bool     `mapstructure:"antigravity_preserve_system_notices"`
+	AnthropicClaudeCodeCompactCacheTTL5m bool     `mapstructure:"anthropic_claude_code_compact_cache_ttl_5m"`
 	// MinOutputTokens is the floor when translating compatible requests to Responses.
 	MinOutputTokens                  int  `mapstructure:"min_output_tokens"`
 	GeminiExplicitCacheEnabled       bool `mapstructure:"gemini_explicit_cache_enabled"`
@@ -1539,7 +1540,7 @@ type GatewayOpenAIWSConfig struct {
 	ClientReadLimitBytes int64 `mapstructure:"client_read_limit_bytes"`
 	// HTTPBridgeEnabled: 首包过大时，保持客户端 WS，改用 HTTP Responses 上游。
 	HTTPBridgeEnabled bool `mapstructure:"http_bridge_enabled"`
-	// HTTPBridgeThresholdBytes: 触发 HTTP bridge 的入站 WS payload 阈值。
+	// HTTPBridgeThresholdBytes: 触发 HTTP bridge 的入站 WS payload 阈值，0 使用默认 15 MiB。
 	HTTPBridgeThresholdBytes int64 `mapstructure:"http_bridge_threshold_bytes"`
 
 	// Feature 开关：v2 优先于 v1
@@ -2269,6 +2270,7 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 }
 
 func setDefaults() {
+	viper.SetDefault("gateway.upstream_gzip_request_hosts", []string{})
 	viper.SetDefault("security.scoped_admin_api_keys_enabled", false)
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("gateway.anthropic_claude_code_compact_cache_ttl_5m", false)
@@ -2717,7 +2719,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.prewarm_generate_enabled", false)
 	viper.SetDefault("gateway.openai_ws.client_read_limit_bytes", 64*1024*1024)
 	viper.SetDefault("gateway.openai_ws.http_bridge_enabled", true)
-	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 15*1024*1024)
+	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 0)
 	viper.SetDefault("gateway.openai_ws.responses_websockets", false)
 	viper.SetDefault("gateway.openai_ws.responses_websockets_v2", true)
 	// 0 means no fixed per-account connection cap; account concurrency and
@@ -3752,9 +3754,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes < 0 {
 		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be non-negative")
-	}
-	if c.Gateway.OpenAIWS.HTTPBridgeEnabled && c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes == 0 {
-		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be positive when http_bridge_enabled is true")
 	}
 	if c.Gateway.OpenAIWS.FallbackCooldownSeconds < 0 {
 		return fmt.Errorf("gateway.openai_ws.fallback_cooldown_seconds must be non-negative")

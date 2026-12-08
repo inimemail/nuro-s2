@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -49,6 +50,19 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Models manifest is not available for this group")
 		return
 	}
+	localFallback := func() bool {
+		manifest, err := h.gatewayService.LocalCodexModelsManifest(c.Request.Context(), apiKey.Group, c.GetHeader("If-None-Match"))
+		if err != nil || manifest == nil || c.Request.Context().Err() != nil {
+			return false
+		}
+		c.Header("ETag", manifest.ETag)
+		if manifest.NotModified {
+			c.Status(http.StatusNotModified)
+		} else {
+			c.Data(http.StatusOK, "application/json", manifest.Body)
+		}
+		return true
+	}
 	if cfg := apiKey.Group.CodexModelsManifestConfig; cfg.Enabled && len(cfg.AccountIDs) > 0 {
 		manifest, account, err := h.gatewayService.FetchPinnedCodexModelsManifest(c.Request.Context(), apiKey.Group, c.Query("client_version"))
 		if err == nil && manifest != nil {
@@ -70,6 +84,7 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "No available pinned OpenAI accounts")
 			return
 		}
+		localFallback = func() bool { return false }
 	}
 	maxAccountSwitches := h.maxAccountSwitches
 	if maxAccountSwitches <= 0 {
@@ -83,6 +98,9 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		account, err := h.gatewayService.SelectCodexModelsManifestAccountWithExclusions(c.Request.Context(), apiKey.GroupID, failedAccountIDs)
 		if err != nil {
 			if c.Request.Context().Err() != nil {
+				return
+			}
+			if localFallback() {
 				return
 			}
 			status := http.StatusServiceUnavailable
@@ -108,6 +126,9 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 				lastUpstreamErr = err
 				continue
 			}
+			if service.IsRetryableCodexModelsManifestError(err) && localFallback() {
+				return
+			}
 			status := infraerrors.Code(err)
 			if status < http.StatusBadRequest || status > 599 {
 				status = http.StatusBadGateway
@@ -116,6 +137,9 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 			return
 		}
 		if c.Request.Context().Err() != nil {
+			return
+		}
+		if models := gjson.GetBytes(manifest.Body, "models"); models.IsArray() && models.Get("#").Int() == 0 && localFallback() {
 			return
 		}
 		service.RecordCodexClientETag(apiKey, account, manifest)

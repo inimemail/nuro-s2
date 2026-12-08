@@ -374,6 +374,56 @@ function mountModal(account = buildAccount(), groups: any[] = [], simpleMode = t
 }
 
 describe('EditAccountModal', () => {
+  it('can explicitly disable Codex HTTP compression for an existing OAuth account', async () => {
+    const account = buildOpenAIOAuthAccount()
+    account.extra.codex_request_compression = true
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[role="switch"][aria-label="admin.accounts.openai.codexCompression"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(account.id, expect.objectContaining({
+      extra: expect.objectContaining({ codex_request_compression: false })
+    }))
+    wrapper.unmount()
+  })
+
+  it('displays the inherited Ollama Cloud model list without converting it to an explicit mapping on save', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud' as const,
+      credentials: { api_key: 'fixture-key', base_url: 'https://ollama.com/v1' },
+      extra: { allowed_models: ['qwen3.5:397b', 'gpt-oss:120b'] }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('modelValue')).toEqual(['gpt-oss:120b', 'qwen3.5:397b'])
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledOnce()
+    expect(updateAccountMock.mock.lastCall?.[1].credentials.model_mapping).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps Ollama Cloud models disabled after the last explicit model is removed', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'ollama_cloud' as const,
+      credentials: { api_key: 'fixture-key', model_mapping: { 'gpt-oss:120b': 'gpt-oss:120b' } },
+      extra: { allowed_models: ['qwen3.5:397b'] }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.lastCall?.[1].credentials.model_mapping).toBeUndefined()
+    expect(updateAccountMock.mock.lastCall?.[1].extra.allowed_models).toEqual([])
+    wrapper.unmount()
+  })
+
   it('fills only confirmed upstream group fields and preserves the existing save payload', async () => {
     const account = buildAccount()
     account.notes = 'Keep my existing note'

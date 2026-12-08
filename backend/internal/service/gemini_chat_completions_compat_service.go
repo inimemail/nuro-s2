@@ -70,7 +70,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 		return nil, fmt.Errorf("marshal chat completions compat request: %w", err)
 	}
 
-	return s.forwardClaudeBodyAsChatCompletions(ctx, c, account, claudeBody, originalModel, clientStream, includeUsage, startTime, body)
+	return s.forwardClaudeBodyAsChatCompletions(ctx, c, account, claudeBody, originalModel, clientStream, includeUsage, startTime, body, nil)
 }
 
 func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
@@ -83,6 +83,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	includeUsage bool,
 	startTime time.Time,
 	originalChatBody []byte,
+	responses *geminiResponsesRequest,
 ) (*ForwardResult, error) {
 	var req struct {
 		Model  string `json:"model"`
@@ -96,14 +97,18 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	}
 
 	mappedModel := req.Model
-	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
+	if responses != nil || account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(req.Model)
 	}
 	if isImageGenerationModel(mappedModel) {
 		ctx = WithNonOpenAIPoolRequestKind(ctx, NonOpenAIPoolRequestKindImage)
 	}
 
-	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody)
+	var vertex []bool
+	if responses != nil && account.Type == AccountTypeServiceAccount {
+		vertex = []bool{true}
+	}
+	geminiReq, err := convertClaudeMessagesToGeminiGenerateContent(claudeBody, vertex...)
 	if err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -113,6 +118,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	geminiReq = ensureGeminiFunctionCallThoughtSignatures(geminiReq)
 	geminiReq = applyGeminiCompatThinkingConfig(geminiReq, claudeBody, mappedModel, clientStream)
 	responseFormat := json.RawMessage(gjson.GetBytes(originalChatBody, "response_format").Raw)
+	if responses != nil {
+		responseFormat = responses.format
+	}
 	if err := validateGeminiChatResponseFormat(responseFormat, mappedModel); err != nil {
 		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -288,7 +296,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	failedOutcome := false
 	neutralOutcome := false
 	if clientStream {
-		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage)
+		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage, responses)
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +306,12 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		failedOutcome = streamRes.failedOutcome
 		neutralOutcome = streamRes.neutralOutcome
 	} else if useUpstreamStream {
-		collected, usageObj, collectedNeutral, collectErr := s.collectGeminiSSEWithResourceLimits(c, resp, account.Type == AccountTypeOAuth, false, func(payload []byte) { s.observeGeminiCollectedPayload(c, payload) })
+		collected, usageObj, collectedNeutral, collectErr := s.collectGeminiSSEWithResourceLimits(c, resp, account.Type == AccountTypeOAuth, false, func(payload []byte) {
+			s.observeGeminiCollectedPayload(c, payload)
+			if responses != nil {
+				responses.grounding.observe(payload)
+			}
+		})
 		usage = usageObj
 		if collected != nil {
 			if collectedBytes, marshalErr := json.Marshal(collected); marshalErr == nil {
@@ -315,15 +328,14 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 			failedOutcome = !collectedNeutral
 		} else {
 			collectedBytes, _ := json.Marshal(collected)
-			chatResp, usageObj2, conversionErr := geminiResponseToChatCompletions(collected, originalModel, collectedBytes, usageObj)
+			usageObj2, conversionErr := s.writeGeminiCompatResponse(c, collected, originalModel, collectedBytes, usageObj, responses)
 			if conversionErr != nil {
 				return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", safeUpstreamErrorMessage)
 			}
-			c.JSON(http.StatusOK, chatResp)
 			usage = usageObj2
 		}
 	} else {
-		usageResp, responseNeutral, err := s.handleChatCompletionsNonStreamingResponseFromGemini(c, resp, originalModel, account.Type == AccountTypeOAuth)
+		usageResp, responseNeutral, err := s.handleChatCompletionsNonStreamingResponseFromGemini(c, resp, originalModel, account.Type == AccountTypeOAuth, responses)
 		if err != nil {
 			return nil, err
 		}
@@ -505,6 +517,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 	resp *http.Response,
 	originalModel string,
 	isOAuth bool,
+	responseOptions ...*geminiResponsesRequest,
 ) (*ClaudeUsage, bool, error) {
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
@@ -532,17 +545,20 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 		return nil, false, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", safeUpstreamErrorMessage)
 	}
 
-	chatResp, usage, err := geminiResponseToChatCompletions(geminiResp, originalModel, respBody, nil)
+	if !geminiResponseAllowsSuccessSideEffects(geminiResp) {
+		_ = s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", safeUpstreamErrorMessage)
+		return extractGeminiUsage(respBody), true, nil
+	}
+	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	var responses *geminiResponsesRequest
+	if len(responseOptions) != 0 {
+		responses = responseOptions[0]
+	}
+	usage, err := s.writeGeminiCompatResponse(c, geminiResp, originalModel, respBody, nil, responses)
 	if err != nil {
 		return nil, false, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", safeUpstreamErrorMessage)
 	}
-	if !geminiResponseAllowsSuccessSideEffects(geminiResp) {
-		_ = s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", safeUpstreamErrorMessage)
-		return usage, true, nil
-	}
 
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	c.JSON(http.StatusOK, chatResp)
 	return usage, false, nil
 }
 
@@ -552,7 +568,21 @@ func geminiResponseToChatCompletions(
 	rawData []byte,
 	usageOverride *ClaudeUsage,
 ) (*apicompat.ChatCompletionsResponse, *ClaudeUsage, error) {
-	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, true)
+	response, usage, err := geminiResponseAsResponses(geminiResp, originalModel, rawData, usageOverride)
+	if err != nil {
+		return nil, usage, err
+	}
+	return apicompat.ResponsesToChatCompletions(response, originalModel), usage, nil
+}
+
+func geminiResponseAsResponses(
+	geminiResp map[string]any,
+	originalModel string,
+	rawData []byte,
+	usageOverride *ClaudeUsage,
+	observeTool ...func(string, string),
+) (*apicompat.ResponsesResponse, *ClaudeUsage, error) {
+	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, true, observeTool...)
 	if usageOverride != nil && (usageOverride.InputTokens > 0 || usageOverride.OutputTokens > 0 || usageOverride.CacheReadInputTokens > 0) {
 		usage = usageOverride
 		if usageMap, ok := claudeRespMap["usage"].(map[string]any); ok {
@@ -570,8 +600,7 @@ func geminiResponseToChatCompletions(
 	if err := json.Unmarshal(claudeBytes, &anthropicResp); err != nil {
 		return nil, nil, err
 	}
-	responsesResp := apicompat.AnthropicToResponsesResponse(&anthropicResp)
-	return apicompat.ResponsesToChatCompletions(responsesResp, originalModel), usage, nil
+	return apicompat.AnthropicToResponsesResponse(&anthropicResp), usage, nil
 }
 
 func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFromGemini(
@@ -581,6 +610,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	originalModel string,
 	isOAuth bool,
 	includeUsage bool,
+	responseOptions ...*geminiResponsesRequest,
 ) (retResult *geminiStreamResult, retErr error) {
 	guard := newStreamResourceGuard(resp, c, s.cfg, true, false)
 	defer func() {
@@ -613,6 +643,14 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	ccState := apicompat.NewResponsesEventToChatState()
 	ccState.Model = originalModel
 	ccState.IncludeUsage = includeUsage
+	var responses *geminiResponsesRequest
+	if len(responseOptions) != 0 {
+		responses = responseOptions[0]
+	}
+	var toolRestorer *apicompat.ResponsesClientToolStreamRestorer
+	if responses != nil {
+		toolRestorer = apicompat.NewResponsesClientToolStreamRestorer(responses.tools)
+	}
 
 	var usage ClaudeUsage
 	var geminiUsage geminiUsageSnapshot
@@ -641,6 +679,10 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		return result
 	}
 	writeSafeStreamError := func() bool {
+		if responses != nil {
+			writeSafeGatewayStreamFailure(c, true, anthState)
+			return c.Request.Context().Err() == nil
+		}
 		if _, err := io.WriteString(c.Writer, `data: {"error":{"type":"upstream_error","message":"Upstream request failed"}}`+"\n\n"); err != nil {
 			return false
 		}
@@ -659,14 +701,51 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		return false
 	}
 
-	emitAnthropicEvent := func(evt *apicompat.AnthropicStreamEvent) bool {
-		responsesEvents := apicompat.AnthropicEventToResponsesEvents(evt, anthState)
-		for _, resEvt := range responsesEvents {
-			chunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
-			for _, chunk := range chunks {
-				if disconnected := writeChatChunk(chunk); disconnected {
+	emitResponsesEvent := func(event apicompat.ResponsesStreamEvent) bool {
+		if responses != nil {
+			for _, restored := range toolRestorer.Restore(event) {
+				if restored.Response != nil && (restored.Type == "response.completed" || restored.Type == "response.incomplete") {
+					if item := responses.grounding.apply(restored.Response); item != nil {
+						index := len(restored.Response.Output) - 1
+						started := *item
+						started.Status = "in_progress"
+						for _, groundingEvent := range []apicompat.ResponsesStreamEvent{
+							{Type: "response.output_item.added", Item: &started, OutputIndex: index, SequenceNumber: restored.SequenceNumber},
+							{Type: "response.output_item.done", Item: item, OutputIndex: index, SequenceNumber: restored.SequenceNumber + 1},
+						} {
+							line, err := apicompat.ResponsesEventToSSE(groundingEvent)
+							if err != nil {
+								return true
+							}
+							if _, err := io.WriteString(c.Writer, line); err != nil {
+								return true
+							}
+						}
+						restored.SequenceNumber += 2
+					}
+					responses.save(c.Request.Context(), restored.Response)
+				}
+				line, err := apicompat.ResponsesEventToSSE(restored)
+				if err != nil {
 					return true
 				}
+				if _, err := io.WriteString(c.Writer, line); err != nil {
+					return true
+				}
+			}
+			return false
+		}
+		for _, chunk := range apicompat.ResponsesEventToChatChunks(&event, ccState) {
+			if writeChatChunk(chunk) {
+				return true
+			}
+		}
+		return false
+	}
+	emitAnthropicEvent := func(evt *apicompat.AnthropicStreamEvent) bool {
+		for _, event := range apicompat.AnthropicEventToResponsesEvents(evt, anthState) {
+			if emitResponsesEvent(event) {
+				return true
 			}
 		}
 		flusher.Flush()
@@ -697,6 +776,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	seenThought := ""
 	openToolIndex := -1
 	openToolName := ""
+	openToolID := ""
 	seenToolJSON := ""
 	var toolBoundary geminiToolCallBoundary
 
@@ -716,6 +796,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		disconnected := emitAnthropicEvent(&apicompat.AnthropicStreamEvent{Type: "content_block_stop"})
 		openToolIndex = -1
 		openToolName = ""
+		openToolID = ""
 		seenToolJSON = ""
 		toolBoundary = geminiToolCallBoundary{}
 		return disconnected
@@ -743,6 +824,9 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						rawBytes = innerBytes
 					}
 					s.observeGeminiPayload(c, rawBytes, true)
+					if responses != nil {
+						responses.grounding.observe(rawBytes)
+					}
 					if !geminiNativeResponseIsValid(rawBytes) {
 						if !writeSafeStreamError() {
 							return disconnectedResult(), nil
@@ -870,12 +954,13 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 									openToolIndex = idx
 									openToolName = name
 									sawToolUse = true
+									openToolID = "toolu_" + randomHex(8)
 									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
 										Type:  "content_block_start",
 										Index: &idx,
 										ContentBlock: &apicompat.AnthropicContentBlock{
 											Type:  "tool_use",
-											ID:    "toolu_" + randomHex(8),
+											ID:    openToolID,
 											Name:  name,
 											Input: json.RawMessage(`{}`),
 										},
@@ -884,6 +969,10 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 									}
 								}
 
+								if responses != nil {
+									signature, _ := part["thoughtSignature"].(string)
+									responses.recordToolSignature(openToolID, signature)
+								}
 								delta, newSeen := computeGeminiTextDelta(seenToolJSON, argsJSONText)
 								seenToolJSON = newSeen
 								toolBoundary.observe(fc)
@@ -977,13 +1066,14 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		return disconnectedResult(), nil
 	}
 
-	for _, resEvt := range apicompat.FinalizeAnthropicResponsesStream(anthState) {
-		chunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
-		for _, chunk := range chunks {
-			if disconnected := writeChatChunk(chunk); disconnected {
-				return disconnectedResult(), nil
-			}
+	for _, event := range apicompat.FinalizeAnthropicResponsesStream(anthState) {
+		if emitResponsesEvent(event) {
+			return disconnectedResult(), nil
 		}
+	}
+	if responses != nil {
+		flusher.Flush()
+		return streamResult(), nil
 	}
 	for _, chunk := range apicompat.FinalizeResponsesChatStream(ccState) {
 		if disconnected := writeChatChunk(chunk); disconnected {
@@ -1088,7 +1178,7 @@ func (s *GeminiMessagesCompatService) writeGeminiChatCompletionsMappedError(
 
 func (s *GeminiMessagesCompatService) writeChatCompletionsError(c *gin.Context, status int, errType, message string) error {
 	MarkResponseCommitted(c)
-	c.JSON(status, gin.H{
+	writeOpenAIErrorJSON(c, status, gin.H{
 		"error": gin.H{
 			"type":    errType,
 			"message": message,

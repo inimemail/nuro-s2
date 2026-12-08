@@ -2,6 +2,7 @@ package apicompat
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -14,7 +15,15 @@ import (
 // enables Anthropic platform groups to accept OpenAI Responses API requests
 // by converting them to the native /v1/messages format before forwarding upstream.
 func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
-	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, thinkingReplayOptions{claude.IsAdaptiveThinkingModel(req.Model), req.ThinkingScope})
+	return responsesToAnthropicRequest(req, false)
+}
+
+func GeminiResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
+	return responsesToAnthropicRequest(req, true)
+}
+
+func responsesToAnthropicRequest(req *ResponsesRequest, inlinePDF bool) (*AnthropicRequest, error) {
+	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, thinkingReplayOptions{Enabled: claude.IsAdaptiveThinkingModel(req.Model), Scope: req.ThinkingScope, InlinePDF: inlinePDF})
 	if err != nil {
 		return nil, err
 	}
@@ -181,8 +190,9 @@ func mapResponsesEffortToAnthropic(effort string) string {
 // Responses API instructions + input. Returns the system as raw JSON (for
 // Anthropic's polymorphic system field) and a list of Anthropic messages.
 type thinkingReplayOptions struct {
-	Enabled bool
-	Scope   string
+	Enabled   bool
+	Scope     string
+	InlinePDF bool
 }
 
 func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage, thinkingOptions ...thinkingReplayOptions) (json.RawMessage, []AnthropicMessage, error) {
@@ -274,7 +284,7 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 			})
 
 		case item.Role == "user":
-			content, err := convertResponsesUserToAnthropicContent(item.Content)
+			content, err := convertResponsesUserToAnthropicContent(item.Content, len(thinkingOptions) > 0 && thinkingOptions[0].InlinePDF)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -531,7 +541,7 @@ func extractTextFromContent(raw json.RawMessage) string {
 
 // convertResponsesUserToAnthropicContent converts a Responses user message
 // content field into Anthropic content blocks JSON.
-func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessage, error) {
+func convertResponsesUserToAnthropicContent(raw json.RawMessage, inlinePDF bool) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return json.Marshal("") // empty string content
 	}
@@ -567,6 +577,19 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 					Source: src,
 				})
 			}
+		case "input_file":
+			if !inlinePDF {
+				continue
+			}
+			data, ok := strings.CutPrefix(p.FileData, "data:application/pdf;base64,")
+			if !ok || p.FileID != "" || len(data) == 0 || len(data) > 16<<20 {
+				return nil, fmt.Errorf("Gemini input_file requires an inline PDF")
+			}
+			decoded, err := base64.StdEncoding.DecodeString(data)
+			if err != nil || !bytes.HasPrefix(decoded, []byte("%PDF-")) {
+				return nil, fmt.Errorf("Gemini input_file contains invalid PDF data")
+			}
+			blocks = append(blocks, AnthropicContentBlock{Type: "document", Source: &AnthropicImageSource{Type: "base64", MediaType: "application/pdf", Data: data}})
 		}
 	}
 

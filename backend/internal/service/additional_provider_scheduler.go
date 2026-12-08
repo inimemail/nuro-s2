@@ -43,7 +43,7 @@ func (c additionalProviderSchedulerCache) ListBuckets(ctx context.Context) ([]Sc
 			SchedulerBucket{GroupID: groupID, Platform: platform, Mode: SchedulerModeSingle},
 			SchedulerBucket{GroupID: groupID, Platform: platform, Mode: SchedulerModeForced})
 	}
-	for _, platform := range []string{PlatformCommandCode, PlatformCline} {
+	for _, platform := range []string{PlatformCommandCode, PlatformCline, PlatformOllamaCloud} {
 		appendGroup(0, platform)
 		if c.groups == nil {
 			continue
@@ -58,7 +58,7 @@ func (c additionalProviderSchedulerCache) ListBuckets(ctx context.Context) ([]Sc
 		}
 	}
 	if c.accounts != nil {
-		accounts, err := c.accounts.ListSchedulableByPlatforms(ctx, []string{PlatformCommandCode, PlatformCline})
+		accounts, err := c.accounts.ListSchedulableByPlatforms(ctx, []string{PlatformCommandCode, PlatformCline, PlatformOllamaCloud})
 		if err == nil {
 			for _, account := range accounts {
 				for _, groupID := range account.GroupIDs {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -11,13 +12,14 @@ import (
 
 // Search within the smallest labeled container that has usage. Never ascend
 // into a container holding both windows, and ignore script/style contents.
-func parseOllamaLabeledWindows(raw string) (*OllamaCloudUsageWindow, *OllamaCloudUsageWindow) {
+func parseOllamaUsageFields(raw string) (*OllamaCloudUsageWindow, *OllamaCloudUsageWindow, *float64) {
 	doc, err := html.Parse(strings.NewReader(raw))
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	aliases := [][]string{{"session usage", "5 hour usage", "5-hour usage", "5h usage", "5 hour limit", "5-hour limit"}, {"weekly usage", "7 day usage", "7-day usage", "7d usage", "weekly limit", "7 day limit"}}
 	var result [2]*OllamaCloudUsageWindow
+	var balance *float64
 	hasLabel := func(text string, labels []string) bool {
 		for _, label := range labels {
 			if strings.Contains(text, label) {
@@ -55,6 +57,14 @@ func parseOllamaLabeledWindows(raw string) (*OllamaCloudUsageWindow, *OllamaClou
 			return text
 		}
 		lower := strings.ToLower(text)
+		if balance == nil {
+			if matched := ollamaRemainingBalanceRE.FindStringSubmatch(text); len(matched) == 4 && matched[1]+matched[2] != "--" {
+				value, err := strconv.ParseFloat(matched[1]+matched[2]+strings.ReplaceAll(matched[3], ",", ""), 64)
+				if err == nil && validOllamaAmount(value) {
+					balance = &value
+				}
+			}
+		}
 		for i, labels := range aliases {
 			if !hasLabel(lower, labels) || hasLabel(lower, aliases[1-i]) {
 				continue
@@ -97,5 +107,11 @@ func parseOllamaLabeledWindows(raw string) (*OllamaCloudUsageWindow, *OllamaClou
 		return text
 	}
 	visit(doc)
-	return result[0], result[1]
+	return result[0], result[1], balance
+}
+
+var ollamaRemainingBalanceRE = regexp.MustCompile(`(?i)^(?:balance remaining|remaining balance|credit balance)\s*:?\s*(-?)(?:USD\s*)?\$?\s*(-?)((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,4})?)\s*(?:USD)?$`)
+
+func validOllamaAmount(amount float64) bool {
+	return !math.IsNaN(amount) && !math.IsInf(amount, 0)
 }

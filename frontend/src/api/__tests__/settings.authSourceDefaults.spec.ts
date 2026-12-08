@@ -24,6 +24,7 @@ const allNullQuotas: DefaultPlatformQuotasMap = {
   typesafe:  { daily: null, weekly: null, monthly: null },
   command_code: { daily: null, weekly: null, monthly: null },
   cline: { daily: null, weekly: null, monthly: null },
+  ollama_cloud: { daily: null, weekly: null, monthly: null },
 }
 
 describe("admin settings auth source defaults helpers", () => {

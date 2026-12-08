@@ -20,7 +20,7 @@ func isOpenAIMessagesGatewayPlatform(platform string) bool {
 
 func isOpenAIChatCompletionsGatewayPlatform(platform string) bool {
 	switch platform {
-	case service.PlatformOpenAI, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline:
+	case service.PlatformOpenAI, service.PlatformGrok, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline, service.PlatformOllamaCloud:
 		return true
 	default:
 		return false
@@ -139,7 +139,7 @@ func RegisterGatewayRoutes(
 		switch getGroupPlatform(c) {
 		case service.PlatformOpenAI:
 			h.OpenAIGateway.CountTokens(c)
-		case service.PlatformGrok, service.PlatformCommandCode, service.PlatformCline:
+		case service.PlatformGrok, service.PlatformCommandCode, service.PlatformCline, service.PlatformOllamaCloud:
 			h.OpenAIGateway.GrokCountTokens(c)
 		default:
 			h.Gateway.CountTokens(c)

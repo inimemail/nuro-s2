@@ -159,11 +159,12 @@ describe('CreateAccountModal', () => {
 
   it.each([
     ['Command Code', 'command_code', 'https://api.commandcode.ai/provider/v1'],
-    ['Cline', 'cline', 'https://api.cline.bot/api/v1']
+    ['Cline', 'cline', 'https://api.cline.bot/api/v1'],
+    ['Ollama Cloud', 'ollama_cloud', 'https://ollama.com/v1']
   ])('creates a %s API Key account with its own upstream', async (label, platform, baseURL) => {
     const wrapper = mountModal()
     const options = wrapper.get('[data-tour="account-form-platform"]').findAll('button')
-    expect(options).toHaveLength(13)
+    expect(options).toHaveLength(14)
     await options.find(button => button.text() === label)!.trigger('click')
     await flushPromises()
     await wrapper.get('input[data-tour="account-form-name"]').setValue(label)
@@ -175,7 +176,29 @@ describe('CreateAccountModal', () => {
       type: 'apikey',
       credentials: expect.objectContaining({ base_url: baseURL, api_key: 'fixture-key' })
     }))
+    const credentials = createAccountMock.mock.lastCall?.[0].credentials
+    if (platform === 'ollama_cloud') {
+      expect(credentials).toEqual(expect.objectContaining({
+        account_mode: 'ollama_legacy',
+        model_mapping: expect.objectContaining({ 'gpt-oss:120b': 'gpt-oss:120b' })
+      }))
+    } else {
+      expect(credentials?.model_mapping).toBeUndefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('preserves an explicitly cleared Ollama Cloud model list when creating the account', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('[data-testid="platform-button-ollama_cloud"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[data-tour="account-form-name"]').setValue('Disabled model list')
+    await wrapper.get('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]').setValue('fixture-key')
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
     expect(createAccountMock.mock.lastCall?.[0].credentials.model_mapping).toBeUndefined()
+    expect(createAccountMock.mock.lastCall?.[0].extra.allowed_models).toEqual([])
     wrapper.unmount()
   })
 
@@ -199,7 +222,7 @@ describe('CreateAccountModal', () => {
     const picker = wrapper.get('[data-tour="account-form-platform"]')
     expect(picker.findAll('button').map(button => button.text())).toEqual([
       'Anthropic', 'OpenAI', 'Gemini', 'Antigravity', 'Grok', 'TypeSafe / Jev', 'Kimi', 'Zhipu GLM',
-      'DeepSeek', 'MiniMax', 'OpenCode', 'Command Code', 'Cline'
+      'DeepSeek', 'MiniMax', 'OpenCode', 'Command Code', 'Cline', 'Ollama Cloud'
     ])
     await picker.findAll('button').find(button => button.text() === 'Command Code')!.trigger('click')
     const password = () => wrapper.get<HTMLInputElement>('input[type="password"][placeholder="admin.accounts.apiKeyRequired"]')

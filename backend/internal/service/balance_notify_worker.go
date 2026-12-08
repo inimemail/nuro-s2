@@ -14,6 +14,7 @@ const billingNotifyQueueSize = 128
 type billingNotifyJob struct {
 	user                    *User // Newly constructed notification-only value; no request/User aliases.
 	oldBalance, balanceCost float64
+	deductionKey            string
 	accountID               int64
 	accountName, platform   string
 	quotaDims               []quotaDim
@@ -101,7 +102,7 @@ func (s *BalanceNotifyService) NotificationDropped() uint64 {
 	return s.worker.dropped.Load()
 }
 
-func (s *BalanceNotifyService) enqueueBillingNotification(p *postUsageBillingParams, result *UsageBillingApplyResult) {
+func (s *BalanceNotifyService) enqueueBillingNotification(p *postUsageBillingParams, result *UsageBillingApplyResult, deductionKey ...string) {
 	if s == nil || s.worker == nil || p == nil || p.Cost == nil {
 		return
 	}
@@ -112,6 +113,9 @@ func (s *BalanceNotifyService) enqueueBillingNotification(p *postUsageBillingPar
 			BalanceNotifyThresholdType: u.BalanceNotifyThresholdType, BalanceNotifyThreshold: cloneUsageValue(u.BalanceNotifyThreshold),
 			BalanceNotifyExtraEmails: append([]NotifyEmailEntry(nil), u.BalanceNotifyExtraEmails...), TotalRecharged: u.TotalRecharged}
 		job.oldBalance, job.balanceCost = resolveOldBalance(p, result), p.Cost.ActualCost
+		if len(deductionKey) > 0 && result != nil && result.NewBalance != nil {
+			job.deductionKey = deductionKey[0]
+		}
 	}
 	if p.Cost.TotalCost > 0 && p.Account != nil && p.Account.SupportsAccountQuota() {
 		a := p.Account
@@ -140,7 +144,7 @@ func (s *BalanceNotifyService) runBillingNotification(ctx context.Context, job b
 	}
 	ctx = context.WithValue(ctx, balanceNotifySettingsKey{}, settings)
 	if job.user != nil {
-		s.CheckBalanceAfterDeduction(ctx, job.user, job.oldBalance, job.balanceCost)
+		s.checkBalanceAfterDeduction(ctx, job.user, job.oldBalance, job.balanceCost, job.deductionKey)
 	}
 	if job.quotaCost > 0 && settings[SettingKeyAccountQuotaNotifyEnabled] == "true" {
 		recipients := filterVerifiedEmails(ParseNotifyEmails(settings[SettingKeyAccountQuotaNotifyEmails]))

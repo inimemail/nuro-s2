@@ -1162,7 +1162,7 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 		if candidate == "" {
 			continue
 		}
-		if pricing, ok := s.pricingData[candidate]; ok {
+		if pricing := s.sharedCatalogPrice(candidate); pricing != nil {
 			return pricing
 		}
 	}
@@ -1171,7 +1171,7 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	// Preserve exact custom cards above, then resolve the Fast alias before
 	// fuzzy matching can accidentally select a different Grok family price.
 	if lastSegment(modelLower) == "grok-4.7-build-fast" {
-		if pricing, ok := s.pricingData["grok-4.7-fast"]; ok {
+		if pricing := s.sharedCatalogPrice("grok-4.7-fast"); pricing != nil {
 			return pricing
 		}
 	}
@@ -1179,7 +1179,7 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	// claude-opus-4-5-20251101 -> claude-opus-4.5-20251101
 	for _, candidate := range lookupCandidates {
 		normalized := strings.ReplaceAll(candidate, "-4-5-", "-4.5-")
-		if pricing, ok := s.pricingData[normalized]; ok {
+		if pricing := s.sharedCatalogPrice(normalized); pricing != nil {
 			return pricing
 		}
 	}
@@ -1187,10 +1187,12 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	// 3. 尝试模糊匹配（去掉版本号后缀）
 	// claude-opus-4-5-20251101 -> claude-opus-4.5
 	baseName := s.extractBaseName(lookupCandidates[0])
-	for key, pricing := range s.pricingData {
-		keyBase := s.extractBaseName(strings.ToLower(key))
-		if keyBase == baseName {
-			return pricing
+	if baseName != "" {
+		for key, pricing := range s.pricingData {
+			keyBase := s.extractBaseName(strings.ToLower(key))
+			if keyBase == baseName && !isOllamaCloudCatalogPrice(key, pricing) {
+				return pricing
+			}
 		}
 	}
 
@@ -1205,6 +1207,20 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	}
 
 	return nil
+}
+
+func isOllamaCloudCatalogPrice(key string, price *LiteLLMModelPricing) bool {
+	return strings.HasPrefix(key, "ollama_cloud/") ||
+		(price != nil && strings.EqualFold(price.LiteLLMProvider, PlatformOllamaCloud))
+}
+
+// The caller holds the catalog read lock.
+func (s *PricingService) sharedCatalogPrice(key string) *LiteLLMModelPricing {
+	price := s.pricingData[key]
+	if isOllamaCloudCatalogPrice(key, price) {
+		return nil
+	}
+	return price
 }
 
 func (s *PricingService) buildModelLookupCandidates(modelLower string) []string {
@@ -1350,7 +1366,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 		{claude.IsSonnet55(model), "claude-sonnet-5-5", claudeSonnet55FallbackPricing},
 	} {
 		if entry.matches {
-			if p, ok := s.pricingData[entry.name]; ok {
+			if p := s.sharedCatalogPrice(entry.name); p != nil {
 				return p
 			}
 			return entry.price
@@ -1358,7 +1374,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	}
 	model = normalizeAntigravityClaudeTierAlias(model)
 	if claude.IsHaiku55(model) {
-		if pricing, ok := s.pricingData["claude-haiku-5-5"]; ok {
+		if pricing := s.sharedCatalogPrice("claude-haiku-5-5"); pricing != nil {
 			return pricing
 		}
 		return &LiteLLMModelPricing{
@@ -1470,7 +1486,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	for _, pattern := range lookups {
 		for key, pricing := range s.pricingData {
 			keyLower := strings.ToLower(key)
-			if strings.Contains(keyLower, pattern) {
+			if strings.Contains(keyLower, pattern) && !isOllamaCloudCatalogPrice(keyLower, pricing) {
 				logger.LegacyPrintf("service.pricing", "[Pricing] Fuzzy matched %s -> %s", model, key)
 				return pricing
 			}
@@ -1490,7 +1506,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 // 6. 最终回退到 DefaultTestModel (gpt-5.1-codex)
 func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 	if id := openai.GPT62ModelID(model); id != "" {
-		if p, ok := s.pricingData[id]; ok {
+		if p := s.sharedCatalogPrice(id); p != nil {
 			return p
 		}
 		if id == "gpt-6.2-sol" {
@@ -1499,7 +1515,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 		return openAIGPT62AstraFallbackPricing
 	}
 	if strings.HasPrefix(model, "gpt-5.3-codex-spark") {
-		if pricing, ok := s.pricingData["gpt-5.1-codex"]; ok {
+		if pricing := s.sharedCatalogPrice("gpt-5.1-codex"); pricing != nil {
 			logger.LegacyPrintf("service.pricing", "[Pricing][SparkBilling] %s -> %s billing", model, "gpt-5.1-codex")
 			logger.With(zap.String("component", "service.pricing")).
 				Info(fmt.Sprintf("[Pricing] OpenAI fallback matched %s -> %s", model, "gpt-5.1-codex"))
@@ -1511,7 +1527,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 	variants := s.generateOpenAIModelVariants(model, openAIModelDatePattern)
 
 	for _, variant := range variants {
-		if pricing, ok := s.pricingData[variant]; ok {
+		if pricing := s.sharedCatalogPrice(variant); pricing != nil {
 			logger.With(zap.String("component", "service.pricing")).
 				Info(fmt.Sprintf("[Pricing] OpenAI fallback matched %s -> %s", model, variant))
 			return pricing
@@ -1524,7 +1540,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 		return openAIGPT6AstraFallbackPricing
 	}
 	if openai.IsGPT61TerraModelSpelling(model) {
-		if p, ok := s.pricingData["gpt-6.1-terra"]; ok {
+		if p := s.sharedCatalogPrice("gpt-6.1-terra"); p != nil {
 			return p
 		}
 		return openAIGPT61TerraFallbackPricing
@@ -1536,7 +1552,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 	}
 
 	if strings.HasPrefix(model, "gpt-5.3-codex") {
-		if pricing, ok := s.pricingData["gpt-5.2-codex"]; ok {
+		if pricing := s.sharedCatalogPrice("gpt-5.2-codex"); pricing != nil {
 			logger.With(zap.String("component", "service.pricing")).
 				Info(fmt.Sprintf("[Pricing] OpenAI fallback matched %s -> %s", model, "gpt-5.2-codex"))
 			return pricing
@@ -1593,7 +1609,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 	}
 	if isOpenAIImageGenerationModel(model) {
 		for _, candidate := range []string{"gpt-image-2", "gpt-image-1.5", "gpt-image-1"} {
-			if pricing, ok := s.pricingData[candidate]; ok {
+			if pricing := s.sharedCatalogPrice(candidate); pricing != nil {
 				logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI image fallback matched %s -> %s", model, candidate)
 				return pricing
 			}
@@ -1603,7 +1619,7 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 
 	// 最终回退到 DefaultTestModel
 	defaultModel := strings.ToLower(openai.DefaultTestModel)
-	if pricing, ok := s.pricingData[defaultModel]; ok {
+	if pricing := s.sharedCatalogPrice(defaultModel); pricing != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] OpenAI fallback to default model %s -> %s", model, defaultModel)
 		return pricing
 	}
@@ -1716,7 +1732,7 @@ func (s *PricingService) GetIdentifiedModelPricing(model string) *LiteLLMModelPr
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, candidate := range s.buildModelLookupCandidates(strings.ToLower(strings.TrimSpace(model))) {
-		if p, ok := s.pricingData[candidate]; ok {
+		if p := s.sharedCatalogPrice(candidate); p != nil {
 			return p
 		}
 	}

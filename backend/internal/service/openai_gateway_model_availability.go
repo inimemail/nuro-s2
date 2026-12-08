@@ -25,7 +25,17 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		platform = PlatformOpenAI
 	}
 
-	accounts, err := s.listSchedulableAccountsForPlatform(ctx, groupID, platform)
+	var accounts []Account
+	var err error
+	if s.schedulerSnapshot != nil {
+		var found bool
+		accounts, found = localAccountsForAvailability(ctx, s.schedulerSnapshot, groupID, platform, false)
+		if !found {
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		}
+	} else {
+		accounts, err = s.listSchedulableAccountsForPlatform(ctx, groupID, platform)
+	}
 	if err != nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}

@@ -82,6 +82,9 @@ func (f *ChannelMonitorQuotaFetcher) fetch(ctx context.Context, id int64, now ti
 	if err != nil {
 		return monitorQuotaError("usage", err, now)
 	}
+	if account.Platform == PlatformOllamaCloud {
+		return ollamaMonitorQuotaSnapshot(account, now)
+	}
 	if account.IsCNProvider() || IsAdditionalAPIKeyProvider(account.Platform) {
 		if account.IsCodingPlan() || account.IsOpenCodeGoPlan() || IsAdditionalAPIKeyProvider(account.Platform) {
 			if f.cnQuota == nil {
@@ -156,6 +159,44 @@ func (f *ChannelMonitorQuotaFetcher) fetch(ctx context.Context, id int64, now ti
 		snapshot.Error = "quota data unavailable"
 	}
 	return snapshot
+}
+
+func ollamaMonitorQuotaSnapshot(account *Account, now time.Time) *domain.MonitorQuotaSnapshot {
+	const source = "ollama_cloud"
+	state := ollamaCloudState(account, false)
+	if !state.Eligible || !state.Configured || state.Snapshot == nil {
+		return monitorQuotaError(source, fmt.Errorf("Ollama usage refresh required"), now)
+	}
+	snapshot := state.Snapshot
+	if snapshot.Status != "ok" || snapshot.Data == nil || snapshot.FetchedAt == nil {
+		return &domain.MonitorQuotaSnapshot{Source: source, Error: "Ollama usage unavailable", CredentialInvalid: snapshot.Status == "unauthorized", FetchedAt: snapshot.LastAttemptAt}
+	}
+	data := snapshot.Data
+	result := &domain.MonitorQuotaSnapshot{Source: source, PlanLevel: data.Plan, FetchedAt: *snapshot.FetchedAt}
+	if account.GetCredential("account_mode") == "ollama_credits" {
+		if data.Mode == "ollama_credits" && data.BalanceUSD != nil && validOllamaAmount(*data.BalanceUSD) {
+			result.Success = true
+			result.Balance, result.Currency, result.BalanceLow = data.BalanceUSD, "USD", *data.BalanceUSD <= 0
+		}
+	} else {
+		appendWindow := func(name string, window *OllamaCloudUsageWindow) {
+			if window == nil {
+				return
+			}
+			tier := domain.MonitorQuotaTier{Window: name, UsedPercent: window.UsedPercent}
+			if window.ResetAt != nil {
+				tier.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
+			}
+			result.Tiers = append(result.Tiers, tier)
+		}
+		appendWindow("5h", data.FiveHour)
+		appendWindow("7d", data.SevenDay)
+		result.Success = len(result.Tiers) > 0
+	}
+	if !result.Success {
+		result.Error = "Ollama usage refresh required"
+	}
+	return result
 }
 
 // monitorQuotaSnapshotFromUsage converts the account usage service's

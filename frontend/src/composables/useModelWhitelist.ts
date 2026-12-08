@@ -486,6 +486,7 @@ export function getModelsByPlatform(platform: string): string[] {
     case 'minimax': return minimaxModels
     case 'typesafe': return ['jev-latest']
     case 'command_code': return ['deepseek/deepseek-v4-flash']
+    case 'ollama_cloud': return ['nemotron-3-super', 'glm-5.3', 'gpt-oss:120b', 'glm-5.3-flash', 'kimi-k2.6', 'kimi-k3', 'deepseek-v4.1-flash', 'minimax-m2.7', 'mistral-large-3:675b', 'glm-5.1', 'glm-5.2', 'gpt-oss:20b', 'qwen3.5:397b', 'kimi-k2.7-code', 'nemotron-3-nano:30b', 'minimax-m3', 'gemma4:31b', 'nemotron-3-ultra', 'deepseek-v4-flash:0731', 'deepseek-v4-pro:0813']
     case 'cline': return ['deepseek/deepseek-v4-flash', 'cline-pass/glm-5.3-flash']
     case 'baidu': return baiduModels
     case 'spark': return sparkModels
@@ -502,7 +503,7 @@ export function getPresetMappingsByPlatform(platform: string) {
   if (platform === 'antigravity') return antigravityPresetMappings
   if (platform === 'grok') return grokPresetMappings
   if (platform === 'bedrock') return bedrockPresetMappings
-  if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax' || platform === 'opencode_go' || platform === 'typesafe' || platform === 'command_code' || platform === 'cline') return []
+  if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek' || platform === 'minimax' || platform === 'opencode_go' || platform === 'typesafe' || platform === 'command_code' || platform === 'cline' || platform === 'ollama_cloud') return []
   return anthropicPresetMappings
 }
 

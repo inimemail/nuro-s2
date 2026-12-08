@@ -10,9 +10,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestChatCompletionsAutoCachePreservesExistingBreakpoints(t *testing.T) {
+	body := []byte(`{"system":[{"cache_control":{"type":"ephemeral"}}]}`)
+	policy := &apicompat.AnthropicCacheControl{Type: "ephemeral", TTL: "1h"}
+	require.Equal(t, body, addChatCompletionsAutoCache(body, policy))
+
+	policy.TTL = "5m"
+	updated := addChatCompletionsAutoCache(body, policy)
+	require.Equal(t, "5m", gjson.GetBytes(updated, "cache_control.ttl").String())
+	require.Equal(t, gjson.GetBytes(body, "system").Raw, gjson.GetBytes(updated, "system").Raw)
+
+	full := []byte(`{"system":[{"cache_control":{}},{"cache_control":{}},{"cache_control":{}},{"cache_control":{}}]}`)
+	require.Equal(t, full, addChatCompletionsAutoCache(full, policy))
+}
 
 func TestExtractCCReasoningEffortFromBody(t *testing.T) {
 	t.Parallel()

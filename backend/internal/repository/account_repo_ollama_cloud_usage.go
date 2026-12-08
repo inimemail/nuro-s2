@@ -11,9 +11,16 @@ import (
 const ollamaCloudUsagePlatformsSQL = "'openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'"
 
 const ollamaCloudUsageEligibleSQL = `
-		platform IN (` + ollamaCloudUsagePlatformsSQL + `)
-	AND type = 'apikey'
-	AND LOWER(RTRIM(BTRIM(credentials ->> 'base_url'), '/')) IN ('https://ollama.com', 'https://ollama.com/v1')
+		type = 'apikey'
+	AND (
+		(platform IN (` + ollamaCloudUsagePlatformsSQL + `)
+		 AND LOWER(RTRIM(BTRIM(credentials ->> 'base_url'), '/')) IN ('https://ollama.com', 'https://ollama.com/v1'))
+		OR (platform = 'ollama_cloud' AND LOWER(COALESCE(
+			NULLIF(RTRIM(BTRIM(credentials #>> '{api_base_urls,chat_completions}'), '/'), ''),
+			NULLIF(RTRIM(BTRIM(credentials ->> 'base_url'), '/'), ''),
+			'https://ollama.com/v1'
+		)) IN ('https://ollama.com', 'https://ollama.com/v1'))
+	)
 	AND jsonb_typeof(credentials -> 'api_key') = 'string'
 `
 

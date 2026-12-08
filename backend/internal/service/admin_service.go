@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -4225,7 +4226,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 	}
-	if err := validateAdditionalProviderAccount(account); err != nil {
+	providerCandidate := account
+	if account.Platform == PlatformOllamaCloud && input.Extra != nil {
+		candidate := *account
+		candidate.Extra = normalizedExtra
+		providerCandidate = &candidate
+	}
+	if err := validateAdditionalProviderAccount(providerCandidate); err != nil {
 		return nil, err
 	}
 	// Re-check after applying the candidate credentials. A single update may
@@ -4700,6 +4707,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 // （如 model_rate_limits / passive_usage_* 等）。
 func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
 	stripOpenCodeGoUsageManagedKeys(updates)
+	if models, exists := updates["allowed_models"]; exists {
+		account, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if account.Platform == PlatformOllamaCloud {
+			candidate := *account
+			candidate.Extra = map[string]any{"allowed_models": models}
+			if err := validateOllamaCloudModels(&candidate); err != nil {
+				return err
+			}
+		}
+	}
 	if ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
@@ -5114,15 +5134,25 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			return nil, err
 		}
 		known := make(map[int64]*Account, len(accounts))
+		allowedModels, updatesAllowedModels := input.Extra["allowed_models"]
+		removesAllowedModels := slices.ContainsFunc(input.ExtraRemoveKeys, func(key string) bool {
+			return strings.TrimSpace(key) == "allowed_models"
+		})
 		for _, account := range accounts {
 			if account != nil {
-				if IsAdditionalAPIKeyProvider(account.Platform) && (len(input.Credentials) > 0 || len(input.CredentialsRemoveKeys) > 0) {
+				changesCredentials := len(input.Credentials) > 0 || len(input.CredentialsRemoveKeys) > 0
+				changesOllamaModels := account.Platform == PlatformOllamaCloud && (updatesAllowedModels || removesAllowedModels)
+				if IsAdditionalAPIKeyProvider(account.Platform) && (changesCredentials || changesOllamaModels) {
 					candidate := *account
 					candidate.Credentials = cloneAccountCredentials(account.Credentials)
 					for _, key := range input.CredentialsRemoveKeys {
 						delete(candidate.Credentials, strings.TrimSpace(key))
 					}
 					maps.Copy(candidate.Credentials, input.Credentials)
+					if changesOllamaModels {
+						// A removed or JSON-null list inherits the platform defaults.
+						candidate.Extra = map[string]any{"allowed_models": allowedModels}
+					}
 					if err := validateAdditionalProviderAccount(&candidate); err != nil {
 						return nil, err
 					}

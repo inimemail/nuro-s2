@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,8 +55,9 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		c.JSON(http.StatusOK, models)
 		return
 	}
+	pageToken := c.Query("pageToken")
 	agModels := make([]gemini.Model, 0)
-	if h.geminiCompatService != nil {
+	if h.geminiCompatService != nil && (pageToken == "" || forcePlatform == service.PlatformAntigravity) {
 		ids, discoveryErr := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), apiKey.GroupID, forcePlatform != service.PlatformAntigravity)
 		if discoveryErr != nil && forcePlatform == service.PlatformAntigravity {
 			googleError(c, http.StatusServiceUnavailable, "Unable to list Antigravity models")
@@ -100,12 +102,27 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		return
 	}
 
-	res, err := h.geminiCompatService.ForwardAIStudioGET(c.Request.Context(), account, "/v1beta/models")
+	query := make(url.Values, 2)
+	if size := c.Query("pageSize"); size != "" {
+		if _, err := strconv.ParseUint(size, 10, 31); err != nil {
+			googleError(c, http.StatusBadRequest, "Invalid pageSize")
+			return
+		}
+		query.Set("pageSize", size)
+	}
+	if pageToken != "" {
+		query.Set("pageToken", pageToken)
+	}
+	upstreamPath := "/v1beta/models"
+	if encoded := query.Encode(); encoded != "" {
+		upstreamPath += "?" + encoded
+	}
+	res, err := h.geminiCompatService.ForwardAIStudioGET(c.Request.Context(), account, upstreamPath)
 	if err != nil {
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
-	if shouldFallbackGeminiModels(res) {
+	if query.Get("pageToken") == "" && shouldFallbackGeminiModels(res) {
 		body, _ := json.Marshal(gemini.FallbackModelsList())
 		if merged, ok := appendUpstreamGeminiModels(body, agModels, apiKey.Group); ok {
 			c.Data(http.StatusOK, "application/json", merged)

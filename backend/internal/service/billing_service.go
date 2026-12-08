@@ -823,6 +823,11 @@ func (s *BillingService) initFallbackPricing() {
 	}
 
 	// ---- MiniMax M 系列 ----
+	s.fallbackPrices["minimax-m4"] = &ModelPricing{
+		InputPricePerToken:     0.80e-6,
+		OutputPricePerToken:    3.10e-6,
+		CacheReadPricePerToken: 0.05e-6,
+	}
 	s.fallbackPrices["minimax-m3"] = &ModelPricing{
 		InputPricePerToken:     0.60e-6,
 		OutputPricePerToken:    2.40e-6,
@@ -1083,6 +1088,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["kimi-k2"]
 	}
 
+	if lastOpenAIModelSegment(modelLower) == "minimax-m4" {
+		return s.fallbackPrices["minimax-m4"]
+	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]
 	}
@@ -1195,12 +1203,29 @@ func isGrokUnknownTextFamilyModel(model string) bool {
 
 // GetModelPricing 获取模型价格配置
 func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
+	return s.getModelPricing(model, false)
+}
+
+func (s *BillingService) getModelPricing(model string, ollamaExact bool) (*ModelPricing, error) {
 	// 标准化模型名称（转小写）
 	model = strings.ToLower(model)
 
 	// 1. 优先从动态价格服务获取
 	if s.pricingService != nil {
-		litellmPricing := s.pricingService.GetModelPricing(model)
+		var litellmPricing *LiteLLMModelPricing
+		if ollamaExact {
+			s.pricingService.mu.RLock()
+			litellmPricing = s.pricingService.pricingData["ollama_cloud/"+model]
+			if litellmPricing == nil {
+				candidate := s.pricingService.pricingData[model]
+				if candidate != nil && (isOllamaCloudCatalogPrice(model, candidate) || strings.EqualFold(candidate.LiteLLMProvider, "ollama")) {
+					litellmPricing = candidate
+				}
+			}
+			s.pricingService.mu.RUnlock()
+		} else {
+			litellmPricing = s.pricingService.GetModelPricing(model)
+		}
 		if litellmPricing != nil && litellmPricing.TokenPricingAbsent {
 			litellmPricing = nil
 		}
@@ -1211,7 +1236,7 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 			price5m := litellmPricing.CacheCreationInputTokenCost
 			price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
 			enableBreakdown := price1h > 0 && price1h > price5m
-			return s.applyModelSpecificPricingPolicy(model, &ModelPricing{
+			pricing := &ModelPricing{
 				CacheStoragePricePerTokenHour:      litellmPricing.CacheStorageCostPerTokenPerHour,
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
@@ -1236,17 +1261,35 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 				PricingOverrideInput:               litellmPricing.PricingOverrideInput,
 				PricingOverrideOutput:              litellmPricing.PricingOverrideOutput,
 				PricingOverrideCacheRead:           litellmPricing.PricingOverrideCacheRead,
-			}), nil
+			}
+			if !ollamaExact {
+				pricing = s.applyModelSpecificPricingPolicy(model, pricing)
+			}
+			return pricing, nil
 		}
 	}
 
 	// 2. 使用硬编码回退价格
-	fallback := s.getFallbackPricing(model)
+	var fallback *ModelPricing
+	if ollamaExact {
+		if price, ok := ollamaCloudFallbackPrices[model]; ok {
+			fallback = &ModelPricing{
+				InputPricePerToken:     price[0] * 1e-6,
+				OutputPricePerToken:    price[1] * 1e-6,
+				CacheReadPricePerToken: price[2] * 1e-6,
+			}
+		}
+	} else {
+		fallback = s.getFallbackPricing(model)
+	}
 	if fallback != nil {
 		if _, seen := s.fallbackWarnSeen.LoadOrStore(model, struct{}{}); !seen {
 			log.Printf("[Billing] Using fallback pricing for model: %s", model)
 		}
-		return s.applyModelSpecificPricingPolicy(model, fallback), nil
+		if !ollamaExact {
+			fallback = s.applyModelSpecificPricingPolicy(model, fallback)
+		}
+		return fallback, nil
 	}
 
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
@@ -1401,8 +1444,10 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 		return nil, fmt.Errorf("no pricing available for model: %s: %w", input.Model, ErrModelPricingUnavailable)
 	}
 
-	useDefaultCatalogPricing := resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel
-	pricing = s.applyModelSpecificPricingPolicyEx(input.Model, pricing, useDefaultCatalogPricing)
+	useDefaultCatalogPricing := !resolved.ollamaExact && resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel
+	if !resolved.ollamaExact {
+		pricing = s.applyModelSpecificPricingPolicyEx(input.Model, pricing, useDefaultCatalogPricing)
+	}
 	if useDefaultCatalogPricing {
 		pricingAt := input.PricingAt
 		if input.GeminiLaunchOfferEligible != nil && !*input.GeminiLaunchOfferEligible {
@@ -1411,7 +1456,7 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 		pricing = applyGemini36OfficialPricing(input.Model, pricing, pricingAt)
 		pricing = applyGemini4OfficialPricing(input.Model, pricing, input.PricingAt)
 	}
-	if resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel && isDeepSeekModel(input.Model) {
+	if useDefaultCatalogPricing && isDeepSeekModel(input.Model) {
 		at := input.PricingAt
 		if at.IsZero() {
 			at = timezone.Now()

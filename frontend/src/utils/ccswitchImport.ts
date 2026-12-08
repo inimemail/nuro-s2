@@ -4,7 +4,7 @@ import { selectDefaultCodexModel, utf8Base64, CODEX_IMAGE_ACTOR_HEADERS } from '
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.1-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
-export type CcSwitchClientType = 'claude' | 'gemini'
+export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -94,7 +94,7 @@ name = "Sub2API"
 base_url = ${JSON.stringify(config.endpoint)}
 wire_api = "responses"
 requires_openai_auth = false
-experimental_bearer_token = ${JSON.stringify(input.apiKey)}
+${input.clientType === "codex-websocket" ? "supports_websockets = true\n" : ""}experimental_bearer_token = ${JSON.stringify(input.apiKey)}
 ${CODEX_IMAGE_ACTOR_HEADERS}
 `
     entries.push(['config', utf8Base64(JSON.stringify({ config: content }))])

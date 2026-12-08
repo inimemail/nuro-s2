@@ -1177,10 +1177,11 @@ func NormalizeClaudeOutputEffort(raw string) *string {
 }
 
 // NormalizeGLMOpenAIReasoningEffort rewrites OpenAI Chat Completions
-// reasoning_effort values to the GLM native scale used by z.ai: high/max.
+// reasoning_effort values to the GLM native scale used by z.ai.
 // It only applies to glm-* mapped models and leaves all other providers untouched.
 func NormalizeGLMOpenAIReasoningEffort(body []byte, mappedModel string) ([]byte, bool) {
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mappedModel)), "glm-") {
+	model := strings.ToLower(strings.TrimSpace(mappedModel))
+	if !strings.HasPrefix(model, "glm-") {
 		return body, false
 	}
 
@@ -1195,6 +1196,10 @@ func NormalizeGLMOpenAIReasoningEffort(body []byte, mappedModel string) ([]byte,
 	}
 
 	mapped := normalizeGLMOpenAIReasoningEffort(raw)
+	if strings.EqualFold(raw, "low") && (model == "glm-5.3" || model == "glm-5.4" ||
+		strings.HasPrefix(model, "glm-5.3-") || strings.HasPrefix(model, "glm-5.4-")) {
+		mapped = "low"
+	}
 	if mapped == "" || mapped == raw {
 		return body, false
 	}

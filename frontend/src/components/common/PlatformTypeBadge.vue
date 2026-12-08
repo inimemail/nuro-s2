@@ -86,6 +86,7 @@ const platformLabel = computed(() => {
   if (props.platform === 'opencode_go') return 'OpenCode'
   if (props.platform === 'typesafe') return 'TypeSafe'
   if (props.platform === 'command_code') return 'Command Code'
+  if (props.platform === 'ollama_cloud') return 'Ollama Cloud'
   if (props.platform === 'cline') return 'Cline'
   return 'Gemini'
 })

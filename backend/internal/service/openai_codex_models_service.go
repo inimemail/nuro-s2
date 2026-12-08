@@ -286,6 +286,61 @@ func (s *OpenAIGatewayService) CompositeCodexCatalogModels(ctx context.Context, 
 
 func CodexModelsManifestETag(body []byte) string { return codexModelsManifestBodyETag(body) }
 
+func (s *OpenAIGatewayService) LocalCodexModelsManifest(ctx context.Context, group *Group, ifNoneMatch string) (*CodexModelsManifest, error) {
+	if s == nil || s.accountRepo == nil || group == nil || group.Platform != PlatformOpenAI {
+		return nil, nil
+	}
+	accounts, err := s.accountRepo.ListByGroup(ctx, group.ID)
+	if err != nil {
+		return nil, err
+	}
+	accounts = slices.DeleteFunc(accounts, func(account Account) bool { return account.Platform != PlatformOpenAI })
+	if len(accounts) == 0 {
+		return nil, nil
+	}
+	var candidates []string
+	if group.CustomModelsListEnabled() {
+		for _, model := range group.ModelsListConfig.Models {
+			if model = strings.TrimSpace(model); model != "" && !strings.ContainsAny(model, "*?") {
+				candidates = append(candidates, model)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		unrestricted := false
+		for i := range accounts {
+			mapping := accounts[i].GetModelMapping()
+			unrestricted = unrestricted || len(mapping) == 0
+			for model := range mapping {
+				candidates = append(candidates, model)
+			}
+		}
+		if unrestricted {
+			candidates = append(candidates, openai.DefaultModelIDs()...)
+		}
+	}
+	models := make([]string, 0, len(candidates))
+	for _, model := range filterRetiredOpenAIModelIDs(accounts, candidates) {
+		if model == "" || strings.ContainsAny(model, "*?") || isOpenAIImageGenerationModel(model) ||
+			(group.CustomModelsListEnabled() && !groupModelAllowed(group.ModelsListConfig.Models, model)) ||
+			s.IsModelRestricted(ctx, group.ID, model) {
+			continue
+		}
+		if slices.ContainsFunc(accounts, func(account Account) bool { return account.IsModelSupported(model) }) {
+			models = append(models, model)
+		}
+	}
+	if len(models) == 0 {
+		return nil, nil
+	}
+	sort.Strings(models)
+	body, err := BuildCompositeCodexManifest(slices.Compact(models))
+	if err != nil {
+		return nil, err
+	}
+	return codexModelsManifestForClient(&CodexModelsManifest{Body: body, ETag: codexModelsManifestBodyETag(body)}, ifNoneMatch), nil
+}
+
 func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, account *Account, clientVersion, ifNoneMatch string) (*CodexModelsManifest, error) {
 	return s.FetchCodexModelsManifestForGroup(ctx, account, nil, clientVersion, ifNoneMatch)
 }

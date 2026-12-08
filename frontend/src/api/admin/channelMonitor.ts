@@ -5,7 +5,7 @@
 
 import { apiClient } from '../client'
 
-export type Provider = 'openai' | 'anthropic' | 'gemini' | 'grok' | 'antigravity' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'command_code' | 'cline'
+export type Provider = 'openai' | 'anthropic' | 'gemini' | 'grok' | 'antigravity' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'command_code' | 'cline' | 'ollama_cloud'
 export type MonitorStatus = 'operational' | 'degraded' | 'failed' | 'error'
 export type BodyOverrideMode = 'off' | 'merge' | 'replace'
 export type APIMode = 'chat_completions' | 'responses'

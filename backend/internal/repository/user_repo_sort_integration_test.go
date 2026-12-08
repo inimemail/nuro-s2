@@ -55,6 +55,23 @@ func (s *UserRepoSuite) TestList_DefaultSortByNewestFirst() {
 	s.Require().Equal(first.ID, users[1].ID)
 }
 
+func (s *UserRepoSuite) TestListWithFilters_UsageSortPrecedesPagination() {
+	first := s.mustCreateUser(&service.User{Email: "first-usage-sort@example.com"})
+	second := s.mustCreateUser(&service.User{Email: "second-usage-sort@example.com"})
+	now := time.Now()
+	s.mustInsertUsageLog(first.ID, now)
+	s.mustInsertUsageLog(first.ID, now)
+	s.mustInsertUsageLog(second.ID, now)
+
+	users, page, err := s.repo.ListWithFilters(s.ctx, pagination.PaginationParams{
+		Page: 1, PageSize: 1, SortBy: "usage:today", SortOrder: "desc",
+	}, service.UserListFilters{Search: "usage-sort@example.com"})
+	s.Require().NoError(err)
+	s.Require().Equal(int64(2), page.Total)
+	s.Require().Len(users, 1)
+	s.Require().Equal(first.ID, users[0].ID)
+}
+
 func (s *UserRepoSuite) TestCreateAndRead_PreservesSignupSourceAndActivityTimestamps() {
 	lastLoginAt := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
 	lastActiveAt := time.Now().Add(-30 * time.Minute).UTC().Truncate(time.Microsecond)

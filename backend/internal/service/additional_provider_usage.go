@@ -65,6 +65,8 @@ func additionalProviderOfficialHost(platform, baseURL string) string {
 	host := "api.commandcode.ai"
 	if platform == PlatformCline {
 		host = "api.cline.bot"
+	} else if platform == PlatformOllamaCloud {
+		host = "ollama.com"
 	}
 	target, err := url.Parse(baseURL)
 	if err != nil || target.Scheme != "https" || target.User != nil ||

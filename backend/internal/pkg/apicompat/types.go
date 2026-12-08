@@ -506,13 +506,22 @@ func (i ResponsesInputItem) MarshalJSON() ([]byte, error) {
 
 // ResponsesContentPart is a typed content part in a Responses message.
 type ResponsesContentPart struct {
-	Refusal  string `json:"refusal,omitempty"`
-	Type     string `json:"type"` // "input_text" | "output_text" | "input_image" | "input_file"
-	Text     string `json:"text,omitempty"`
-	ImageURL string `json:"image_url,omitempty"` // data URI for input_image
-	Filename string `json:"filename,omitempty"`
-	FileData string `json:"file_data,omitempty"`
-	FileID   string `json:"file_id,omitempty"`
+	Refusal     string                `json:"refusal,omitempty"`
+	Type        string                `json:"type"` // "input_text" | "output_text" | "input_image" | "input_file"
+	Text        string                `json:"text,omitempty"`
+	ImageURL    string                `json:"image_url,omitempty"` // data URI for input_image
+	Filename    string                `json:"filename,omitempty"`
+	FileData    string                `json:"file_data,omitempty"`
+	FileID      string                `json:"file_id,omitempty"`
+	Annotations []ResponsesAnnotation `json:"annotations,omitempty"`
+}
+
+type ResponsesAnnotation struct {
+	Type       string `json:"type"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	StartIndex int    `json:"start_index"`
+	EndIndex   int    `json:"end_index"`
 }
 
 // ResponsesTool describes a tool in the Responses API.

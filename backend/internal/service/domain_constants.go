@@ -51,6 +51,7 @@ const (
 	PlatformTypeSafe    = domain.PlatformTypeSafe
 	PlatformCommandCode = domain.PlatformCommandCode
 	PlatformCline       = domain.PlatformCline
+	PlatformOllamaCloud = domain.PlatformOllamaCloud
 	// PlatformDeepseek is an internal compatibility spelling used by selected
 	// upstream adapters. Public/local code keeps PlatformDeepSeek canonical.
 	PlatformDeepseek  = PlatformDeepSeek
@@ -120,6 +121,7 @@ var AllowedQuotaPlatforms = []string{
 	PlatformTypeSafe,
 	PlatformCommandCode,
 	PlatformCline,
+	PlatformOllamaCloud,
 }
 
 // DefaultCNModelIDs returns a small stable catalog for domestic providers when

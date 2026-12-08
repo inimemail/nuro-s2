@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/userallowedgroup"
 	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
@@ -633,6 +634,9 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	if sortBy == "last_used_at" {
 		return userLastUsedAtOrder(sortOrder)
 	}
+	if platform, metric, ok := parseUserUsageSort(sortBy); ok {
+		return userUsageOrder(platform, metric, sortOrder, time.Now())
+	}
 
 	var field string
 	defaultField := true
@@ -691,6 +695,52 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(dbuser.FieldID)}
 }
 
+func parseUserUsageSort(key string) (platform, metric string, ok bool) {
+	column, metric, ok := strings.Cut(key, ":")
+	if !ok || (metric != "today" && metric != "total") {
+		return "", "", false
+	}
+	if column == "usage" {
+		return "", metric, true
+	}
+	platform, ok = strings.CutPrefix(column, "usage_")
+	if !ok || !service.IsAllowedQuotaPlatform(platform) {
+		return "", "", false
+	}
+	return platform, metric, true
+}
+
+func userUsageOrder(platform, metric, sortOrder string, now time.Time) []func(*entsql.Selector) {
+	direction := "DESC"
+	if sortOrder == pagination.SortOrderAsc {
+		direction = "ASC"
+	}
+	return []func(*entsql.Selector){func(s *entsql.Selector) {
+		ul := entsql.Table("usage_logs").As("ul")
+		usage := entsql.Select(ul.C("user_id")).
+			AppendSelectExpr(entsql.Expr("SUM(ul.actual_cost) AS cost")).
+			From(ul).Where(entsql.ExprP(usageLogSuccessFilterUL)).GroupBy(ul.C("user_id"))
+		if metric == "today" {
+			usage.Where(entsql.GTE(ul.C("created_at"), timezone.Today()))
+		} else {
+			usage.Where(entsql.GTE(ul.C("created_at"), now.AddDate(0, 0, -30))).
+				Where(entsql.LT(ul.C("created_at"), now))
+		}
+		if platform != "" {
+			g, a := entsql.Table("groups").As("g"), entsql.Table("accounts").As("a")
+			usage.LeftJoin(g).On(g.C("id"), ul.C("group_id")).
+				LeftJoin(a).On(a.C("id"), ul.C("account_id")).
+				Where(entsql.P(func(b *entsql.Builder) {
+					b.WriteString(usageLogEffectivePlatformExpr + " = ").Arg(platform)
+				}))
+		}
+		usage.As("user_usage_sort")
+		s.LeftJoin(usage).On(s.C(dbuser.FieldID), usage.C("user_id"))
+		s.OrderExpr(entsql.Expr("COALESCE(" + usage.C("cost") + ", 0) " + direction))
+		s.OrderExpr(entsql.Expr(s.C(dbuser.FieldID) + " " + direction))
+	}}
+}
+
 func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs []int64) (map[int64]*time.Time, error) {
 	result := make(map[int64]*time.Time, len(userIDs))
 	if len(userIDs) == 0 {
@@ -701,10 +751,14 @@ func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs [
 	}
 
 	const query = `
-		SELECT user_id, MAX(created_at) AS last_used_at
-		FROM usage_logs
-		WHERE user_id = ANY($1)
-		GROUP BY user_id
+		SELECT users.user_id, latest.created_at
+		FROM unnest($1::bigint[]) AS users(user_id)
+		CROSS JOIN LATERAL (
+			SELECT created_at FROM usage_logs
+			WHERE user_id = users.user_id
+			ORDER BY created_at DESC
+			LIMIT 1
+		) AS latest
 	`
 
 	rows, err := r.sql.QueryContext(ctx, query, pq.Array(userIDs))
@@ -741,7 +795,7 @@ func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int
 func userLastUsedAtOrder(sortOrder string) []func(*entsql.Selector) {
 	orderExpr := func(direction, nulls string, tieOrder func(string) string) func(*entsql.Selector) {
 		return func(s *entsql.Selector) {
-			subquery := fmt.Sprintf("(SELECT MAX(created_at) FROM usage_logs WHERE user_id = %s)", s.C(dbuser.FieldID))
+			subquery := fmt.Sprintf("(SELECT created_at FROM usage_logs WHERE user_id = %s ORDER BY created_at DESC LIMIT 1)", s.C(dbuser.FieldID))
 			s.OrderExpr(entsql.Expr(subquery + " " + direction + " NULLS " + nulls))
 			s.OrderBy(tieOrder(s.C(dbuser.FieldID)))
 		}

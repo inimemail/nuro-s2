@@ -141,7 +141,7 @@ func (s *GeminiCachedContentService) accountCachePricing(ctx context.Context, ke
 		return 0, 0, "", err
 	}
 	if custom != nil {
-		resolved := s.resolver.resolveConfiguredPricing(custom, upstream, PricingSourceChannel)
+		resolved := s.resolver.resolveConfiguredPricing(custom, upstream, PricingSourceChannel, false)
 		pricing = s.resolver.GetIntervalPricing(resolved, int(tokens))
 		if pricing == nil || resolved.Mode != BillingModeToken {
 			return 0, 0, "", ErrModelPricingUnavailable

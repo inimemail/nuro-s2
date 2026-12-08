@@ -494,7 +494,7 @@ export interface PaginationConfig {
 
 // ==================== API Key & Group Types ====================
 
-export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'composite'
+export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud' | 'composite'
 
 export interface OllamaCloudUsageWindow {
   used_percent: number
@@ -502,7 +502,15 @@ export interface OllamaCloudUsageWindow {
 }
 export interface OllamaCloudUsageSnapshot {
   status: string
-  data?: { plan?: string; five_hour?: OllamaCloudUsageWindow; seven_day?: OllamaCloudUsageWindow; models?: Array<{ model: string; window: string; requests: number }> }
+  data?: {
+    mode?: 'ollama_credits'
+    balance_usd?: number
+    monthly_credit_usd?: number
+    plan?: string
+    five_hour?: OllamaCloudUsageWindow
+    seven_day?: OllamaCloudUsageWindow
+    models?: Array<{ model: string; window: string; requests: number }>
+  }
   fetched_at?: string
   last_attempt_at: string
   next_refresh_at: string
@@ -878,7 +886,7 @@ export interface UpdateGroupRequest {
 
 // ==================== Account & Proxy Types ====================
 
-export type AccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline'
+export type AccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud'
 export type AccountType = 'oauth' | 'setup-token' | 'apikey' | 'upstream' | 'bedrock' | 'service_account'
 export type OAuthAddMethod = 'oauth' | 'setup-token'
 export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'

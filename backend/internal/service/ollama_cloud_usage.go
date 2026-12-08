@@ -39,7 +39,7 @@ const (
 
 var (
 	ErrOllamaCloudUsageUnavailable        = infraerrors.ServiceUnavailable("OLLAMA_CLOUD_USAGE_UNAVAILABLE", "Ollama Cloud usage is unavailable")
-	ErrOllamaCloudUsageAccountInvalid     = infraerrors.BadRequest("OLLAMA_CLOUD_USAGE_ACCOUNT_INVALID", "account must be an OpenAI or Anthropic API key using ollama.com")
+	ErrOllamaCloudUsageAccountInvalid     = infraerrors.BadRequest("OLLAMA_CLOUD_USAGE_ACCOUNT_INVALID", "account must use an API key with an official Ollama Cloud endpoint")
 	ErrOllamaCloudUsageSessionRequired    = infraerrors.BadRequest("OLLAMA_CLOUD_USAGE_SESSION_REQUIRED", "an Ollama web session must be configured first")
 	ErrOllamaCloudUsageEncryptionKey      = infraerrors.BadRequest("OLLAMA_CLOUD_USAGE_ENCRYPTION_KEY_NOT_CONFIGURED", "a fixed TOTP_ENCRYPTION_KEY is required")
 	ErrOllamaCloudUsageRefreshRateLimited = infraerrors.TooManyRequests("OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED", "manual Ollama Cloud refresh is limited to once every 30 seconds")
@@ -61,10 +61,13 @@ type OllamaCloudUsageModel struct {
 	Requests int64  `json:"requests"`
 }
 type OllamaCloudUsageData struct {
-	Plan     string                  `json:"plan,omitempty"`
-	FiveHour *OllamaCloudUsageWindow `json:"five_hour,omitempty"`
-	SevenDay *OllamaCloudUsageWindow `json:"seven_day,omitempty"`
-	Models   []OllamaCloudUsageModel `json:"models,omitempty"`
+	Mode             string                  `json:"mode,omitempty"`
+	BalanceUSD       *float64                `json:"balance_usd,omitempty"`
+	MonthlyCreditUSD *float64                `json:"monthly_credit_usd,omitempty"`
+	Plan             string                  `json:"plan,omitempty"`
+	FiveHour         *OllamaCloudUsageWindow `json:"five_hour,omitempty"`
+	SevenDay         *OllamaCloudUsageWindow `json:"seven_day,omitempty"`
+	Models           []OllamaCloudUsageModel `json:"models,omitempty"`
 }
 type OllamaCloudUsageSnapshot struct {
 	Status        string                `json:"status"`
@@ -97,7 +100,7 @@ type ollamaCloudUsageDueRepository interface {
 
 func isOllamaCloudUsagePlatform(platform string) bool {
 	switch platform {
-	case PlatformOpenAI, PlatformAnthropic, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax:
+	case PlatformOpenAI, PlatformAnthropic, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformOllamaCloud:
 		return true
 	default:
 		return false
@@ -110,6 +113,12 @@ func IsOllamaCloudUsageAccount(a *Account) bool {
 		return false
 	}
 	base, _ := a.Credentials["base_url"].(string)
+	if a.Platform == PlatformOllamaCloud {
+		base = a.additionalProviderBaseURL(APIProtocolChatCompletions)
+		if additionalProviderOfficialHost(a.Platform, base) == "" {
+			return false
+		}
+	}
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	return strings.EqualFold(base, "https://ollama.com") || strings.EqualFold(base, "https://ollama.com/v1")
 }
@@ -498,6 +507,7 @@ func (s *OllamaCloudUsageService) fetchAccountUsage(ctx context.Context, id int6
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	reqCtx = WithHTTPUpstreamRedirectsDisabled(reqCtx)
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, ollamaCloudSettingsURL, nil)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 	req.Header.Set("Cookie", cookie)
@@ -534,10 +544,23 @@ func (s *OllamaCloudUsageService) fetchAccountUsage(ctx context.Context, id int6
 		snap.LastError = "http_error"
 	} else {
 		data := parseOllamaCloudUsageHTML(string(body))
-		snap.Status = "ok"
-		snap.Data = data
-		t := now
-		snap.FetchedAt = &t
+		if a.GetCredential("account_mode") == "ollama_credits" && data.BalanceUSD == nil {
+			snap.Status = "failed"
+			snap.LastError = "balance_unavailable"
+		} else {
+			if a.GetCredential("account_mode") == "ollama_credits" {
+				data.Mode = "ollama_credits"
+				data.FiveHour, data.SevenDay = nil, nil
+				if credit, ok := cnParseF64(a.Credentials["monthly_credit_usd"]); ok && credit > 0 && validOllamaAmount(credit) {
+					data.MonthlyCreditUSD = &credit
+				}
+			} else {
+				data.BalanceUSD = nil
+			}
+			snap.Status = "ok"
+			snap.Data = data
+			snap.FetchedAt = &now
+		}
 	}
 	if persist {
 		_ = s.accountRepo.UpdateExtra(ctx, id, map[string]any{OllamaCloudUsageSnapshotExtraKey: snap})
@@ -580,7 +603,7 @@ func ollamaCloudAutoRefresh(a *Account) bool {
 }
 
 func ollamaCloudRateLimitRecoveryEnabled(a *Account) bool {
-	if a == nil || a.Extra == nil {
+	if a == nil || a.Extra == nil || a.GetCredential("account_mode") == "ollama_credits" {
 		return false
 	}
 	v, _ := a.Extra[OllamaCloudUsageRateLimitRecoveryExtraKey].(bool)
@@ -680,7 +703,7 @@ func parseOllamaCloudUsageHTML(raw string) *OllamaCloudUsageData {
 	matches := ollamaPercentRE.FindAllStringSubmatch(raw, -1)
 	// Only a labeled window may supply a recovery time. Independently matching
 	// percentage/reset lists can attach the weekly reset to the session window.
-	d.FiveHour, d.SevenDay = parseOllamaLabeledWindows(raw)
+	d.FiveHour, d.SevenDay, d.BalanceUSD = parseOllamaUsageFields(raw)
 	if d.FiveHour != nil || d.SevenDay != nil {
 		return d
 	}

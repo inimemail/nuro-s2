@@ -112,7 +112,7 @@ func (s *CNProviderQuotaService) QueryUsageForAccount(ctx context.Context, accou
 	if err := validateCodingPlanAccount(account); err != nil {
 		return nil, err
 	}
-	if IsOllamaCloudUsageAccount(account) {
+	if account.Platform == PlatformOllamaCloud || IsOllamaCloudUsageAccount(account) {
 		return nil, infraerrors.New(http.StatusBadRequest, "CN_QUOTA_OLLAMA_CLOUD", "Ollama Cloud accounts use the Ollama usage endpoint")
 	}
 	key := additionalProviderProbeFlightKey("cn_quota:"+strconv.FormatInt(account.ID, 10), account)

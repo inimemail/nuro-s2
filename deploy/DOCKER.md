@@ -58,6 +58,14 @@ volumes:
 | `PORT` | Server port | No | `8080` |
 | `GIN_MODE` | Gin framework mode (`debug`/`release`) | No | `release` |
 
+## Reverse Proxy and Slow Request Uploads
+
+When Nginx, Caddy, or another reverse proxy sits in front of Sub2API, account for request-body limits and body-read timeouts at both layers. With request buffering enabled, the proxy can wait for the entire client upload before forwarding it, so Sub2API's upload timers only apply after forwarding starts. With streaming uploads, both layers can time out while the upload is in progress. The client receives a proxy error if the proxy closes the request before Sub2API can send its structured timeout response.
+
+Configure the proxy's body-size limit to match the API request sizes you intend to accept. Set its body-read timeout long enough for the application's configured idle and total upload windows, with a margin for proxy buffering and network delay. For Nginx, `client_body_timeout` is an idle timeout between successive reads, while `client_max_body_size` sets the request-body limit. Apply equivalent settings when using another proxy. Keep the existing HAProxy connection and stream timeouts aligned with the deployed Go and Edge settings.
+
+Verify the path with a slowly progressing upload, an upload that stops before completion, and a normal large upload. Confirm which layer closes each request and check that the client receives the expected application timeout response when the application limit is reached first.
+
 ## Supported Architectures
 
 - `linux/amd64`

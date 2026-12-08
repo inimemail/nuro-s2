@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -207,6 +209,10 @@ func planSameAccountRetryWithRuleCounts(account *service.Account, counts map[int
 	}
 	sharedDeadline, hasSharedDeadline := starts[sharedRaceRetryDeadlineKey]
 	sharedBudget := hasSharedDeadline && !sharedDeadline.IsZero()
+	var retryHint time.Duration
+	if account.Platform == service.PlatformOpenAI && len(failoverErr) > 0 {
+		retryHint = rejectedAttemptRetryAfter(failoverErr[0], time.Now())
+	}
 	if sharedBudget || (account.IsOpenAIUpstreamConcurrencyRaceEnabled() && plan.MaxElapsed > 0) {
 		now := time.Now()
 		if !sharedBudget {
@@ -251,7 +257,7 @@ func planSameAccountRetryWithRuleCounts(account *service.Account, counts map[int
 			}
 			return plan, false
 		}
-		if delay >= remaining {
+		if delay >= remaining || retryHint >= remaining {
 			// The configured delay does not fit in the remaining window, but an
 			// immediate retry or a switched account may still use that window.
 			return plan, false
@@ -272,7 +278,7 @@ func planSameAccountRetryWithRuleCounts(account *service.Account, counts map[int
 			plan.Elapsed = 0
 		}
 		remaining := plan.MaxElapsed - plan.Elapsed
-		if remaining <= 0 || delay >= remaining {
+		if remaining <= 0 || delay >= remaining || retryHint >= remaining {
 			return plan, false
 		}
 	}
@@ -286,6 +292,22 @@ func planSameAccountRetryWithRuleCounts(account *service.Account, counts map[int
 		plan.RuleCount = ruleCounts[accountID][plan.RuleKey]
 	}
 	return plan, true
+}
+
+func rejectedAttemptRetryAfter(upstream *service.UpstreamFailoverError, now time.Time) time.Duration {
+	if upstream == nil || upstream.ExecutionUnknown || upstream.AttemptID == "" ||
+		(upstream.StatusCode != http.StatusTooManyRequests && (upstream.StatusCode != http.StatusServiceUnavailable || upstream.UpstreamRequestBodyStarted)) {
+		return 0
+	}
+	const cap = 30 * time.Second
+	raw := strings.TrimSpace(upstream.ResponseHeaders.Get("Retry-After"))
+	if seconds, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		return time.Duration(min(seconds, uint64(cap/time.Second))) * time.Second
+	}
+	if date, err := http.ParseTime(raw); err == nil && date.After(now) {
+		return min(date.Sub(now), cap)
+	}
+	return 0
 }
 
 // FailoverState 跨循环迭代共享的 failover 状态
@@ -418,13 +440,17 @@ func (s *FailoverState) handleFailoverErrorWithRetryPlanAndBudget(
 	if ctx != nil && ctx.Err() != nil {
 		return FailoverCanceled
 	}
+	budgetDelay := retryDelay
+	if platform == service.PlatformOpenAI && (sharedRaceBudget || retryMaxElapsed > 0) {
+		budgetDelay = max(budgetDelay, rejectedAttemptRetryAfter(failoverErr, time.Now()))
+	}
 	s.clearPendingSameAccountRetry()
 	s.LastFailoverErr = failoverErr
 
 	// 同账号重试不算切换账号，粘性会话只在实际切号时强制缓存计费。
 	executionUnknown := platform == service.PlatformOpenAI && failoverErr.ExecutionUnknown
 	sameAccountRetry := failoverErr.RetryableOnSameAccount && !executionUnknown &&
-		s.sameAccountRetryAllowedWithBudget(accountID, retryLimit, retryDelay, retryMaxElapsed, sharedRaceBudget, failoverErr)
+		s.sameAccountRetryAllowedWithBudget(accountID, retryLimit, budgetDelay, retryMaxElapsed, sharedRaceBudget, failoverErr)
 	if needForceCacheBilling(s.hasBoundSession, failoverErr, sameAccountRetry) {
 		s.ForceCacheBilling = true
 	}

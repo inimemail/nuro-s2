@@ -185,8 +185,9 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 		SetPaymentType(payment.TypeAlipay).
 		SetPaymentTradeNo("").
 		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetStatus(OrderStatusExpired).
+		SetExpiresAt(time.Now().Add(-time.Hour)).
+		SetUpdatedAt(time.Now().Add(-time.Hour)).
 		SetClientIP("127.0.0.1").
 		SetSrcHost("api.example.com").
 		Save(ctx)
@@ -261,6 +262,30 @@ func TestVerifyOrderByOutTradeNoBackfillsTradeNoFromPaidQuery(t *testing.T) {
 	require.Len(t, redeemRepo.useCalls, 1)
 	require.Equal(t, int64(1), redeemRepo.useCalls[0].id)
 	require.Equal(t, user.ID, redeemRepo.useCalls[0].userID)
+
+	// A stale query result must not change the trade number after settlement.
+	provider.resp.TradeNo = "later-query-fixture"
+	require.Equal(t, checkPaidResultAlreadyPaid, svc.reconcilePaid(ctx, order))
+	reloaded, err = client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, "upstream-trade-123", reloaded.PaymentTradeNo)
+	require.Equal(t, 88.0, userRepo.getByIDUser.Balance)
+	require.Len(t, redeemRepo.useCalls, 1)
+
+	// Simulate an interruption before fulfillment claimed an already-paid order.
+	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusPaid).Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: order.OutTradeNo,
+		TradeNo: reloaded.PaymentTradeNo,
+		Amount:  reloaded.PayAmount,
+		Status:  payment.NotificationStatusSuccess,
+	}, payment.TypeAlipay))
+	reloaded, err = client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+	require.Equal(t, 88.0, userRepo.getByIDUser.Balance)
+	require.Len(t, redeemRepo.useCalls, 1)
 }
 
 func TestVerifyOrderByOutTradeNoRetriesZeroAmountPaidQueryOnce(t *testing.T) {
@@ -555,6 +580,15 @@ func TestCancelOrderStillClosesUnpaidUpstreamOrder(t *testing.T) {
 		registry:        registry,
 		providersLoaded: true,
 	}
+
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.Error(t, svc.checkPendingLimit(ctx, tx, user.ID, 1))
+	_, err = tx.PaymentOrder.UpdateOneID(order.ID).SetExpiresAt(time.Now().Add(-time.Minute)).Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, svc.checkPendingLimit(ctx, tx, user.ID, 1))
+	require.NoError(t, tx.Commit())
 
 	outcome, err := svc.CancelOrder(ctx, order.ID, user.ID)
 	require.NoError(t, err)

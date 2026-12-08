@@ -278,6 +278,7 @@ const providerTabs = computed<{ value: Provider; label: string }[]>(() => [
   { value: PROVIDER_DEEPSEEK, label: t('monitorCommon.providers.deepseek') },
   { value: PROVIDER_OPENCODE_GO, label: t('monitorCommon.providers.opencode_go') },
   { value: 'command_code', label: 'Command Code' },
+  { value: 'ollama_cloud', label: 'Ollama Cloud' },
   { value: 'cline', label: 'Cline' },
   { value: 'minimax', label: 'MiniMax' },
 ])
@@ -303,6 +304,7 @@ const countByProvider = computed<Record<Provider, number>>(() => {
     opencode_go: 0,
     command_code: 0,
     cline: 0,
+    ollama_cloud: 0,
     minimax: 0,
   }
   for (const t of templates.value) out[t.provider]++

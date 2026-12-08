@@ -206,6 +206,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 	}
 
+	var geminiParentAccountID int64
+	platform, resolvedPlatform := service.ResolvedTargetPlatformFromContext(requestCtx)
+	if !resolvedPlatform && apiKey.Group != nil {
+		platform = apiKey.Group.Platform
+	}
+	if previous := gjson.GetBytes(body, "previous_response_id").String(); previous != "" &&
+		platform == service.PlatformGemini && h.geminiCompatService != nil {
+		requestCtx, geminiParentAccountID, err = h.geminiCompatService.LoadResponsesHistory(requestCtx, apiKey, previous)
+		if err != nil {
+			service.WriteGeminiPreviousResponseNotFound(c)
+			return
+		}
+	}
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
 
@@ -215,7 +228,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	for {
 		retryAccountID := fs.pendingSameAccountRetryID()
 		var selection *service.AccountSelectionResult
-		if retryAccountID > 0 {
+		if geminiParentAccountID > 0 {
+			selection, err = h.gatewayService.SelectRequiredAccountWithLoadAwareness(
+				requestCtx, apiKey.GroupID, geminiParentAccountID, sessionHash, reqModel, fs.FailedAccountIDs,
+			)
+		} else if retryAccountID > 0 {
 			selection, err = h.gatewayService.SelectRequiredAccountWithLoadAwareness(
 				requestCtx, apiKey.GroupID, retryAccountID, sessionHash, reqModel, fs.FailedAccountIDs,
 			)
@@ -305,7 +322,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		markSameAccountAttemptStart(fs.SameAccountRetryStart, account, time.Now())
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")
-		if shouldUseAntigravityCompat(account) {
+		if account.Platform == service.PlatformGemini {
+			if h.geminiCompatService == nil {
+				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Service temporarily unavailable")
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+			result, err = h.geminiCompatService.ForwardAsResponses(requestCtx, c, account, forwardBody)
+		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Service temporarily unavailable")
 				if accountReleaseFunc != nil {

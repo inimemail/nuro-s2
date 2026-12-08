@@ -14,6 +14,20 @@ func TestOllamaCloudUsageRefreshWithoutEncryptorFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrOllamaCloudUsageEncryptionKey)
 }
 
+func TestOllamaCreditsUseLabeledUSDBalance(t *testing.T) {
+	data := parseOllamaCloudUsageHTML(`<script>Balance remaining: $20</script><div><span>Balance remaining</span><strong>USD $1,024.10</strong></div><div>Weekly usage 88%</div>`)
+	require.NotNil(t, data.BalanceUSD)
+	require.InDelta(t, 1024.10, *data.BalanceUSD, 0.0001)
+	require.NotNil(t, data.SevenDay)
+	require.Nil(t, parseOllamaCloudUsageHTML(`<div>Balance remaining €10</div>`).BalanceUSD)
+	for _, value := range []string{"-$1,024.10", "-USD$1,024.10", "$-1,024.10"} {
+		negative := parseOllamaCloudUsageHTML("<div>Balance remaining " + value + "</div>").BalanceUSD
+		require.NotNil(t, negative, value)
+		require.InDelta(t, -1024.10, *negative, 0.0001)
+	}
+	require.Nil(t, parseOllamaCloudUsageHTML(`<div>Balance remaining -$-10</div>`).BalanceUSD)
+}
+
 func TestOllamaCloudUsageEligibilityAndCookieSanitization(t *testing.T) {
 	base := map[string]any{"base_url": "https://ollama.com/v1", "api_key": "ollama-key"}
 	a := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: base}

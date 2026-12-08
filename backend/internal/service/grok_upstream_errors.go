@@ -2,9 +2,12 @@ package service
 
 import (
 	"encoding/json"
-	"github.com/tidwall/gjson"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 func isGrokContentPolicyRejection(statusCode int, responseBody []byte) bool {
@@ -188,4 +191,29 @@ func grokUpstreamErrorMessage(body []byte) string {
 		return errValue.String()
 	}
 	return ""
+}
+
+var grokContextTokenCounts = regexp.MustCompile(`\((\d+)\s+tokens\s*>\s*(\d+)\s+tokens\)`)
+
+func grokContextWindowError(status int, headers http.Header, body []byte) (message, window string) {
+	if status != http.StatusBadRequest {
+		return "", ""
+	}
+	upstream := grokUpstreamErrorMessage(body)
+	if !strings.Contains(strings.ToLower(upstream), "[input_too_large]") {
+		return "", ""
+	}
+	message = "The prompt is too long for this model's context window"
+	if counts := grokContextTokenCounts.FindStringSubmatch(upstream); len(counts) == 3 {
+		used, usedErr := strconv.ParseInt(counts[1], 10, 64)
+		limit, limitErr := strconv.ParseInt(counts[2], 10, 64)
+		if usedErr == nil && limitErr == nil && limit > 0 && used > limit {
+			window = strconv.FormatInt(limit, 10)
+			message += " (" + strconv.FormatInt(used, 10) + " tokens > " + window + " tokens)"
+		}
+	}
+	if limit, err := strconv.ParseInt(strings.TrimSpace(headers.Get("X-Grok-Context-Window")), 10, 64); err == nil && limit > 0 {
+		window = strconv.FormatInt(limit, 10)
+	}
+	return message, window
 }

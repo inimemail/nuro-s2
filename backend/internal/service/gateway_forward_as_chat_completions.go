@@ -21,6 +21,26 @@ import (
 	"go.uber.org/zap"
 )
 
+func addChatCompletionsAutoCache(body []byte, policy *apicompat.AnthropicCacheControl) []byte {
+	_, messages, tools, system := collectCacheControlPaths(body)
+	if len(messages)+len(tools)+len(system) >= maxCacheControlBlocks {
+		return body
+	}
+	if policy.TTL == cacheTTLTarget1h {
+		for _, paths := range [][]string{tools, system, messages} {
+			for _, path := range paths {
+				if gjson.GetBytes(body, path+".ttl").String() != cacheTTLTarget1h {
+					return body
+				}
+			}
+		}
+	}
+	if updated, ok := setJSONValueBytes(body, "cache_control", policy); ok {
+		return updated
+	}
+	return body
+}
+
 // ForwardAsChatCompletions accepts an OpenAI Chat Completions API request body,
 // converts it to Anthropic Messages format (chained via Responses format),
 // forwards to the Anthropic upstream, and converts the response back to Chat
@@ -85,6 +105,18 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	reqStream := true
 
 	anthropicReq.Model = mappedModel
+	var autoCache *apicompat.AnthropicCacheControl
+	if account.IsAnthropic() && account.Type == AccountTypeAPIKey && !account.IsShadow() &&
+		strings.HasPrefix(strings.ToLower(lastOpenAIModelSegment(mappedModel)), "claude-") {
+		if field := gjson.GetBytes(body, "cache_control"); field.IsObject() &&
+			strings.TrimRight(getAnthropicGatewayBaseURL(account), "/") == "https://api.anthropic.com" {
+			var policy apicompat.AnthropicCacheControl
+			if json.Unmarshal([]byte(field.Raw), &policy) == nil && policy.Type == "ephemeral" &&
+				(policy.TTL == "" || policy.TTL == "5m" || policy.TTL == "1h") {
+				autoCache = &policy
+			}
+		}
+	}
 
 	logger.L().Debug("gateway forward_as_chat_completions: model mapping applied",
 		zap.Int64("account_id", account.ID),
@@ -125,6 +157,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 
 	// 7. Enforce cache_control block limit
 	anthropicBody = enforceCacheControlLimit(anthropicBody)
+	if autoCache != nil {
+		anthropicBody = addChatCompletionsAutoCache(anthropicBody, autoCache)
+	}
 	if shouldMimicClaudeCode {
 		anthropicBody = normalizeMimicCacheControlTTLOrder(anthropicBody)
 	}

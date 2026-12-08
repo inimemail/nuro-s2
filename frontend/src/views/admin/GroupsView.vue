@@ -4065,6 +4065,7 @@ const platformOptions = computed(() => [
   { value: "opencode_go", label: "OpenCode" },
   { value: "command_code", label: "Command Code" },
   { value: "cline", label: "Cline" },
+  { value: "ollama_cloud", label: "Ollama Cloud" },
   { value: "typesafe", label: "TypeSafe" },
   { value: "composite", label: "Composite" },
 ]);
@@ -4083,6 +4084,7 @@ const platformFilterOptions = computed(() => [
   { value: "opencode_go", label: "OpenCode" },
   { value: "command_code", label: "Command Code" },
   { value: "cline", label: "Cline" },
+  { value: "ollama_cloud", label: "Ollama Cloud" },
   { value: "typesafe", label: "TypeSafe" },
   { value: "composite", label: "Composite" },
 ]);

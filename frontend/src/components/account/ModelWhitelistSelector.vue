@@ -207,7 +207,7 @@ const normalizedPlatforms = computed(() => {
 
 const upstreamSyncPlatforms = new Set([
   'anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu',
-  'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'
+  'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'
 ])
 const canSyncUpstream = computed(() => {
   if (props.accountId) {

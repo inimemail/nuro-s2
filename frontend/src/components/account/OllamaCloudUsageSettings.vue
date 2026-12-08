@@ -49,11 +49,21 @@
         </div>
       </div>
 
-      <label v-if="state?.configured" class="flex items-start gap-3 rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950/20">
+      <label v-if="state?.configured && !credits" class="flex items-start gap-3 rounded-lg bg-emerald-50 p-3 dark:bg-emerald-950/20">
         <Toggle :model-value="!!state.rate_limit_recovery_enabled" :disabled="busy" @update:model-value="toggleRecovery" />
         <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('admin.accounts.ollamaRecoveryTitle') }}<span class="mt-1 block text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaRecoveryHint') }}</span></span>
       </label>
-      <div v-if="state?.snapshot?.data" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <dl v-if="credits" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-800">
+          <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCreditRemaining') }}</dt>
+          <dd class="mt-1 text-base font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{ formatCredit(creditData?.balance_usd) }}</dd>
+        </div>
+        <div v-if="creditData?.monthly_credit_usd != null" class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-dark-600 dark:bg-dark-800">
+          <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaMonthlyCredit') }}</dt>
+          <dd class="mt-1 text-base font-semibold tabular-nums text-gray-900 dark:text-gray-100">{{ formatCredit(creditData.monthly_credit_usd) }}</dd>
+        </div>
+      </dl>
+      <div v-else-if="state?.snapshot?.data" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <UsageProgress :label="t('admin.accounts.ollamaFiveHour')" :window="state.snapshot.data.five_hour" />
         <UsageProgress :label="t('admin.accounts.ollamaSevenDay')" :window="state.snapshot.data.seven_day" />
       </div>
@@ -102,6 +112,7 @@ import { adminAPI } from '@/api/admin'
 import Icon from '@/components/icons/Icon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import type { Account, OllamaCloudUsageState, OllamaCloudUsageSettings as GlobalSettings, OllamaCloudUsageWindow } from '@/types'
+import { ollamaUsageBaseURL } from '@/utils/additionalProviders'
 
 const props = defineProps<{ account: Account }>()
 const { t, locale } = useI18n()
@@ -112,10 +123,15 @@ const busyAction = ref('')
 const error = ref('')
 const busy = computed(() => busyAction.value !== '')
 
-const eligible = computed(() => {
-  const baseURL = String((props.account.credentials as Record<string, unknown> | undefined)?.base_url || '').replace(/\/$/, '').toLowerCase()
-  return props.account.type === 'apikey' && ['openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.account.platform) && ['https://ollama.com', 'https://ollama.com/v1'].includes(baseURL)
+const eligible = computed(() => Boolean(ollamaUsageBaseURL(props.account)))
+const credits = computed(() => props.account.credentials?.account_mode === 'ollama_credits')
+const creditData = computed(() => {
+  const data = state.value?.snapshot?.data
+  return data?.mode === 'ollama_credits' ? data : undefined
 })
+function formatCredit(value?: number) {
+  return value === undefined ? '—' : new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }).format(value)
+}
 
 const statusLabel = computed(() => {
   if (!state.value?.configured) return t('admin.accounts.ollamaNotConfigured')

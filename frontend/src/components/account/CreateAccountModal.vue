@@ -3999,6 +3999,14 @@
         </div>
       </div>
 
+      <div v-if="isOpenAIOAuthLikeCreate" class="flex items-start justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="min-w-0">
+          <p class="input-label mb-0">{{ t('admin.accounts.openai.codexCompression') }}</p>
+          <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.codexCompressionDesc') }}</p>
+        </div>
+        <Toggle v-model="codexRequestCompression" :aria-label="t('admin.accounts.openai.codexCompression')" />
+      </div>
+
       <!-- OpenAI OAuth / Setup Token subscription tier manual override -->
       <div v-if="isOpenAIOAuthLikeCreate" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="flex items-center justify-between gap-4">
@@ -5372,6 +5380,7 @@ watch(openaiAPIKeyFirstTokenTimeoutStageConfig, (config) => {
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAllowClaudeCodeEnabled = ref(false)
 const codexFingerprintMode = ref<'off' | 'device' | 'session' | 'full'>('off')
+const codexRequestCompression = ref(false)
 const codexFingerprintModeOptions = [
   { value: 'off', label: '关闭（透传，默认）' },
   { value: 'device', label: '设备收敛' },
@@ -5807,7 +5816,7 @@ watch(
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
         .catch(() => { tlsFingerprintProfiles.value = [] })
       // Modal opened - fill related models
-      allowedModels.value = getAdditionalProvider(form.platform) ? [] : [...getModelsByPlatform(form.platform)]
+      allowedModels.value = getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'
@@ -5974,6 +5983,7 @@ watch(
       resetOpenAIAPIKeyFirstTokenTimeoutStages()
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAllowClaudeCodeEnabled.value = false
+      codexRequestCompression.value = false
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -6110,7 +6120,7 @@ watch(
   [modelRestrictionMode, () => form.platform],
   ([newMode]) => {
     if (newMode === 'whitelist') {
-      allowedModels.value = getAdditionalProvider(form.platform) ? [] : [...getModelsByPlatform(form.platform)]
+      allowedModels.value = getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
     }
   }
 )
@@ -6557,6 +6567,7 @@ const resetForm = () => {
   openAIImagesURLToBase64Enabled.value = false
   openAIImageSizeTiers.value = readOpenAIImageSizeTiers(undefined)
   codexFingerprintMode.value = 'off'
+  codexRequestCompression.value = false
   createPlanType.value = ''
   openAILongContextBillingEnabled.value = false
   openAILongContextBillingTouched.value = false
@@ -6823,6 +6834,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.codex_fingerprint_mode = codexFingerprintMode.value
   } else {
     delete extra.codex_fingerprint_mode
+  }
+  if (isOpenAIOAuthLikeCreate.value && codexRequestCompression.value) {
+    extra.codex_request_compression = true
   }
   if (
     isOpenAIOAuthCreate.value &&
@@ -7504,7 +7518,10 @@ const handleSubmit = async () => {
   }
 
   form.credentials = credentials
-  const extra = buildCNProviderExtra(buildAnthropicExtra(buildOpenAIExtra()))
+  let extra = buildCNProviderExtra(buildAnthropicExtra(buildOpenAIExtra()))
+  if (form.platform === 'ollama_cloud' && allowedModels.value.length === 0 && modelMappings.value.length === 0) {
+    extra = { ...extra, allowed_models: [] }
+  }
 
   await doCreateAccount({
     ...form,

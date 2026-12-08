@@ -128,7 +128,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
-) (*OpenAIForwardResult, error) {
+) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	beginUpstreamResponseModelObservation(c)
 	if IsAdditionalAPIKeyProvider(account.Platform) {
 		s.refreshCommandCodeModelCatalog(account)
@@ -136,6 +136,13 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		requested := gjson.GetBytes(body, "model").String()
 		account = account.forAdditionalProviderForward(ctx, requested)
 		model := resolveOpenAIForwardModel(account, requested, defaultMappedModel)
+		price, err := s.preflightOllamaCloud(ctx, c, account, requested, model)
+		if err != nil {
+			return nil, err
+		}
+		if price != nil {
+			defer price.attach(&forwardResult)
+		}
 		switch account.additionalProviderProtocol(model, APIProtocolChatCompletions) {
 		case APIProtocolAnthropic:
 			SetActualOpenAIUpstreamEndpoint(c, "/v1/messages")
@@ -433,6 +440,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	}
 	var requestFirstTokenPlaceholder openAIRequestFirstTokenPlaceholderState
 	var resp *http.Response
+	compressCodexHTTPRequest(upstreamReq, account)
 	doUpstream := func() (*http.Response, error) {
 		return s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.resolveTLSProfile(account))
 	}

@@ -3,16 +3,72 @@
 package service
 
 import (
+	"context"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func newTestBillingService() *BillingService {
 	return NewBillingService(&config.Config{}, nil)
+}
+
+func TestOllamaPricingIsIsolatedFromOtherPlatforms(t *testing.T) {
+	billing := NewBillingService(&config.Config{}, &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"gpt-oss:120b":                   {LiteLLMProvider: "other", InputCostPerToken: 2e-6, OutputCostPerToken: 4e-6},
+		"ollama_cloud/custom:1":          {InputCostPerToken: 3e-6, OutputCostPerToken: 5e-6},
+		"ollama_cloud/claude-sonnet-4-5": {InputCostPerToken: 30e-6, OutputCostPerToken: 50e-6},
+		"custom-cloud":                   {LiteLLMProvider: PlatformOllamaCloud, InputCostPerToken: 4e-6, OutputCostPerToken: 5e-6},
+	}})
+	ordinary, err := billing.GetModelPricing("gpt-oss:120b")
+	require.NoError(t, err)
+	require.InDelta(t, 2e-6, ordinary.InputPricePerToken, 1e-12)
+	ollama, err := billing.getModelPricing("gpt-oss:120b", true)
+	require.NoError(t, err)
+	require.InDelta(t, 0.15e-6, ollama.InputPricePerToken, 1e-12)
+	custom, err := billing.getModelPricing("custom:1", true)
+	require.NoError(t, err)
+	require.InDelta(t, 3e-6, custom.InputPricePerToken, 1e-12)
+	require.Nil(t, billing.pricingService.GetModelPricing("ollama_cloud/custom:1"))
+	require.Nil(t, billing.pricingService.GetModelPricing("claude-sonnet-4-5"))
+	require.Nil(t, billing.pricingService.GetIdentifiedModelPricing("custom-cloud"))
+	tagged, err := billing.getModelPricing("custom-cloud", true)
+	require.NoError(t, err)
+	require.InDelta(t, 4e-6, tagged.InputPricePerToken, 1e-12)
+	_, err = billing.getModelPricing("custom:2", true)
+	require.ErrorIs(t, err, ErrModelPricingUnavailable)
+	_, err = newTestBillingService().GetModelPricing("gemma4:31b")
+	require.ErrorIs(t, err, ErrModelPricingUnavailable)
+}
+
+func TestOllamaSettlementRetainsAdmittedPrice(t *testing.T) {
+	const model = "deepseek-v4-pro"
+	catalog := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"ollama_cloud/" + model: {InputCostPerToken: 3e-6, OutputCostPerToken: 5e-6},
+	}}
+	billing := NewBillingService(&config.Config{}, catalog)
+	svc := &OpenAIGatewayService{billingService: billing, resolver: NewModelPricingResolver(nil, billing)}
+	groupID := int64(7)
+	key := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOllamaCloud}}
+	account := &Account{Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey, Extra: map[string]any{
+		"allowed_models": []string{model},
+	}}
+	c := &gin.Context{}
+	c.Set("api_key", key)
+	ctx := context.Background()
+	price, err := svc.preflightOllamaCloud(ctx, c, account, model, model)
+	require.NoError(t, err)
+	require.NotNil(t, price)
+	delete(catalog.pricingData, "ollama_cloud/"+model)
+
+	ctx = context.WithValue(ctx, ollamaCloudResolvedPriceKey{}, price)
+	cost, err := svc.calculateOpenAIRecordUsageTokenCost(ctx, key, model, 1, UsageTokens{InputTokens: 10, OutputTokens: 4}, "", "", true)
+	require.NoError(t, err)
+	require.InDelta(t, 50e-6, cost.TotalCost, 1e-12)
 }
 
 func TestDeepSeekPeakMultiplier(t *testing.T) {

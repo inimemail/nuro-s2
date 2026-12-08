@@ -13,10 +13,11 @@ const (
 	DefaultCommandCodeBaseURL          = "https://api.commandcode.ai/provider/v1"
 	DefaultCommandCodeAnthropicBaseURL = "https://api.commandcode.ai/provider"
 	DefaultClineBaseURL                = "https://api.cline.bot/api/v1"
+	DefaultOllamaCloudBaseURL          = "https://ollama.com/v1"
 )
 
 func IsAdditionalAPIKeyProvider(platform string) bool {
-	return platform == PlatformCommandCode || platform == PlatformCline
+	return platform == PlatformCommandCode || platform == PlatformCline || platform == PlatformOllamaCloud
 }
 
 // AdditionalProviderRoutingModel keeps Composite aliases out of the account
@@ -61,6 +62,9 @@ func validateAdditionalProviderAccount(account *Account) error {
 	if account.additionalProviderAPIKey() == "" {
 		return infraerrors.BadRequest("INVALID_PROVIDER_ACCOUNT", "This platform requires an API Key account with a nonempty key")
 	}
+	if account.Platform == PlatformOllamaCloud {
+		return validateOllamaCloudAccount(account)
+	}
 	if mode := strings.TrimSpace(account.GetCredential("api_protocol")); mode != "" && mode != APIProtocolAdaptive &&
 		mode != APIProtocolChatCompletions && (account.Platform != PlatformCommandCode || !isNativeProviderProtocol(mode)) {
 		return infraerrors.BadRequest("INVALID_PROVIDER_PROTOCOL", "The platform does not support this protocol")
@@ -82,6 +86,18 @@ func (a *Account) additionalProviderAPIKey() string {
 
 func (a *Account) additionalProviderBaseURL(protocol string) string {
 	base := strings.TrimRight(strings.TrimSpace(a.GetCredential("base_url")), "/")
+	if a.Platform == PlatformOllamaCloud {
+		if configured := strings.TrimRight(strings.TrimSpace(cnStringMap(a.Credentials["api_base_urls"])[protocol]), "/"); configured != "" {
+			base = configured
+		}
+		if base == "" {
+			base = DefaultOllamaCloudBaseURL
+		}
+		if protocol == APIProtocolAnthropic {
+			return strings.TrimSuffix(base, "/v1")
+		}
+		return base
+	}
 	if a.Platform == PlatformCommandCode {
 		mode := strings.TrimSpace(a.GetCredential("api_protocol"))
 		if mode == protocol && base != "" {
@@ -119,6 +135,14 @@ func (a *Account) additionalProviderBaseURL(protocol string) string {
 }
 
 func (a *Account) additionalProviderProtocol(model, inbound string) string {
+	if a.Platform == PlatformOllamaCloud {
+		if protocol := a.GetCredential("api_protocol"); isNativeProviderProtocol(protocol) {
+			return protocol
+		}
+		if isNativeProviderProtocol(inbound) {
+			return inbound
+		}
+	}
 	if a.Platform == PlatformCommandCode {
 		if protocol := strings.TrimSpace(a.GetCredential("api_protocol")); isNativeProviderProtocol(protocol) {
 			return protocol
@@ -163,6 +187,9 @@ func (a *Account) additionalProviderProtocol(model, inbound string) string {
 
 func (a *Account) AdditionalProviderModelIDs() []string {
 	mapping := a.GetModelMapping()
+	if a.Platform == PlatformOllamaCloud && len(mapping) == 0 {
+		return ollamaCloudAllowedModels(a)
+	}
 	models := make([]string, 0, len(mapping))
 	for model := range mapping {
 		if !strings.Contains(model, "*") {

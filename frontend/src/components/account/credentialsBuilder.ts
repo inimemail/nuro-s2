@@ -21,7 +21,7 @@ export interface HeaderOverrideRow {
 }
 
 export function isHeaderOverridePlatform(platform: string): boolean {
-  return ['anthropic', 'openai', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline'].includes(platform)
+  return ['anthropic', 'openai', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'ollama_cloud'].includes(platform)
 }
 
 export function isHeaderOverrideCapable(platform: string, type: string): boolean {

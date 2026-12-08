@@ -4598,6 +4598,37 @@ func TestHandleNonStreamingResponse_JSONWithDataTextIsNotSSE(t *testing.T) {
 	require.Equal(t, "literal data: marker should stay JSON", gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
 }
 
+func TestOpenAINonStreamingJSONWithSSEHeaderPreservesUsage(t *testing.T) {
+	setGinTestMode()
+	for _, passthrough := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		body := `{"object":"response","id":"resp_test","status":"completed","usage":{"input_tokens":11,"output_tokens":7,"input_tokens_details":{"cached_tokens":5}}}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}}
+		account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		var usage *OpenAIUsage
+		if passthrough {
+			result, err := svc.handleNonStreamingResponsePassthrough(c.Request.Context(), resp, c, account, "test-model", "test-model")
+			require.NoError(t, err)
+			usage = result.OpenAIUsage
+		} else {
+			result, err := svc.handleNonStreamingResponse(c.Request.Context(), resp, c, account, "test-model", "test-model")
+			require.NoError(t, err)
+			usage = result.OpenAIUsage
+		}
+		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+		require.Equal(t, 11, usage.InputTokens)
+		require.Equal(t, 7, usage.OutputTokens)
+		require.Equal(t, 5, usage.CacheReadInputTokens)
+	}
+}
+
 func TestHandleSSEToJSON_ReconstructsImageGenerationOutputItemDone(t *testing.T) {
 	setGinTestMode()
 	rec := httptest.NewRecorder()

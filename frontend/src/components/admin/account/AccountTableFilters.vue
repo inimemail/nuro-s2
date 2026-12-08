@@ -41,6 +41,7 @@ const pOpts = computed(() => [
   { value: 'opencode_go', label: 'OpenCode Go' },
   { value: 'typesafe', label: 'TypeSafe' },
   { value: 'command_code', label: 'Command Code' },
+  { value: 'ollama_cloud', label: 'Ollama Cloud' },
   { value: 'cline', label: 'Cline' }
 ])
 const tOpts = computed(() => [

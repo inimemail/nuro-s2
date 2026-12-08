@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	OpenAIWSMaxMessageBytesHeader                 = "X-Codex-WebSocket-Max-Message-Bytes"
 	openAIWSClientReadLimitBytesDefault     int64 = 64 * 1024 * 1024
 	openAIWSHTTPBridgeThresholdBytesDefault int64 = 15 * 1024 * 1024
 	openAIWSHTTPBridgeErrorBodyLimitBytes         = 64 * 1024
@@ -41,6 +42,23 @@ func (s *OpenAIGatewayService) openAIWSHTTPBridgeThresholdBytes() int64 {
 	return s.cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes
 }
 
+func (s *OpenAIGatewayService) openAIWSHTTPBridgeThreshold(account *Account) (int64, string) {
+	threshold := s.openAIWSHTTPBridgeThresholdBytes()
+	source := "default"
+	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes > 0 {
+		source = "config"
+	}
+	if s != nil && account != nil && account.IsOpenAIOAuthLike() {
+		if upstream := s.getOpenAIWSConnPool().messageLimits.get(account, time.Now()); upstream > 0 {
+			margin := min(int64(1<<20), upstream/8)
+			if upstream-margin < threshold {
+				return upstream - margin, "upstream"
+			}
+		}
+	}
+	return threshold, source
+}
+
 func (s *OpenAIGatewayService) shouldBridgeOpenAIWSHTTP(account *Account, payloadBytes int, previousResponseID string) bool {
 	if account != nil && account.Platform == PlatformGrok {
 		return true
@@ -51,7 +69,7 @@ func (s *OpenAIGatewayService) shouldBridgeOpenAIWSHTTP(account *Account, payloa
 	if strings.TrimSpace(previousResponseID) != "" {
 		return false
 	}
-	threshold := s.openAIWSHTTPBridgeThresholdBytes()
+	threshold, _ := s.openAIWSHTTPBridgeThreshold(account)
 	return threshold > 0 && int64(payloadBytes) >= threshold
 }
 
@@ -227,6 +245,18 @@ func buildOpenAIWSHTTPBridgeErrorEvent(statusCode int, message string) []byte {
 	return body
 }
 
+func buildOpenAIWSBridgeMissingParentEvent() []byte {
+	return []byte(`{"type":"response.failed","sequence_number":0,"status":400,"response":{"status":"failed","output":[],"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Previous response not found"}}}`)
+}
+
+func normalizeOpenAIWSBridgeWindowID(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) > 128 || strings.ContainsAny(id, "\r\n\x00") {
+		return ""
+	}
+	return id
+}
+
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
@@ -294,6 +324,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	turnStart := time.Now()
+	compressCodexHTTPRequest(upstreamReq, account)
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
 		if turn == 1 {
