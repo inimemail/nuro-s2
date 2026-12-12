@@ -1505,6 +1505,12 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 // 5. gpt-5.4* -> 业务静态兜底价
 // 6. 最终回退到 DefaultTestModel (gpt-5.1-codex)
 func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
+	if openai.GPT63ModelID(model) != "" {
+		if pricing := s.sharedCatalogPrice("gpt-6.3-astra"); pricing != nil {
+			return pricing
+		}
+		return openAIGPT62AstraFallbackPricing
+	}
 	if id := openai.GPT62ModelID(model); id != "" {
 		if p := s.sharedCatalogPrice(id); p != nil {
 			return p

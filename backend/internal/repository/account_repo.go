@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2978,6 +2979,8 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		}
 		if _, changed := updates[service.AdaptiveUpstreamMultiplierFactorExtraKey]; changed {
 			r.syncSchedulerAccountSnapshot(ctx, id)
+		} else if _, changed := updates[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; changed {
+			r.syncSchedulerAccountSnapshot(ctx, id)
 		}
 	} else {
 		// 观测型 extra 字段不需要触发 bucket 重建，但仍同步单账号快照，
@@ -3445,6 +3448,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		idx++
 	}
 	// JSONB 需要合并而非覆盖；删除和写入组合成一个原子表达式。
+	var tierBaseURLChanged string
 	if len(updates.CredentialsRemoveKeys) > 0 || len(updates.Credentials) > 0 {
 		credentialsExpr := "COALESCE(credentials, '{}'::jsonb)"
 		seen := make(map[string]struct{}, len(updates.CredentialsRemoveKeys))
@@ -3472,6 +3476,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		setClauses = append(setClauses, "credentials = "+credentialsExpr)
 		providerIdentityChanges = append(providerIdentityChanges, "credentials IS DISTINCT FROM ("+credentialsExpr+")")
+		_, setsBaseURL := updates.Credentials["base_url"]
+		removesBaseURL := slices.ContainsFunc(updates.CredentialsRemoveKeys, func(key string) bool {
+			return strings.TrimSpace(key) == "base_url"
+		})
+		if _, setsTierOverride := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; !setsTierOverride && (setsBaseURL || removesBaseURL) {
+			tierBaseURLChanged = "(btrim(COALESCE(credentials->>'base_url', '')) <> btrim(COALESCE((" + credentialsExpr + ")->>'base_url', '')))"
+		}
 	}
 	if len(updates.ExtraRemoveKeys) > 0 || len(updates.Extra) > 0 || len(providerIdentityChanges) > 0 {
 		extraExpr := "COALESCE(extra, '{}'::jsonb)"
@@ -3483,6 +3494,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			if len(updates.ExtraRemoveKeys) > 0 || len(updates.Extra) > 0 {
 				extraExpr = "COALESCE(" + extraExpr + ", '{}'::jsonb)"
 			}
+		}
+		if tierBaseURLChanged != "" {
+			keyPlaceholder := "$" + itoa(idx)
+			args = append(args, service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+			idx++
+			extraExpr = "(CASE WHEN platform = 'openai' AND type = 'apikey' AND extra ? " + keyPlaceholder +
+				" AND " + tierBaseURLChanged + " THEN extra - " + keyPlaceholder + " ELSE " + extraExpr + " END)"
 		}
 		if len(updates.ExtraRemoveKeys) > 0 {
 			removeKeys := make([]string, 0, len(updates.ExtraRemoveKeys))
@@ -3572,6 +3590,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			shouldSync = true
 		}
 		if _, changed := updates.Extra[service.ManualUpstreamMultiplierExtraKey]; changed {
+			shouldSync = true
+		}
+		if _, changed := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; changed || tierBaseURLChanged != "" ||
+			slices.Contains(updates.ExtraRemoveKeys, service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey) {
 			shouldSync = true
 		}
 		if shouldSync {

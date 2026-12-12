@@ -241,7 +241,7 @@ var allowedBulkCredentialsRemoveKeys = map[string]struct{}{
 }
 
 type UpdateCodexAutoResetModeRequest struct {
-	Mode string `json:"mode" binding:"required,oneof=off short long 5h 7d"`
+	Mode string `json:"mode" binding:"required,oneof=off short long both 5h 7d"`
 }
 
 type SendCodexInviteRequest struct {

@@ -807,6 +807,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_compact_last_error",
 		"openai_native_compact_supported",
 		"openai_long_context_billing_enabled",
+		service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey,
+		"codex_auto_reset_mode",
 		"codex_5h_used_percent",
 		"codex_7d_used_percent",
 		"codex_5h_reset_at",

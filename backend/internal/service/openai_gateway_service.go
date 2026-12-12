@@ -4311,199 +4311,51 @@ func (s *OpenAIGatewayService) handleFailoverSideEffects(ctx context.Context, re
 	s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body)
 }
 
-func (s *OpenAIGatewayService) tryAutoConsumeOpenAICodexResetCredit(ctx context.Context, account *Account, headers http.Header, responseBody []byte) bool {
-	if IsOpenAIHealthProbeRequestContext(ctx) {
-		return false
-	}
-	if s == nil || account == nil || !account.IsOpenAIOAuthLike() || account.Platform != PlatformOpenAI {
-		return false
-	}
-	if account.IsShadow() {
-		return false
-	}
-	if account.Extra == nil {
-		return false
-	}
-
-	mode := openAICodexAutoResetModeFromExtra(account.Extra)
-	if mode == openAICodexAutoResetModeOff {
-		return false
-	}
-
-	if untilRaw, ok := s.openaiCodexAutoResetCooldownUntil.Load(account.ID); ok {
-		if until, ok := untilRaw.(time.Time); ok && time.Now().Before(until) {
-			return false
+func (s *OpenAIGatewayService) isOpenAICodexAutoResetEligible(mode string, observations ...http.Header) bool {
+	shortFull := mode == openAICodexAutoResetModeShort || mode == openAICodexAutoResetModeBoth
+	longFull := mode == openAICodexAutoResetModeLong || mode == openAICodexAutoResetModeBoth
+	for _, headers := range observations {
+		if shortFull {
+			used, known := openAICodexUsedPercentFromHeaders(headers, openAICodexAutoResetModeShort)
+			shortFull = known && used >= 100 && !math.IsInf(used, 0)
+		}
+		if longFull {
+			used, known := openAICodexUsedPercentFromHeaders(headers, openAICodexAutoResetModeLong)
+			longFull = known && used >= 100 && !math.IsInf(used, 0)
 		}
 	}
-	if _, loaded := s.openaiCodexAutoResetInFlight.LoadOrStore(account.ID, struct{}{}); loaded {
-		return false
-	}
-	defer s.openaiCodexAutoResetInFlight.Delete(account.ID)
-
-	if !s.isOpenAICodexAutoResetEligible(mode, headers) {
-		return false
-	}
-
-	payload, err := json.Marshal(map[string]string{"redeem_request_id": uuid.NewString()})
-	if err != nil {
-		s.openaiCodexAutoResetCooldownUntil.Store(account.ID, time.Now().Add(30*time.Second))
-		return false
-	}
-
-	resp, err := s.doOpenAIWhamRequest(ctx, account, http.MethodPost, openAIWhamConsumeURL, bytes.NewReader(payload))
-	if err != nil {
-		s.openaiCodexAutoResetCooldownUntil.Store(account.ID, time.Now().Add(30*time.Second))
-		slog.Warn("openai_codex_auto_reset_consume_failed", "account_id", account.ID, "error", err)
-		return false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.openaiCodexAutoResetCooldownUntil.Store(account.ID, time.Now().Add(30*time.Second))
-		slog.Warn("openai_codex_auto_reset_consume_status_failed", "account_id", account.ID, "status", resp.StatusCode)
-		return false
-	}
-
-	updates, err := s.fetchOpenAICodexResetCreditUpdates(ctx, account)
-	if err != nil || len(updates) == 0 {
-		updates = buildOpenAICodexResetCreditOptimisticUpdates(account, time.Now())
-	}
-	if len(updates) > 0 && s.accountRepo != nil {
-		if updateErr := s.accountRepo.UpdateExtra(ctx, account.ID, updates); updateErr != nil {
-			slog.Warn("openai_codex_auto_reset_update_extra_failed", "account_id", account.ID, "error", updateErr)
-		}
-	}
-	mergeAccountExtra(account, updates)
-	if s.rateLimitService != nil {
-		if err := s.rateLimitService.ClearRateLimit(ctx, account.ID); err != nil {
-			slog.Warn("openai_codex_auto_reset_clear_rate_limit_failed", "account_id", account.ID, "error", err)
-		}
-	}
-	s.openaiCodexAutoResetCooldownUntil.Store(account.ID, time.Now().Add(time.Minute))
-	_ = responseBody
-	return true
-}
-
-func (s *OpenAIGatewayService) isOpenAICodexAutoResetEligible(mode string, headers http.Header) bool {
-	if mode != openAICodexAutoResetModeShort && mode != openAICodexAutoResetModeLong {
-		return false
-	}
-	used, ok := openAICodexUsedPercentFromHeaders(headers, mode)
-	if !ok {
-		return false
-	}
-	return used >= 100
+	return len(observations) > 0 && (shortFull || longFull)
 }
 
 func openAICodexUsedPercentFromHeaders(headers http.Header, mode string) (float64, bool) {
-	if headers == nil {
+	var minutes int
+	switch mode {
+	case openAICodexAutoResetModeShort:
+		minutes = 5 * 60
+	case openAICodexAutoResetModeLong:
+		minutes = 7 * 24 * 60
+	default:
 		return 0, false
 	}
 	snapshot := ParseCodexRateLimitHeaders(headers)
 	if snapshot == nil {
 		return 0, false
 	}
-	normalized := snapshot.Normalize()
-	if normalized == nil {
+	// Automatic redemption needs an unambiguous duration, even when only one
+	// window is present or primary and secondary are reversed.
+	primary := snapshot.PrimaryWindowMinutes != nil && *snapshot.PrimaryWindowMinutes == minutes
+	secondary := snapshot.SecondaryWindowMinutes != nil && *snapshot.SecondaryWindowMinutes == minutes
+	if primary == secondary {
 		return 0, false
 	}
-	switch mode {
-	case openAICodexAutoResetModeShort:
-		return openAICodexShortWindowUsedPercent(normalized)
-	case openAICodexAutoResetModeLong:
-		return openAICodexLongWindowUsedPercent(normalized)
+	used := snapshot.SecondaryUsedPercent
+	if primary {
+		used = snapshot.PrimaryUsedPercent
+	}
+	if used != nil {
+		return *used, true
 	}
 	return 0, false
-}
-
-func openAICodexShortWindowUsedPercent(normalized *NormalizedCodexLimits) (float64, bool) {
-	if normalized == nil {
-		return 0, false
-	}
-	if normalized.Window5hMinutes != nil && normalized.Window7dMinutes != nil {
-		if *normalized.Window5hMinutes <= *normalized.Window7dMinutes {
-			if normalized.Used5hPercent != nil {
-				return *normalized.Used5hPercent, true
-			}
-		} else if normalized.Used7dPercent != nil {
-			return *normalized.Used7dPercent, true
-		}
-	}
-	if normalized.Used5hPercent != nil {
-		return *normalized.Used5hPercent, true
-	}
-	return 0, false
-}
-
-func openAICodexLongWindowUsedPercent(normalized *NormalizedCodexLimits) (float64, bool) {
-	if normalized == nil {
-		return 0, false
-	}
-	if normalized.Window5hMinutes != nil && normalized.Window7dMinutes != nil {
-		if *normalized.Window5hMinutes > *normalized.Window7dMinutes {
-			if normalized.Used5hPercent != nil {
-				return *normalized.Used5hPercent, true
-			}
-		} else if normalized.Used7dPercent != nil {
-			return *normalized.Used7dPercent, true
-		}
-	}
-	if normalized.Used7dPercent != nil {
-		return *normalized.Used7dPercent, true
-	}
-	return 0, false
-}
-
-func (s *OpenAIGatewayService) fetchOpenAICodexResetCreditUpdates(ctx context.Context, account *Account) (map[string]any, error) {
-	resp, err := s.doOpenAIWhamRequest(ctx, account, http.MethodGet, openAIWhamUsageURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if readErr != nil {
-		return nil, fmt.Errorf("read openai wham usage response: %w", readErr)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("openai wham usage returned status %d", resp.StatusCode)
-	}
-
-	updates := make(map[string]any)
-	if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
-		if normalized := snapshot.Normalize(); normalized != nil {
-			if normalized.Used5hPercent != nil {
-				updates["codex_5h_used_percent"] = *normalized.Used5hPercent
-			}
-			if normalized.Reset5hSeconds != nil {
-				updates["codex_5h_reset_after_seconds"] = *normalized.Reset5hSeconds
-			}
-			if normalized.Window5hMinutes != nil {
-				updates["codex_5h_window_minutes"] = *normalized.Window5hMinutes
-			}
-			if normalized.Used7dPercent != nil {
-				updates["codex_7d_used_percent"] = *normalized.Used7dPercent
-			}
-			if normalized.Reset7dSeconds != nil {
-				updates["codex_7d_reset_after_seconds"] = *normalized.Reset7dSeconds
-			}
-			if normalized.Window7dMinutes != nil {
-				updates["codex_7d_window_minutes"] = *normalized.Window7dMinutes
-			}
-		}
-	}
-	resetUpdates, supported, ok := extractOpenAICodexResetCreditUpdates(body, time.Now())
-	if !ok {
-		if len(updates) > 0 {
-			return updates, nil
-		}
-		return nil, nil
-	}
-	for k, v := range resetUpdates {
-		updates[k] = v
-	}
-	updates["codex_reset_credits_supported"] = supported
-	return updates, nil
 }
 
 func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account *Account, method, url string, body io.Reader) (*http.Response, error) {
@@ -4541,6 +4393,8 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 	req.Header.Set("Priority", "u=4, i")
 	req.Header.Set("User-Agent", codexCLIUserAgent)
 	if method == http.MethodPost {
+		// A 307/308 must not replay the irreversible redemption.
+		req.GetBody = nil
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if customUA := account.GetOpenAIUserAgent(); customUA != "" {
@@ -4559,7 +4413,11 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 	if err != nil {
 		return nil, fmt.Errorf("build openai wham client: %w", err)
 	}
-	resp, err := client.Do(req)
+	// WHAM endpoints are fixed. Redirects can replace a POST with GET and
+	// disguise an unconfirmed credit redemption as a successful response.
+	whamClient := *client
+	whamClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := whamClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("openai wham request failed: %w", err)
 	}
@@ -4568,7 +4426,7 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
-	beginUpstreamResponseModelObservation(c)
+	beginUpstreamResponseModelObservation(c).resetServiceTiers()
 	if sanitizedBody, changed, err := sanitizeOpenAIResponsesToolParameterTypes(body); err != nil {
 		return nil, fmt.Errorf("sanitize OpenAI Responses tool parameters: %w", err)
 	} else if changed {
@@ -5314,6 +5172,24 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
 			}
+		}
+	}
+	if openai.GPT63ModelID(upstreamModel) != "" && account.IsOpenAI() {
+		normalized, normalizeErr := prepareGPT63UpstreamRequest(ctx, account, upstreamModel, body)
+		if normalizeErr != nil {
+			writeGPT63RequestError(c, normalizeErr)
+			return nil, normalizeErr
+		}
+		if !bytes.Equal(normalized, body) {
+			body = normalized
+			// Keep any later compatibility rebuild and effort accounting aligned.
+			var updatedRequest map[string]any
+			decoder := json.NewDecoder(bytes.NewReader(body))
+			decoder.UseNumber()
+			if err := decoder.Decode(&updatedRequest); err != nil {
+				return nil, err
+			}
+			reqBody = updatedRequest
 		}
 	}
 	// Apply the optional cache-creation policy after all existing request-map
@@ -6115,6 +5991,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
+		writeGPT63RequestError(c, policyErr)
 		var blocked *OpenAIFastBlockedError
 		if errors.As(policyErr, &blocked) {
 			writeOpenAIFastPolicyBlockedResponse(c, blocked)
@@ -12184,7 +12061,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 	longContextBillingEnabled := billingAccount.IsOpenAILongContextBillingEnabled()
-	if billingAccount.IsOpenAIOAuthLike() && (openai.GPT62ModelID(firstNonEmpty(result.UpstreamModel, result.Model)) != "" || openai.IsGPT61SolModelSpelling(firstNonEmpty(result.UpstreamModel, result.Model)) || openai.IsGPT61TerraModelSpelling(firstNonEmpty(result.UpstreamModel, result.Model))) {
+	if billingAccount.IsOpenAIOAuthLike() && (openai.GPT63ModelID(firstNonEmpty(result.UpstreamModel, result.Model)) != "" || openai.GPT62ModelID(firstNonEmpty(result.UpstreamModel, result.Model)) != "" || openai.IsGPT61SolModelSpelling(firstNonEmpty(result.UpstreamModel, result.Model)) || openai.IsGPT61TerraModelSpelling(firstNonEmpty(result.UpstreamModel, result.Model))) {
 		// Only the official model surcharge is gated here. Custom intervals
 		// and channel/time/reasoning multipliers retain their existing paths.
 		longContextBillingEnabled = false
@@ -13466,6 +13343,14 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToBody(ctx context.Context, 
 	if len(body) == 0 {
 		return body, nil
 	}
+	body, err := prepareGPT63UpstreamRequest(ctx, account, model, body)
+	if err != nil {
+		return body, err
+	}
+	return s.applyOpenAIFastPolicyToPreparedBody(ctx, account, model, body)
+}
+
+func (s *OpenAIGatewayService) applyOpenAIFastPolicyToPreparedBody(ctx context.Context, account *Account, model string, body []byte) ([]byte, error) {
 	if openAIGroupForcesFast(ctx, account) {
 		updated, err := sjson.SetBytes(body, "service_tier", OpenAIFastTierPriority)
 		if err != nil {
@@ -13577,6 +13462,11 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	if frameType != "response.create" {
 		return frame, nil, nil
 	}
+	var err error
+	frame, err = prepareGPT63UpstreamRequest(ctx, account, model, frame)
+	if err != nil {
+		return frame, nil, err
+	}
 	if openAIGroupForcesFast(ctx, account) {
 		updated, err := sjson.SetBytes(frame, "service_tier", OpenAIFastTierPriority)
 		if err != nil {
@@ -13586,7 +13476,7 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	}
 	rawTier := gjson.GetBytes(frame, "service_tier").String()
 	if rawTier == "" {
-		updated, err := s.applyOpenAIFastPolicyToBody(ctx, account, model, frame)
+		updated, err := s.applyOpenAIFastPolicyToPreparedBody(ctx, account, model, frame)
 		if blocked, ok := err.(*OpenAIFastBlockedError); ok {
 			return frame, blocked, nil
 		}
@@ -13869,7 +13759,7 @@ func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
 	if openai.IsGPT61TerraModelSpelling(model) && strings.EqualFold(strings.TrimSpace(raw), "none") {
 		return "none"
 	}
-	if (openai.GPT62ModelID(model) != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)) || openai.IsGPT61SolModelSpelling(model) {
+	if (openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)) || openai.IsGPT61SolModelSpelling(model) {
 		switch value := strings.ToLower(strings.TrimSpace(raw)); value {
 		case "max":
 			return value

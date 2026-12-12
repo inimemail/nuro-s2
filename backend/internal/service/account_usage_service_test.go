@@ -713,6 +713,9 @@ func TestNormalizeOpenAICodexAutoResetModeAliases(t *testing.T) {
 	tests := map[string]string{
 		"":       openAICodexAutoResetModeOff,
 		"off":    openAICodexAutoResetModeOff,
+		"both":   openAICodexAutoResetModeBoth,
+		"all":    openAICodexAutoResetModeBoth,
+		"5h_7d":  openAICodexAutoResetModeBoth,
 		"short":  openAICodexAutoResetModeShort,
 		"5h":     openAICodexAutoResetModeShort,
 		"hour":   openAICodexAutoResetModeShort,

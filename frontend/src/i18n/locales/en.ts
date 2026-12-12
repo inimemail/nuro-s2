@@ -4106,6 +4106,11 @@ export default {
         oauthPassthroughDesc:
           'When enabled, this OpenAI account uses automatic passthrough: the gateway forwards request/response as-is and only swaps auth, while keeping billing/concurrency/audit and necessary safety filtering.',
         longContextBilling: 'API long-context pricing',
+        relayServiceTier: 'Bill at the requested service tier',
+        relayServiceTierHint: 'For Responses requests handled by Go, keep the outbound billing tier when a custom relay reports default.',
+        relayServiceTierEndpoint: 'Enter a custom OpenAI base URL to enable this setting.',
+        relayServiceTierBulk: 'Enable this setting only for accounts using a custom relay.',
+        relayServiceTierUnchanged: 'Keep current settings',
         longContextBillingDesc:
           'Disabled by default. Enable only when this account upstream charges the OpenAI API long-context rate above the model threshold.',
         responsesPassthroughCompat: 'Responses passthrough compatibility',

@@ -143,6 +143,7 @@ type Account struct {
 type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
+const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
 
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
@@ -2427,6 +2428,17 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	}
 	enabled, ok := a.Extra[openAILongContextBillingEnabledKey].(bool)
 	return ok && enabled
+}
+
+func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
+	if a == nil || !a.IsOpenAIApiKey() || a.IsShadow() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey].(bool)
+	if !ok || !enabled {
+		return false
+	}
+	return isCustomOpenAIServiceTierEndpoint(a.GetOpenAIBaseURL())
 }
 
 func (a *Account) IsAnthropic() bool {

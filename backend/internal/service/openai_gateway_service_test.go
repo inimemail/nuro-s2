@@ -3967,6 +3967,17 @@ func TestOpenAICodexAutoResetEligibleRequiresSelectedWindowFull(t *testing.T) {
 
 	require.False(t, svc.isOpenAICodexAutoResetEligible(openAICodexAutoResetModeShort, headers))
 	require.True(t, svc.isOpenAICodexAutoResetEligible(openAICodexAutoResetModeLong, headers))
+	require.True(t, svc.isOpenAICodexAutoResetEligible(openAICodexAutoResetModeBoth, headers))
+
+	shortOnly := headers.Clone()
+	shortOnly.Set("x-codex-primary-used-percent", "20")
+	shortOnly.Set("x-codex-secondary-used-percent", "100")
+	require.True(t, svc.isOpenAICodexAutoResetEligible(openAICodexAutoResetModeBoth, shortOnly))
+
+	neitherFull := headers.Clone()
+	neitherFull.Set("x-codex-primary-used-percent", "20")
+	neitherFull.Set("x-codex-secondary-used-percent", "99")
+	require.False(t, svc.isOpenAICodexAutoResetEligible(openAICodexAutoResetModeBoth, neitherFull))
 }
 
 func TestOpenAIResponsesRequestPathSuffix(t *testing.T) {

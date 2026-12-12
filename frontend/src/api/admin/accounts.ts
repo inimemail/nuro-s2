@@ -412,7 +412,7 @@ export const consumeCodexResetCredit = resetOpenAIQuota
 
 export async function updateCodexAutoResetMode(
   id: number,
-  mode: 'off' | 'short' | 'long'
+  mode: 'off' | 'short' | 'long' | 'both'
 ): Promise<AccountUsageInfo> {
   const { data } = await apiClient.put<AccountUsageInfo>(
     `/admin/accounts/${id}/codex/auto-reset-mode`,

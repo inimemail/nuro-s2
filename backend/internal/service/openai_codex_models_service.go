@@ -351,6 +351,9 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 		return manifest, err
 	}
 	body, err := projectCodexManifestForAccount(manifest.Body, account)
+	if err == nil && account.IsOpenAIApiKey() && len(account.GetModelMapping()) > 0 {
+		body, err = adjustAPIKeyCodexModelsManifest(body, account)
+	}
 	if err == nil && group != nil && group.CustomModelsListEnabled() {
 		body, err = filterCodexManifestForGroup(body, group)
 	}
@@ -722,6 +725,7 @@ func codexModelsManifestBodyETag(body []byte) string {
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
+	"gpt-6.3-astra": {},
 	"gpt-6.2-sol":   {},
 	"gpt-6.2-astra": {},
 	"gpt-6.1-terra": {},
@@ -737,7 +741,7 @@ var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
 // adjustAPIKeyCodexModelsManifest keeps web.run available for GPT-6 Astra and
 // the GPT-5.6 Codex models
 // Codex models on custom API-key providers. OAuth manifests remain byte-identical.
-func adjustAPIKeyCodexModelsManifest(body []byte) ([]byte, error) {
+func adjustAPIKeyCodexModelsManifest(body []byte, accounts ...*Account) ([]byte, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("decode JSON object: %w", err)
@@ -756,14 +760,26 @@ func adjustAPIKeyCodexModelsManifest(body []byte) ([]byte, error) {
 		if err := json.Unmarshal(model["slug"], &slug); err != nil {
 			continue
 		}
-		if _, ok := apiKeyCodexModelsWithoutResponsesLite[slug]; !ok {
+		target := slug
+		if len(accounts) > 0 && accounts[0] != nil {
+			target = accounts[0].GetMappedModel(slug)
+		}
+		modelChanged := false
+		if openai.GPT63ModelID(target) != "" {
+			var err error
+			modelChanged, err = completeAstraRelayDescriptor(model, target)
+			if err != nil {
+				return nil, fmt.Errorf("complete Astra relay descriptor %q: %w", slug, err)
+			}
+		}
+		_, existingTarget := apiKeyCodexModelsWithoutResponsesLite[slug]
+		if (existingTarget || openai.GPT63ModelID(target) != "") && bytes.Equal(bytes.TrimSpace(model["use_responses_lite"]), []byte("true")) {
+			model["use_responses_lite"] = json.RawMessage("false")
+			modelChanged = true
+		}
+		if !modelChanged {
 			continue
 		}
-		var lite bool
-		if err := json.Unmarshal(model["use_responses_lite"], &lite); err != nil || !lite {
-			continue
-		}
-		model["use_responses_lite"] = json.RawMessage("false")
 		adjusted, err := json.Marshal(model)
 		if err != nil {
 			return nil, fmt.Errorf("encode model %q: %w", slug, err)
@@ -780,6 +796,31 @@ func adjustAPIKeyCodexModelsManifest(body []byte) ([]byte, error) {
 	}
 	envelope["models"] = adjustedModels
 	return json.Marshal(envelope)
+}
+
+func completeAstraRelayDescriptor(model map[string]json.RawMessage, target string) (bool, error) {
+	changed := fillGPT62CodexCapabilities(model, target)
+	var messages map[string]json.RawMessage
+	if raw := model["model_messages"]; len(raw) > 0 && json.Unmarshal(raw, &messages) != nil {
+		return changed, nil
+	}
+	var template string
+	if raw := messages["instructions_template"]; len(raw) > 0 && json.Unmarshal(raw, &template) != nil {
+		return changed, nil
+	}
+	if template != "" && template != openai.CodexBaseInstructionsForModel("gpt-5.5") {
+		return changed, nil
+	}
+	if messages == nil {
+		messages = make(map[string]json.RawMessage)
+	}
+	encoded, err := json.Marshal(openai.CodexBaseInstructionsForModel(target))
+	if err != nil {
+		return false, err
+	}
+	messages["instructions_template"] = encoded
+	model["model_messages"], err = json.Marshal(messages)
+	return true, err
 }
 
 func convertOpenAIModelListToCodexManifest(body []byte) []byte {

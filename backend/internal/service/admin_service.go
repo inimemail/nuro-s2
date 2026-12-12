@@ -3890,6 +3890,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err != nil {
 		return nil, err
 	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra, createCandidate.GetOpenAIBaseURL())
+	if err != nil {
+		return nil, err
+	}
 	accountExtra, err = normalizeGrokMediaEligibilityExtra(input.Platform, accountExtra)
 	if err != nil {
 		return nil, err
@@ -4047,6 +4051,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, fmt.Errorf("load account %d for update: %w", id, err)
 	}
+	previousOpenAIBaseURL := account.GetOpenAIBaseURL()
 	effectiveAccountType := account.Type
 	if input.Type != "" {
 		effectiveAccountType = input.Type
@@ -4127,6 +4132,20 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			}
 		}
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
+		if err != nil {
+			return nil, err
+		}
+		serviceTierCandidate := *account
+		serviceTierCandidate.Type = effectiveAccountType
+		if len(input.Credentials) > 0 {
+			serviceTierCandidate.Credentials = MergePreservingSensitiveCreds(account.Credentials, input.Credentials)
+		}
+		normalizedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeUpdateExtra(
+			account,
+			effectiveAccountType,
+			normalizedExtra,
+			serviceTierCandidate.GetOpenAIBaseURL(),
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -4281,6 +4300,20 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if input.Extra == nil {
 		account.Extra = prepareCodexFingerprintExtraForUpdate(account, account.Extra)
+	}
+	tierDowngradeExplicitlyProvided := input.Extra != nil
+	if tierDowngradeExplicitlyProvided {
+		_, tierDowngradeExplicitlyProvided = input.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	}
+	if account.Extra != nil && account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if account.Type != AccountTypeAPIKey ||
+			!isCustomOpenAIServiceTierEndpoint(account.GetOpenAIBaseURL()) {
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else if !tierDowngradeExplicitlyProvided && strings.TrimSpace(previousOpenAIBaseURL) != strings.TrimSpace(account.GetOpenAIBaseURL()) {
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, account.Type, account.Extra, account.GetOpenAIBaseURL()); err != nil {
+			return nil, err
+		}
 	}
 	// Canonicalize domestic protocol fields after both credential and Extra
 	// merges. This also covers credential-only edits, which otherwise could
@@ -4761,6 +4794,15 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 			return err
 		}
 	}
+	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
+		account, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, account.Type, updates, account.GetOpenAIBaseURL()); err != nil {
+			return err
+		}
+	}
 	if hasAnyOpenAIFirstTokenTimeoutUpdate(updates) {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
@@ -4995,6 +5037,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
 	_, hasLongContextBillingUpdate := input.Extra[openAILongContextBillingEnabledKey]
+	tierOverride, hasTierDowngradeUpdate := input.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if hasTierDowngradeUpdate {
+		if _, ok := tierOverride.(bool); !ok {
+			return nil, invalidOpenAIRelayTierOverride()
+		}
+	}
 	modelFilter, hasModelFilterUpdate := input.Extra["openai_passthrough_model_filter"]
 	if hasModelFilterUpdate {
 		if _, ok := modelFilter.(bool); !ok {
@@ -5007,7 +5055,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// 预加载账号平台信息（混合渠道检查需要）。
 	platformByID := map[int64]string{}
 	var cachedTargets []*Account
-	if needMixedChannelCheck || hasLongContextBillingUpdate || hasModelFilterUpdate || hasAPIKeyFirstTokenTimeoutValueUpdate || hasOAuthFirstTokenTimeoutUpdate || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasCNConfigUpdate {
+	if needMixedChannelCheck || hasLongContextBillingUpdate || hasTierDowngradeUpdate || hasModelFilterUpdate || hasAPIKeyFirstTokenTimeoutValueUpdate || hasOAuthFirstTokenTimeoutUpdate || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasCNConfigUpdate {
 		accounts, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -5016,6 +5064,28 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		for _, account := range accounts {
 			if account != nil {
 				platformByID[account.ID] = account.Platform
+				if hasTierDowngradeUpdate {
+					candidate := *account
+					candidate.Credentials = maps.Clone(account.Credentials)
+					if candidate.Credentials == nil {
+						candidate.Credentials = make(map[string]any)
+					}
+					for _, key := range input.CredentialsRemoveKeys {
+						delete(candidate.Credentials, strings.TrimSpace(key))
+					}
+					maps.Copy(candidate.Credentials, input.Credentials)
+					if candidate.IsShadow() {
+						return nil, infraerrors.BadRequest("OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_ACCOUNT_INVALID", "service-tier downgrade override requires an independent API-key account")
+					}
+					if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(
+						account.Platform,
+						account.Type,
+						input.Extra,
+						candidate.GetOpenAIBaseURL(),
+					); err != nil {
+						return nil, err
+					}
+				}
 				if hasModelFilterUpdate && (!(account.IsOpenAIOAuthLike() || account.IsOpenAIApiKey()) || account.IsShadow() || account.IsImagePoolMode()) {
 					return nil, infraerrors.BadRequest("INVALID_OPENAI_PASSTHROUGH_MODEL_FILTER", "model filtering requires an independent OpenAI text account")
 				}
@@ -5085,6 +5155,10 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		CredentialsRemoveKeys: input.CredentialsRemoveKeys,
 		Extra:                 input.Extra,
 		ExtraRemoveKeys:       input.ExtraRemoveKeys,
+	}
+	if hasTierDowngradeUpdate && tierOverride == false {
+		delete(repoUpdates.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		repoUpdates.ExtraRemoveKeys = append(repoUpdates.ExtraRemoveKeys, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 	}
 	if input.ProbeEnabled != nil {
 		if repoUpdates.Extra == nil {

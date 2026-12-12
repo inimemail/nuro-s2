@@ -105,6 +105,42 @@ func TestForwardResponses_ForceChatCompletionsRoutesStreamingToChatCompletions(t
 	require.NotNil(t, result.FirstTokenMs)
 }
 
+func TestForwardResponses_ChatFallbackRelayTierBilling(t *testing.T) {
+	setGinTestMode()
+	for _, tc := range []struct {
+		name, response, wantTier string
+		stream, filterPriority   bool
+	}{
+		{"filtered priority", `{"id":"chatcmpl","object":"chat.completion","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`, "", false, true},
+		{"explicit flex", `{"id":"chatcmpl","object":"chat.completion","service_tier":"flex","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`, "flex", false, false},
+		{"terminal flex", "data: " + `{"id":"chatcmpl","object":"chat.completion.chunk","service_tier":"flex","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n", "flex", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"gpt-5.4","input":"hello","service_tier":"priority","stream":%t}`, tc.stream))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			account := forceChatResponsesFallbackAccount()
+			account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] = true
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.response)),
+			}}
+			svc := &OpenAIGatewayService{}
+			if tc.filterPriority {
+				svc = newOpenAIGatewayServiceWithSettings(t, openAIFastFilterPriorityPolicy())
+			}
+			svc.cfg = rawChatCompletionsTestConfig()
+			svc.httpUpstream = upstream
+			result, err := svc.Forward(context.Background(), c, account, body)
+			require.NoError(t, err)
+			ApplyObservedOpenAIServiceTierForAccount(account, c, result)
+			require.Equal(t, tc.wantTier, optionalStringValue(result.ServiceTier))
+			if tc.filterPriority {
+				require.False(t, gjson.GetBytes(upstream.lastBody, "service_tier").Exists())
+			}
+		})
+	}
+}
+
 func TestForwardResponses_ChatFallbackLengthIsIncomplete(t *testing.T) {
 	setGinTestMode()
 

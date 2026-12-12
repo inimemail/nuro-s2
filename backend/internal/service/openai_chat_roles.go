@@ -139,6 +139,7 @@ func (s *OpenAIGatewayService) forwardAsCompatibleRawChatCompletions(ctx context
 		}
 	}
 	result, err := s.forwardAsRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+	writeGPT63RequestError(c, err)
 	if result != nil && account != nil && account.IsGrok() {
 		result.SearchCount = result.Usage.reportedGrokSearchCount
 	}

@@ -60,6 +60,43 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 	}
 }
 
+func TestGPT63PersistentReasoningHonorsGroupCeiling(t *testing.T) {
+	t.Run("downgrades top-level persistent mode", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"disabled","experimental":{"persistent":{}}}}`)
+		got, changed, err := ApplyOpenAIReasoningEffortPolicyWithAction(body, "high", nil, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "high", gjson.GetBytes(got, "reasoning.effort").String())
+		require.False(t, gjson.GetBytes(got, "reasoning.experimental.persistent").Exists())
+	})
+
+	t.Run("denies persistent mode when configured", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{}}}}`)
+		_, _, err := ApplyOpenAIReasoningEffortPolicyWithAction(body, "high", nil, ReasoningEffortOverLimitDeny)
+		var denied *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, "persistent", denied.Requested)
+	})
+
+	t.Run("caps latest configuration update", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":"disabled","experimental":{"persistent":{}}}}]}`)
+		got, changed, err := ApplyOpenAIReasoningEffortPolicyWithAction(body, "medium", nil, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "medium", gjson.GetBytes(got, "input.1.reasoning.effort").String())
+		require.Equal(t, "high", gjson.GetBytes(got, "input.0.reasoning.effort").String())
+		require.False(t, gjson.GetBytes(got, "input.1.reasoning.experimental.persistent").Exists())
+	})
+
+	t.Run("leaves other models unchanged", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-6.2-astra","reasoning":{"effort":"disabled","experimental":{"persistent":{}}}}`)
+		got, changed, err := ApplyOpenAIReasoningEffortPolicyWithAction(body, "high", nil, ReasoningEffortOverLimitDowngrade)
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, body, got)
+	})
+}
+
 func TestReasoningEffortMappingsRespectModelScopePrecedence(t *testing.T) {
 	mappings, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{
 		{From: "high", To: "low"},

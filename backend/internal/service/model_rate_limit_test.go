@@ -6,7 +6,27 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/stretchr/testify/require"
 )
+
+func TestOpenAIModelCooldownMatchesForwardedModel(t *testing.T) {
+	account := &Account{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Credentials: map[string]any{"model_mapping": map[string]any{
+			"local-astra": "gpt-6.3-astra-high", "local-sol": "gpt-6.2-sol",
+		}},
+		Extra: map[string]any{modelRateLimitsKey: map[string]any{
+			"gpt-6.3-astra": map[string]any{"rate_limit_reset_at": time.Now().Add(time.Minute).Format(time.RFC3339)},
+		}},
+	}
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "local-astra"))
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "local-sol"))
+
+	account.Extra["openai_passthrough"] = true
+	require.False(t, account.isModelRateLimitedWithContext(context.Background(), "local-astra"))
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "gpt-6.3-astra"))
+}
 
 func TestIsModelRateLimited(t *testing.T) {
 	now := time.Now()

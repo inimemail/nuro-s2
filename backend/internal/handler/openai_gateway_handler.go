@@ -1032,7 +1032,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					continue
 				}
-				if !healthProbe && service.GetOpsCyberPolicy(c) == nil {
+				if !healthProbe && service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1107,7 +1107,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return
 		}
-		service.ApplyObservedOpenAIServiceTier(c, result)
+		service.ApplyObservedOpenAIServiceTierForAccount(account, c, result)
 		if !healthProbe && successfulOutcome {
 			h.recordOpenAIHealthProbeRecentSuccess(apiKey.ID, requestPlatform, reqModel)
 		}
@@ -1758,7 +1758,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					)
 					return
 				}
-				if service.GetOpsCyberPolicy(c) == nil {
+				if service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, reqModel, false, nil)
 				}
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)

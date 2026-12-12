@@ -338,6 +338,29 @@ describe('CreateAccountModal', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials).not.toHaveProperty('pool_mode')
   })
 
+  it('requires explicit relay tier opt-in for the current custom endpoint', async () => {
+    const wrapper = mountModal()
+    await wrapper.findAll('button').find((button) => button.text().trim() === 'OpenAI')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text().includes('API Key'))!.trigger('click')
+    const baseURL = wrapper.get('input[placeholder="https://api.openai.com"]')
+    const toggle = wrapper.get('[data-testid="openai-relay-service-tier-toggle"]')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    await baseURL.setValue('https://relay.example/v1')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await baseURL.setValue('https://other-relay.example/v1')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await wrapper.get('input[data-tour="account-form-name"]').setValue('Custom relay')
+    await wrapper.get('input[placeholder="sk-proj-..."]').setValue('fixture-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]).toMatchObject({
+      credentials: { base_url: 'https://other-relay.example/v1' },
+      extra: { openai_ignore_default_service_tier_downgrade: true }
+    })
+  })
+
   it('uses the TypeSafe base URL and API key defaults', async () => {
     const wrapper = mountModal()
 

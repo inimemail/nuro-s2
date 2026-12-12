@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -503,6 +504,14 @@ func sanitizeGroupReasoningEffortPolicy(group *Group) {
 // deny values above the ceiling. Omitted values remain untouched so upstream
 // defaults stay in control.
 func ApplyOpenAIReasoningEffortPolicyWithAction(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
+	return applyOpenAIReasoningEffortPolicyWithModel(body, "", maxEffort, mappings, overLimit)
+}
+
+func ApplyOpenAIReasoningEffortPolicyForModelWithAction(body []byte, model, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
+	return applyOpenAIReasoningEffortPolicyWithModel(body, model, maxEffort, mappings, overLimit)
+}
+
+func applyOpenAIReasoningEffortPolicyWithModel(body []byte, modelOverride, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
 	maxRank, hasMax := reasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
 		return body, false, nil
@@ -510,7 +519,14 @@ func ApplyOpenAIReasoningEffortPolicyWithAction(body []byte, maxEffort string, m
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
 
-	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	requestModel := strings.TrimSpace(modelOverride)
+	if requestModel == "" {
+		requestModel = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	}
+	if openai.GPT63ModelID(requestModel) != "" && canonicalMax == "minimal" {
+		canonicalMax = "low"
+		maxRank, hasMax = reasoningEffortRank(canonicalMax)
+	}
 	result := body
 	changed := false
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
@@ -544,7 +560,118 @@ func ApplyOpenAIReasoningEffortPolicyWithAction(body []byte, maxEffort string, m
 		result = updated
 		changed = true
 	}
+	if capped, didChange, err := applyGPT63ConfigurationPolicy(result, requestModel, canonicalMax, maxRank, hasMax, deny, mappings); err != nil {
+		return body, false, err
+	} else if didChange {
+		result = capped
+		changed = true
+	}
 	return result, changed, nil
+}
+
+func applyGPT63ConfigurationPolicy(body []byte, model, maxEffort string, maxRank int, hasMax, deny bool, mappings []ReasoningEffortMapping) ([]byte, bool, error) {
+	if openai.GPT63ModelID(model) == "" {
+		return body, false, nil
+	}
+	changed := false
+	result := body
+	capPersistent := func(path string, requestIndex int) error {
+		if !hasMax {
+			return nil
+		}
+		hasPersistentObject := gjson.GetBytes(result, path).IsObject()
+		effortPath := "reasoning.effort"
+		if requestIndex >= 0 {
+			effortPath = fmt.Sprintf("input.%d.reasoning.effort", requestIndex)
+		}
+		if !hasPersistentObject && !isGPT63PersistentEffort(gjson.GetBytes(result, effortPath).String()) {
+			return nil
+		}
+		if deny {
+			return &ReasoningEffortOverLimitError{Requested: "persistent", Max: maxEffort}
+		}
+		updated := result
+		var err error
+		if hasPersistentObject {
+			updated, err = sjson.DeleteBytes(result, path)
+			if err != nil {
+				return err
+			}
+		}
+		parentPath := "reasoning.experimental"
+		if requestIndex >= 0 {
+			parentPath = fmt.Sprintf("input.%d.reasoning.experimental", requestIndex)
+		}
+		if hasPersistentObject && len(gjson.GetBytes(updated, parentPath).Map()) == 0 {
+			updated, err = sjson.DeleteBytes(updated, parentPath)
+			if err != nil {
+				return err
+			}
+		}
+		updated, err = sjson.SetBytes(updated, effortPath, maxEffort)
+		if err != nil {
+			return err
+		}
+		result = updated
+		changed = true
+		return nil
+	}
+
+	if err := capPersistent("reasoning.experimental.persistent", -1); err != nil {
+		return body, false, err
+	}
+	lastIndex, lastEffort := latestGPT63ConfigurationEffort(result)
+	if lastIndex >= 0 {
+		persistentPath := fmt.Sprintf("input.%d.reasoning.experimental.persistent", lastIndex)
+		if isGPT63PersistentEffort(lastEffort) || gjson.GetBytes(result, persistentPath).IsObject() {
+			if err := capPersistent(persistentPath, lastIndex); err != nil {
+				return body, false, err
+			}
+		} else {
+			effort, _ := mapReasoningEffort(lastEffort, mappings, model)
+			if currentRank, recognized := reasoningEffortRank(effort); hasMax && recognized && currentRank > maxRank {
+				if deny {
+					return body, false, &ReasoningEffortOverLimitError{Requested: effort, Max: maxEffort}
+				}
+				effort = maxEffort
+			}
+			if effort != lastEffort {
+				updated, err := sjson.SetBytes(result, fmt.Sprintf("input.%d.reasoning.effort", lastIndex), effort)
+				if err != nil {
+					return body, false, err
+				}
+				result = updated
+				changed = true
+			}
+		}
+	}
+	return result, changed, nil
+}
+
+func isGPT63PersistentEffort(effort string) bool {
+	effort = strings.TrimSpace(effort)
+	return strings.EqualFold(effort, "disabled") || strings.EqualFold(effort, "persistent")
+}
+
+func latestGPT63ConfigurationEffort(body []byte) (int, string) {
+	input := gjson.GetBytes(body, "input")
+	lastIndex, lastEffort := -1, ""
+	if input.IsArray() {
+		index := 0
+		input.ForEach(func(_, item gjson.Result) bool {
+			if item.Get("type").String() == "configuration_update" {
+				effort := strings.TrimSpace(item.Get("reasoning.effort").String())
+				if item.Get("reasoning.experimental.persistent").IsObject() ||
+					isGPT63PersistentEffort(effort) || normalizeReasoningEffortMappingSource(effort) != "" ||
+					strings.EqualFold(effort, "ultra") {
+					lastIndex, lastEffort = index, effort
+				}
+			}
+			index++
+			return true
+		})
+	}
+	return lastIndex, lastEffort
 }
 
 // ApplyOpenAIReasoningEffortPolicy preserves the legacy two-return API. New

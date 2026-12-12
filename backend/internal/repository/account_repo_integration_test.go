@@ -1911,6 +1911,34 @@ func (s *AccountRepoSuite) TestBulkUpdate_MergeCredentials() {
 	s.Require().Equal("new_value", got.Credentials["new_key"])
 }
 
+func (s *AccountRepoSuite) TestBulkUpdateClearsRelayTierOverrideOnEndpointChange() {
+	key := service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "custom relay", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://before.example/v1", "api_key": "fixture"},
+		Extra:       map[string]any{key: true, "unrelated": "retained"},
+	})
+	_, err := s.repo.BulkUpdate(s.ctx, []int64{account.ID}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"base_url": "https://before.example/v1"},
+	})
+	s.Require().NoError(err)
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().True(got.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled())
+
+	_, err = s.repo.BulkUpdate(s.ctx, []int64{account.ID}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"base_url": "https://after.example/v1"},
+		Extra:       map[string]any{"another": "added"},
+	})
+	s.Require().NoError(err)
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().NotContains(got.Extra, key)
+	s.Require().Equal("retained", got.Extra["unrelated"])
+	s.Require().Equal("added", got.Extra["another"])
+	s.Require().Equal("fixture", got.Credentials["api_key"])
+}
+
 func (s *AccountRepoSuite) TestBulkUpdate_RemoveAndReplaceCredentialsAtomically() {
 	a1 := mustCreateAccount(s.T(), s.client, &service.Account{
 		Name: "bulk-credential-removal",

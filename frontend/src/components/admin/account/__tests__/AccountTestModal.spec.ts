@@ -149,11 +149,12 @@ describe('AccountTestModal', () => {
     expect(preview.attributes('src')).toBe('data:image/png;base64,QUJD')
   })
 
-  it('OpenAI 测试模型将 GPT-6.2 Sol/Astra 置顶并默认选择第一项', async () => {
+  it('OpenAI 测试模型将 GPT-6.3 Astra 和 GPT-6.2 Sol/Astra 置顶', async () => {
     getAvailableModels.mockResolvedValue([
       { id: 'gpt-5.6', display_name: 'GPT-5.6 (Sol)' },
       { id: 'gpt-6', display_name: 'GPT-6 (Astra)' },
       { id: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra' },
+      { id: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' },
       { id: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra' },
       { id: 'gpt-6-astra', display_name: 'GPT-6 Astra' },
       { id: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol' },
@@ -191,6 +192,7 @@ describe('AccountTestModal', () => {
 
     const vm = wrapper.vm as any
     expect(vm.availableModels.map((model: { id: string }) => model.id)).toEqual([
+      'gpt-6.3-astra',
       'gpt-6.2-sol',
       'gpt-6.2-astra',
       'gpt-6.1-sol',
@@ -200,7 +202,7 @@ describe('AccountTestModal', () => {
       'gpt-5.6',
       'gpt-5.4'
     ])
-    expect(vm.selectedModelId).toBe('gpt-6.2-sol')
+    expect(vm.selectedModelId).toBe('gpt-6.3-astra')
   })
 
   it('reads account refresh events that follow the terminal test result', async () => {

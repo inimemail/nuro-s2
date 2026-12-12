@@ -3420,6 +3420,11 @@
         </div>
       </div>
 
+      <OpenAIServiceTierBillingControl
+        v-if="isOpenAIAPIKeyCreate"
+        v-model="openAIRelayServiceTier"
+        :disabled="!isCustomOpenAIBaseUrl(apiKeyBaseUrl)"
+      />
       <div v-if="isOpenAIRequestPathCreate" class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
         <label v-if="isOpenAIOAuthCreate" class="flex items-start gap-3">
           <input v-model="openaiFlattenNamespacesEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-flatten-namespaces" />
@@ -4646,6 +4651,8 @@ import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import PromptCacheCreationOptimizationControl from '@/components/account/PromptCacheCreationOptimizationControl.vue'
 import DownstreamCacheMarkupControl from '@/components/account/DownstreamCacheMarkupControl.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import OpenAIServiceTierBillingControl from './OpenAIServiceTierBillingControl.vue'
+import { isCustomOpenAIBaseUrl, OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from './openaiServiceTierBilling'
 import { extractSafeApiErrorMessage } from '@/utils/apiError'
 import UpstreamRequestIdHeaderField from './UpstreamRequestIdHeaderField.vue'
 import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
@@ -5056,9 +5063,9 @@ const syncPreviewCredentials = computed(() => {
 })
 
 const syncPreviewError = computed(() => {
-  if (!isHeaderOverrideCapable(form.platform, form.type) || !headerOverrideEnabled.value) return
+  if (!isHeaderOverrideCapable(form.platform, form.type) || !headerOverrideEnabled.value) return undefined
   const error = validateHeaderOverrideRows(headerOverrideRows.value)
-  if (error) return t(`admin.accounts.headerOverride.${error}`)
+  return error ? t(`admin.accounts.headerOverride.${error}`) : undefined
 })
 
 const editQuotaLimit = ref<number | null>(null)
@@ -5323,6 +5330,7 @@ const openaiFlattenNamespacesEnabled = ref(false)
 const openAIImagesURLToBase64Enabled = ref(false)
 const openAIImageSizeTiers = ref(readOpenAIImageSizeTiers(undefined))
 const openAILongContextBillingEnabled = ref(false)
+const openAIRelayServiceTier = ref(false)
 const openAILongContextBillingTouched = ref(false)
 const toggleOpenAILongContextBilling = () => {
   openAILongContextBillingEnabled.value = !openAILongContextBillingEnabled.value
@@ -5760,6 +5768,10 @@ const form = reactive({
   group_ids: [] as number[],
   expires_at: null as number | null
 })
+
+watch([() => apiKeyBaseUrl.value.trim(), isOpenAIAPIKeyCreate], () => {
+  openAIRelayServiceTier.value = false
+}, { flush: 'sync' })
 
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
@@ -6484,6 +6496,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  openAIRelayServiceTier.value = false
   upstreamRequestIdHeader.value = ''
   upstreamGroupSyncEnabled.value = false
   antigravityProjectId.value = ''
@@ -6805,6 +6818,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
   } else {
     delete extra.openai_long_context_billing_enabled
+  }
+  if (isOpenAIAPIKeyCreate.value && isCustomOpenAIBaseUrl(apiKeyBaseUrl.value) && openAIRelayServiceTier.value) {
+    extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
+  } else {
+    delete extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
   }
   if (
     isOpenAIRequestPathCreate.value &&

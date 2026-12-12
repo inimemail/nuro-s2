@@ -17,4 +17,9 @@ describe('account test model ordering', () => {
     expect(sortAccountTestModels(models, 'openai').map(m => m.id)).toEqual(['openai/gpt-6.2-sol', 'gpt-6.2-astra', 'sol-alias', 'astra-alias'])
     expect(sortAccountTestModels(models, 'anthropic').map(m => m.id)).toEqual(['sol-alias', 'openai/gpt-6.2-sol', 'astra-alias', 'gpt-6.2-astra'])
   })
+  it('places GPT-6.3 Astra first only when the upstream lists it', () => {
+    const models = [model('gpt-6.2-sol'), model('gpt-6.3-astra'), model('custom')]
+    expect(sortAccountTestModels(models, 'openai').map(m => m.id)).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'custom'])
+    expect(sortAccountTestModels([model('gpt-6.2-sol'), model('custom')], 'openai').map(m => m.id)).toEqual(['gpt-6.2-sol', 'custom'])
+  })
 })

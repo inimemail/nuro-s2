@@ -9,6 +9,21 @@ import (
 // Project only established API-key capabilities; OAuth descriptors pass through
 // unchanged. No media, routing, cache keys or Ultra billing are enabled here.
 func gpt62CodexCapabilities(model string) map[string]any {
+	if openai.GPT63ModelID(model) != "" {
+		return map[string]any{
+			"context_window": 272000, "max_context_window": 872000,
+			"default_reasoning_level": "low",
+			"supported_reasoning_levels": []map[string]string{
+				{"effort": "low", "description": "Fast responses with lighter reasoning"},
+				{"effort": "medium", "description": "Balances speed and reasoning depth"},
+				{"effort": "high", "description": "Greater reasoning depth"},
+				{"effort": "xhigh", "description": "Extra high reasoning depth"},
+				{"effort": "max", "description": "Maximum reasoning depth"},
+			},
+			"input_modalities":             []string{"text", "image"},
+			"supports_parallel_tool_calls": true,
+		}
+	}
 	id := openai.GPT62ModelID(model)
 	if id == "" {
 		return nil

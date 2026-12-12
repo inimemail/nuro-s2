@@ -4258,6 +4258,11 @@ export default {
         oauthPassthroughDesc:
           '开启后，该 OpenAI 账号将自动透传请求与响应，仅替换认证并保留计费/并发/审计及必要安全过滤；如遇兼容性问题可随时关闭回滚。',
         longContextBilling: 'API 长上下文计费',
+        relayServiceTier: '按请求档位计费',
+        relayServiceTierHint: 'Go 处理 Responses 请求时，自定义中转回传 default 仍按实际发出的档位计费。',
+        relayServiceTierEndpoint: '填写自定义 OpenAI Base URL 后可启用。',
+        relayServiceTierBulk: '批量启用要求所选账号均使用自定义中转地址。',
+        relayServiceTierUnchanged: '保留当前设置',
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
         responsesPassthroughCompat: 'Responses 透传兼容',
         responsesPassthroughCompatDesc:

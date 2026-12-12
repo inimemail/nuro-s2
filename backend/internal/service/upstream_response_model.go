@@ -21,6 +21,7 @@ type upstreamResponseModelObserver struct {
 	first                string
 	terminal             string
 	serviceTier          string
+	modelOptionalTier    string
 	anthropicServiceTier string
 	conflict             bool
 }
@@ -80,9 +81,17 @@ func (o *upstreamResponseModelObserver) beginTurn() {
 	o.first = ""
 	o.terminal = ""
 	o.serviceTier = ""
+	o.modelOptionalTier = ""
 	o.anthropicServiceTier = ""
 	o.conflict = false
 	o.mu.Unlock()
+}
+
+func (o *upstreamResponseModelObserver) resetServiceTiers() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.serviceTier = ""
+	o.modelOptionalTier = ""
 }
 
 func normalizeObservedUpstreamResponseModel(model string) string {
@@ -115,25 +124,37 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	if strings.TrimSpace(eventType) == "response.created" {
 		o.beginTurn()
 	}
-	if !bytes.Contains(payload, []byte(`"model"`)) {
+	if !bytes.Contains(payload, []byte(`"model"`)) && !bytes.Contains(payload, []byte(`"service_tier"`)) {
 		return
 	}
 	model := firstTrimmedGJSONModel(gjson.GetBytes(payload, "response.model"), gjson.GetBytes(payload, "model"))
 	o.Observe(model, isUpstreamResponseModelTerminalEvent(eventType))
-	if model != "" && strings.TrimSpace(eventType) != "response.created" && (strings.TrimSpace(eventType) == "" || isUpstreamResponseModelTerminalEvent(eventType)) {
+	if strings.TrimSpace(eventType) == "" || isUpstreamResponseModelTerminalEvent(eventType) {
 		tier := firstTrimmedGJSONModel(gjson.GetBytes(payload, "response.service_tier"), gjson.GetBytes(payload, "service_tier"))
-		if tier != "" {
-			o.mu.Lock()
-			o.serviceTier = strings.ToLower(tier)
-			o.mu.Unlock()
-		}
+		o.observeOpenAIServiceTier(tier, model != "")
 	}
 }
 
-func observedUpstreamResponseServiceTier(c *gin.Context) string {
+func (o *upstreamResponseModelObserver) observeOpenAIServiceTier(tier string, hasModel bool) {
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	if o == nil || tier == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.modelOptionalTier = tier
+	if hasModel {
+		o.serviceTier = tier
+	}
+}
+
+func observedUpstreamResponseServiceTier(c *gin.Context, modelOptional bool) string {
 	if o := upstreamResponseModelObserverFromContext(c); o != nil {
 		o.mu.RLock()
 		defer o.mu.RUnlock()
+		if modelOptional {
+			return o.modelOptionalTier
+		}
 		return o.serviceTier
 	}
 	return ""
@@ -168,7 +189,20 @@ func ResolveBillingServiceTier(requested, observed string) string {
 	return requested
 }
 
-func ApplyObservedOpenAIServiceTier(c *gin.Context, result *OpenAIForwardResult) {
+func ResolveBillingServiceTierForAccount(account *Account, requested, observed string) string {
+	if account.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() {
+		outbound := normalizeOpenAIServiceTier(requested)
+		if outbound != nil && strings.EqualFold(strings.TrimSpace(observed), "default") {
+			return *outbound
+		}
+		if outbound != nil && *outbound == OpenAIFastTierUltrafast && strings.EqualFold(strings.TrimSpace(observed), "priority") {
+			return "priority"
+		}
+	}
+	return ResolveBillingServiceTier(requested, observed)
+}
+
+func ApplyObservedOpenAIServiceTierForAccount(account *Account, c *gin.Context, result *OpenAIForwardResult) {
 	if result == nil {
 		return
 	}
@@ -176,7 +210,7 @@ func ApplyObservedOpenAIServiceTier(c *gin.Context, result *OpenAIForwardResult)
 	if result.ServiceTier != nil {
 		requested = *result.ServiceTier
 	}
-	billing := ResolveBillingServiceTier(requested, observedUpstreamResponseServiceTier(c))
+	billing := ResolveBillingServiceTierForAccount(account, requested, observedUpstreamResponseServiceTier(c, account.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()))
 	if billing != strings.TrimSpace(requested) {
 		result.ServiceTier = &billing
 	}

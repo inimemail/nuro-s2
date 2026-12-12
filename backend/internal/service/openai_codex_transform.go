@@ -39,6 +39,7 @@ func normalizeCodexCallID(id string) string {
 }
 
 var codexModelMap = map[string]string{
+	"gpt-6.3-astra":              "gpt-6.3-astra",
 	"gpt-6.1-terra":              "gpt-6.1-terra",
 	"gpt-6-sol":                  "gpt-6-sol",
 	"gpt-6.1-sol":                "gpt-6.1-sol",
@@ -96,6 +97,7 @@ var codexVersionModelPrefixes = []struct {
 	prefix string
 	target string
 }{
+	{prefix: "gpt-6.3-astra", target: "gpt-6.3-astra"},
 	{prefix: "gpt-6.1-terra", target: "gpt-6.1-terra"},
 	{prefix: "gpt-6.1-sol", target: "gpt-6.1-sol"},
 	{prefix: "gpt-5.6-sol", target: "gpt-5.6-sol"},
@@ -567,6 +569,9 @@ func normalizeKnownCodexModel(model string) (string, bool) {
 	}
 	if isOpenAIImageGenerationModel(model) {
 		return model, true
+	}
+	if openai.GPT63ModelID(model) != "" {
+		return NormalizeOpenAICompatRequestedModel(model), true
 	}
 
 	modelID := lastOpenAIModelSegment(model)
@@ -1043,6 +1048,9 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 
 func normalizeOpenAIModelForUpstream(account *Account, model string) string {
 	if account == nil || account.Type == AccountTypeOAuth {
+		if openai.GPT63ModelID(model) != "" {
+			return NormalizeOpenAICompatRequestedModel(model)
+		}
 		return normalizeCodexModel(model)
 	}
 	return strings.TrimSpace(model)
@@ -1072,6 +1080,9 @@ func SupportsVerbosity(model string) bool {
 }
 
 func getNormalizedCodexModel(modelID string) string {
+	if id := openai.GPT63ModelID(modelID); id != "" {
+		return id
+	}
 	if id := openai.GPT62ModelID(modelID); id != "" {
 		return id
 	}

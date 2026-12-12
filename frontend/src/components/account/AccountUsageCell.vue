@@ -262,13 +262,14 @@
         >
           <span :class="['shrink-0 text-[10px] font-semibold transition-colors', codexAutoResetLabelClass]">自动重置</span>
           <div
-            class="relative grid h-6 w-[92px] shrink-0 grid-cols-3 rounded-md bg-gray-50 p-0.5 text-[10px] font-semibold ring-1 ring-gray-200 dark:bg-gray-900/60 dark:ring-gray-700"
+            class="relative grid h-6 w-[124px] shrink-0 grid-cols-4 rounded-md bg-gray-50 p-0.5 text-[10px] font-semibold ring-1 ring-gray-200 dark:bg-gray-900/60 dark:ring-gray-700"
             role="radiogroup"
             aria-label="自动重置"
           >
             <span
               class="absolute left-0.5 top-0.5 h-5 w-[29px] rounded shadow-sm transition-all duration-200 ease-out"
               :class="codexAutoResetThumbClass"
+              :style="{ transform: `translateX(${codexAutoResetThumbOffset}px)` }"
             ></span>
             <button
               v-for="option in codexAutoResetOptions"
@@ -844,7 +845,7 @@ import CNProviderUsageCell from './CNProviderUsageCell.vue'
 // Module-level cache shared across all AccountUsageCell instances
 const _usageCache = new Map<number, { data: AccountUsageInfo; ts: number }>()
 const USAGE_CACHE_TTL = 5 * 60 * 1000 // 5 minutes
-type CodexAutoResetMode = 'off' | 'short' | 'long'
+type CodexAutoResetMode = 'off' | 'short' | 'long' | 'both'
 
 const props = withDefaults(
   defineProps<{
@@ -1057,6 +1058,7 @@ const codexAutoResetMode = computed<CodexAutoResetMode>(() => {
   const mode = usageInfo.value?.codex_auto_reset_mode
   if (mode === 'short' || mode === '5h') return 'short'
   if (mode === 'long' || mode === '7d') return 'long'
+  if (mode === 'both' || mode === 'all' || mode === '5h_7d') return 'both'
   return 'off'
 })
 
@@ -1079,15 +1081,23 @@ const codexLongUsageWindowLabel = computed(() => {
 const codexAutoResetOptions = computed<Array<{ value: CodexAutoResetMode; label: string }>>(() => [
   { value: 'off', label: '关' },
   { value: 'short', label: '小时' },
-  { value: 'long', label: codexLongWindowLabel.value }
+  { value: 'long', label: codexLongWindowLabel.value },
+  { value: 'both', label: '双窗' }
 ])
+
+const codexAutoResetThumbOffset = computed(() => {
+  const index = codexAutoResetOptions.value.findIndex(option => option.value === codexAutoResetMode.value)
+  return Math.max(index, 0) * 29.5
+})
 
 const codexAutoResetThumbClass = computed(() => {
   switch (codexAutoResetMode.value) {
     case 'short':
-      return 'translate-x-[30px] bg-blue-500 shadow-blue-500/20'
+      return 'bg-blue-500 shadow-blue-500/20'
     case 'long':
-      return 'translate-x-[60px] bg-violet-500 shadow-violet-500/20'
+      return 'bg-violet-500 shadow-violet-500/20'
+    case 'both':
+      return 'bg-gradient-to-r from-blue-500 to-violet-500 shadow-blue-500/20'
     default:
       return 'translate-x-0 bg-gray-500 shadow-gray-500/20'
   }
@@ -1102,6 +1112,8 @@ const codexAutoResetOptionClass = (mode: CodexAutoResetMode) => {
       return 'text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-500/10'
     case 'long':
       return 'text-violet-600 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-500/10'
+    case 'both':
+      return 'text-indigo-600 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-500/10'
     default:
       return 'text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'
   }
@@ -1113,6 +1125,8 @@ const codexAutoResetLabelClass = computed(() => {
       return 'text-blue-600 dark:text-blue-300'
     case 'long':
       return 'text-violet-600 dark:text-violet-300'
+    case 'both':
+      return 'text-indigo-600 dark:text-indigo-300'
     default:
       return 'text-gray-500 dark:text-gray-400'
   }

@@ -145,6 +145,7 @@ const (
 	openAICodexAutoResetModeOff   = "off"
 	openAICodexAutoResetModeShort = "short"
 	openAICodexAutoResetModeLong  = "long"
+	openAICodexAutoResetModeBoth  = "both"
 )
 
 type antigravityQuotaReader interface {
@@ -868,6 +869,8 @@ func applyOpenAICodexResetCreditsFromExtra(usage *UsageInfo, extra map[string]an
 
 func normalizeOpenAICodexAutoResetMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case openAICodexAutoResetModeBoth, "all", "5h_7d", "both_windows":
+		return openAICodexAutoResetModeBoth
 	case openAICodexAutoResetModeShort, "5h", "hour", "hours":
 		return openAICodexAutoResetModeShort
 	case openAICodexAutoResetModeLong, "7d", "week", "weekly", "month", "monthly":

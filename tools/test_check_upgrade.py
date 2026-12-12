@@ -17,7 +17,8 @@ class UpgradeRunnerTests(unittest.TestCase):
             self.assertFalse(rust_version_supported(actual, '1.90.0'))
 
     def test_preflight_rejects_each_mismatched_toolchain(self):
-        versions = ['go1.27.4', 'v24.13.0', '9.15.9', 'rustc 1.96.1 (fixture)']
+        go_version = next(line.split()[1] for line in (ROOT/'backend/go.mod').read_text().splitlines() if line.startswith('go '))
+        versions = ['go'+go_version, 'v24.13.0', '9.15.9', 'rustc 1.96.1 (fixture)']
         with patch('check_upgrade.subprocess.check_output', side_effect=versions):
             self.assertTrue(preflight())
         for index in range(3):

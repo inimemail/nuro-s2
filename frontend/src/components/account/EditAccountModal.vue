@@ -2486,6 +2486,11 @@
         </div>
       </div>
 
+      <OpenAIServiceTierBillingControl
+        v-if="account.platform === 'openai' && account.type === 'apikey' && !isSparkShadowAccount"
+        v-model="openAIRelayServiceTier"
+        :disabled="!isCustomOpenAIBaseUrl(editBaseUrl)"
+      />
       <div v-if="account.platform === 'openai' && !isSparkShadowAccount && (account.type === 'oauth' || account.type === 'apikey')" class="space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600">
         <label v-if="account.type === 'oauth'" class="flex items-start gap-3">
           <input v-model="openaiFlattenNamespacesEnabled" type="checkbox" class="mt-1 rounded border-gray-300 text-primary-600 focus:ring-primary-500" data-testid="openai-flatten-namespaces" />
@@ -4044,6 +4049,8 @@ import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import PromptCacheCreationOptimizationControl from '@/components/account/PromptCacheCreationOptimizationControl.vue'
 import DownstreamCacheMarkupControl from '@/components/account/DownstreamCacheMarkupControl.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import OpenAIServiceTierBillingControl from './OpenAIServiceTierBillingControl.vue'
+import { isCustomOpenAIBaseUrl, OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from './openaiServiceTierBilling'
 import UpstreamRequestIdHeaderField from './UpstreamRequestIdHeaderField.vue'
 import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import HeaderOverrideEditor from '@/components/account/HeaderOverrideEditor.vue'
@@ -4641,6 +4648,10 @@ const codexFingerprintModeOptions = [
 ]
 const editPlanType = ref('')
 const openAILongContextBillingEnabled = ref(false)
+const openAIRelayServiceTier = ref(false)
+watch(() => editBaseUrl.value.trim(), () => {
+  openAIRelayServiceTier.value = false
+}, { flush: 'sync' })
 const openAIResponsesPassthroughCompatEnabled = ref(false)
 const openAIResponsesArgumentsObjectCompatEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
@@ -6050,6 +6061,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   if (newAccount.type === 'apikey' && newAccount.credentials) {
     const credentials = newAccount.credentials as Record<string, unknown>
       editBaseUrl.value = (credentials.base_url as string) || defaultBaseUrl.value
+    openAIRelayServiceTier.value = newAccount.platform === 'openai' &&
+      isCustomOpenAIBaseUrl(editBaseUrl.value) && extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
 
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
@@ -7812,6 +7825,12 @@ const handleSubmit = async () => {
         delete newExtra.openai_long_context_billing_enabled
       } else {
         newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
+      }
+      if (props.account.type === 'apikey' && !isSparkShadowAccount.value) {
+        newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] =
+          isCustomOpenAIBaseUrl(editBaseUrl.value) && openAIRelayServiceTier.value
+      } else {
+        delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
       }
       if ((props.account.type === 'oauth' || props.account.type === 'apikey') && openaiPassthroughEnabled.value && openAIResponsesPassthroughCompatEnabled.value) {
         newExtra.openai_responses_passthrough_compat = true

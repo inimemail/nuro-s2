@@ -1116,6 +1116,19 @@ describe('AccountUsageCell request ownership', () => {
     expect(wrapper.get('.usage-fixture').text()).toBe('25')
     wrapper.unmount()
   })
+  it('allows automatic reset for both Codex quota windows', async () => {
+    const id = 99215
+    getUsage.mockResolvedValue(codexUsage(10))
+    updateCodexAutoResetMode.mockResolvedValueOnce({ ...codexUsage(25), codex_auto_reset_mode: 'both' })
+    const wrapper = mountCodex(id); await flushPromises()
+    const autoResetRadios = wrapper.findAll('[role="radiogroup"][aria-label="自动重置"] [role="radio"]')
+    expect(autoResetRadios).toHaveLength(4)
+    await autoResetRadios[3]!.trigger('click')
+    await flushPromises()
+    expect(updateCodexAutoResetMode).toHaveBeenCalledWith(id, 'both')
+    expect(autoResetRadios[3]!.attributes('aria-checked')).toBe('true')
+    wrapper.unmount()
+  })
   it('requires fresh reset confirmation for a replacement account', async () => {
     getUsage.mockResolvedValue(codexUsage(10))
     const wrapper = mountCodex(99212); await flushPromises()

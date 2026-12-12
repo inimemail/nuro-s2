@@ -403,7 +403,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}
 					continue
 				}
-				if service.GetOpsCyberPolicy(c) == nil {
+				if service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)

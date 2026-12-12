@@ -88,6 +88,17 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 			keys = append(keys, wallet)
 		}
 	case PlatformOpenAI:
+		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); len(limits) > 0 {
+			forwarded := modelKey
+			if a.IsOpenAIPassthroughEnabled() {
+				forwarded = strings.TrimSpace(requestedModel)
+			} else {
+				forwarded = normalizeOpenAIModelForUpstream(a, forwarded)
+			}
+			if forwarded != "" && forwarded != modelKey {
+				keys = append(keys, forwarded)
+			}
+		}
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) &&
 			modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)

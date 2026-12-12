@@ -672,6 +672,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		}
 
 		existing.Extra = mergeMap(existing.Extra, extra)
+		delete(existing.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 		existing.Name = defaultName(src.Name, src.ID)
 		existing.Platform = PlatformOpenAI
 		existing.Type = AccountTypeOAuth
@@ -804,11 +805,16 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			continue
 		}
 
+		previousTierBaseURL := existing.GetOpenAIBaseURL()
 		existing.Extra = mergeMap(existing.Extra, extra)
 		existing.Name = defaultName(src.Name, src.ID)
 		existing.Platform = PlatformOpenAI
 		existing.Type = AccountTypeAPIKey
 		existing.Credentials = mergeMap(existing.Credentials, credentials)
+		if existing.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true &&
+			strings.TrimSpace(previousTierBaseURL) != strings.TrimSpace(existing.GetOpenAIBaseURL()) {
+			delete(existing.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
 		if proxyID != nil {
 			existing.ProxyID = proxyID
 		}

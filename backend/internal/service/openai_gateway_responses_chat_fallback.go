@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +67,23 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, fmt.Errorf("missing model in request")
 	}
 
+	billingModel := resolveOpenAIForwardModel(account, originalModel, "")
+	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	if account.IsOpenAI() && openai.GPT63ModelID(upstreamModel) != "" {
+		prepared, policyErr := prepareGPT63UpstreamRequest(ctx, account, upstreamModel, body)
+		if policyErr != nil {
+			writeGPT63RequestError(c, policyErr)
+			return nil, policyErr
+		}
+		if !bytes.Equal(prepared, body) {
+			responsesReq = apicompat.ResponsesRequest{}
+			if err := json.Unmarshal(prepared, &responsesReq); err != nil {
+				return nil, fmt.Errorf("parse prepared responses request: %w", err)
+			}
+			body = prepared
+		}
+	}
+
 	clientStream := responsesReq.Stream
 	serviceTier := extractOpenAIServiceTierFromBody(body)
 	effectiveTools, err := apicompat.EffectiveResponsesTools(&responsesReq)
@@ -93,8 +111,6 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, fmt.Errorf("convert responses to chat completions: %w", err)
 	}
 
-	billingModel := resolveOpenAIForwardModel(account, originalModel, "")
-	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	if err := validateGPT61SolRequestBody(body, originalModel, billingModel, upstreamModel); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
 			"type": "invalid_request_error", "message": err.Error(), "param": "reasoning.effort",
@@ -137,6 +153,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	}
 	chatBody, err = s.applyOpenAIFastPolicyToBody(ctx, account, upstreamModel, chatBody)
 	if err != nil {
+		writeGPT63RequestError(c, err)
 		var blocked *OpenAIFastBlockedError
 		if errors.As(err, &blocked) {
 			writeOpenAIFastPolicyBlockedResponse(c, blocked)
@@ -186,6 +203,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	if err != nil {
 		return nil, err
 	}
+	relayTierOverride := account.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
 
 	trackAttempt := account != nil && account.Platform == PlatformOpenAI
 	var attempt *OpenAIUpstreamAttempt
@@ -329,6 +347,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		result.AttemptID = attempt.ID
 		result.UpstreamRequestBodyStarted = OpenAIUpstreamAttemptBodyStarted(attemptCtx)
 	}
+	if result != nil && relayTierOverride {
+		result.ServiceTier = extractOpenAIServiceTierFromBody(chatBody)
+	}
 	return result, forwardErr
 }
 
@@ -413,6 +434,9 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 		return nil, err
 	}
 	responsesResp := apicompat.ChatCompletionsResponseToResponses(&ccResp, originalModel, customTools, toolSearchDeclared, namespaceTools, functionTools...)
+	if account.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() {
+		upstreamResponseModelObserverFromContext(c).observeOpenAIServiceTier(ccResp.ServiceTier, false)
+	}
 	if IsOpenAIResponsesHealthProbe(c) {
 		responsesBody, err := json.Marshal(responsesResp)
 		if err != nil {
@@ -559,6 +583,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	defer pump.stop()
 	defer resp.Body.Close()
 	var scanErr error
+	observedTier := ""
+	observeTier := account.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
 	for {
 		line, err := pump.next()
 		if err != nil {
@@ -596,6 +622,11 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				zap.String("request_id", requestID),
 			)
 			continue
+		}
+		if observeTier && strings.TrimSpace(chunk.ServiceTier) != "" && (chunk.Usage != nil || slices.ContainsFunc(chunk.Choices, func(choice apicompat.ChatChunkChoice) bool {
+			return choice.FinishReason != nil && *choice.FinishReason != ""
+		})) {
+			observedTier = chunk.ServiceTier
 		}
 		if firstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -637,6 +668,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	}
 
 	finalEvents := apicompat.FinalizeChatCompletionsResponsesStream(state)
+	if observeTier {
+		upstreamResponseModelObserverFromContext(c).observeOpenAIServiceTier(observedTier, false)
+	}
 	terminalEventType := ""
 	for i := range finalEvents {
 		event := &finalEvents[i]

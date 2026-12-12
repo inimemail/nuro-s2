@@ -40,6 +40,18 @@
         </p>
       </div>
 
+      <div v-if="allOpenAIAPIKey && !targetIncludesShadow" class="space-y-3 rounded-lg border border-gray-200 bg-gray-50/70 p-4 dark:border-dark-600 dark:bg-dark-800/50">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <label for="bulk-openai-relay-tier" class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('admin.accounts.openai.relayServiceTier') }}</label>
+          <select id="bulk-openai-relay-tier" v-model="relayServiceTierChange" class="input w-auto max-w-full">
+            <option value="unchanged">{{ t('admin.accounts.openai.relayServiceTierUnchanged') }}</option>
+            <option value="enabled">{{ t('common.enabled') }}</option>
+            <option value="disabled">{{ t('common.disabled') }}</option>
+          </select>
+        </div>
+        <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">{{ t('admin.accounts.openai.relayServiceTierBulk') }}</p>
+      </div>
+
       <!-- OpenAI passthrough -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -1908,6 +1920,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import OpenAIPlanTypeSelect from './OpenAIPlanTypeSelect.vue'
+import { OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from './openaiServiceTierBilling'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
@@ -2105,6 +2118,7 @@ interface ModelMapping {
 // State - field enable flags
 const enableBaseUrl = ref(false)
 const seedanceChange = ref<'unchanged' | 'enabled' | 'disabled'>('unchanged')
+const relayServiceTierChange = ref<'unchanged' | 'enabled' | 'disabled'>('unchanged')
 const enableModelRestriction = ref(false)
 const enableCustomErrorCodes = ref(false)
 const enableInterceptWarmup = ref(false)
@@ -2479,6 +2493,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       updates.extra = {}
     }
     return updates.extra as Record<string, unknown>
+  }
+
+  if (allOpenAIAPIKey.value && !targetIncludesShadow.value && relayServiceTierChange.value !== 'unchanged') {
+    ensureExtra()[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = relayServiceTierChange.value === 'enabled'
   }
 
   if (enableProxy.value) {
@@ -2908,6 +2926,7 @@ const handleSubmit = async () => {
     enableOpenAICompactModelMapping.value ||
     enableAnthropicAPIKeyAuthScheme.value ||
     enableCodexImageGenerationBridge.value ||
+    (allOpenAIAPIKey.value && !targetIncludesShadow.value && relayServiceTierChange.value !== 'unchanged') ||
     enableZhipuTeam.value ||
     enableRpmLimit.value ||
     userMsgQueueMode.value !== null
@@ -3036,6 +3055,7 @@ watch(
       enableStatus.value = false
       enableGroups.value = false
       enableOpenAIPassthrough.value = false
+      relayServiceTierChange.value = 'unchanged'
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
       enableOpenAIOAuthPreambleFlush.value = false

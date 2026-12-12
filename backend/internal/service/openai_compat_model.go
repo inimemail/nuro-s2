@@ -34,6 +34,9 @@ func validateGPT61SolRequestBody(body []byte, modelCandidates ...string) error {
 		if err := openai.ValidateGPT62ModelRequest(model, effort); err != nil {
 			return err
 		}
+		if err := openai.ValidateGPT63ModelRequest(model, effort); err != nil {
+			return &gpt63RequestError{err: err}
+		}
 		if err := openai.ValidateGPT61SolModelRequest(model, effort); err != nil {
 			return err
 		}
@@ -45,6 +48,13 @@ func validateGPT61SolRequestBody(body []byte, modelCandidates ...string) error {
 }
 
 func NormalizeOpenAICompatRequestedModel(model string) string {
+	if id := openai.GPT63ModelID(model); id != "" {
+		canonical := canonicalizeOpenAIModelAliasSpelling(model)
+		if suffix, ok := strings.CutPrefix(canonical, id+"-"); ok && isCodexDateSuffix(suffix) {
+			return canonical
+		}
+		return id
+	}
 	if id := openai.GPT62ModelID(model); id != "" {
 		return id
 	}
@@ -76,7 +86,7 @@ func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 		return
 	}
 
-	if openai.GPT62ModelID(originalModel) != "" || openai.IsGPT61TerraModelSpelling(originalModel) {
+	if openai.GPT63ModelID(originalModel) != "" || openai.GPT62ModelID(originalModel) != "" || openai.IsGPT61TerraModelSpelling(originalModel) {
 		req.Model = NormalizeOpenAICompatRequestedModel(originalModel)
 		if req.OutputConfig == nil || strings.TrimSpace(req.OutputConfig.Effort) == "" {
 			_, effort, ok := splitOpenAICompatReasoningModel(originalModel)
@@ -110,6 +120,10 @@ func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 }
 
 func splitOpenAICompatReasoningModel(model string) (normalizedModel string, reasoningEffort string, ok bool) {
+	if id := openai.GPT63ModelID(model); id != "" {
+		effort := openai.GPT63AliasEffort(model)
+		return id, effort, effort != ""
+	}
 	if id := openai.GPT62ModelID(model); id != "" {
 		effort := openai.GPT62AliasEffort(model)
 		return id, effort, effort != ""
@@ -207,7 +221,7 @@ func preserveOpenAIMessagesDisabledThinking(out *apicompat.ResponsesRequest, sou
 		return
 	}
 	for _, model := range models {
-		if openai.GPT62ModelID(model) != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) {
+		if openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) {
 			out.Reasoning.Effort = "none"
 			out.Temperature, out.TopP = source.Temperature, source.TopP
 			return
