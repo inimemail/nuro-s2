@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -176,6 +178,34 @@ func (s *AccountTestService) fetchUpstreamSupportedModels(ctx context.Context, a
 	models, err := extractModels(body)
 	if err != nil {
 		return nil, newUpstreamModelSyncUpstreamError("Upstream model list response was not valid JSON", err)
+	}
+	// Keep raw upstream discovery exact. Only the enriched catalog includes locally supported image tools.
+	if windows != nil && len(models) > 0 && account.IsOpenAIOAuthLike() && account.Platform == PlatformOpenAI {
+		seen := make(map[string]bool, len(models))
+		for _, m := range models {
+			seen[m] = true
+		}
+		for _, m := range openai.DefaultModels {
+			if !seen[m.ID] && isOpenAIImageGenerationModel(m.ID) && account.IsModelSupported(m.ID) && isOpenAIImageGenerationModel(account.GetMappedModel(m.ID)) {
+				models = append(models, m.ID)
+				seen[m.ID] = true
+			}
+		}
+		if windows != nil {
+			for _, m := range gjson.GetBytes(body, "models").Array() {
+				id := strings.TrimSpace(m.Get("slug").String())
+				n := m.Get("context_window")
+				if id != "" && seen[id] && n.Type == gjson.Number && n.Int() > 0 && n.Int() <= 1<<31-1 && float64(n.Int()) == n.Float() {
+					if *windows == nil {
+						*windows = make(map[string]int)
+					}
+					(*windows)[id] = int(n.Int())
+				}
+			}
+		}
+	}
+	if account.Platform == PlatformCline {
+		models = s.appendClineRecommendedModels(req, account, models)
 	}
 	if len(models) == 0 {
 		return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
@@ -787,4 +817,50 @@ func accountSupportsAnthropicLongContext(account *Account, model string) bool {
 		return value >= 900000 && value <= 100000000
 	}
 	return false
+}
+
+// appendClineRecommendedModels 为指向官方主机的 Cline 账号补上 recommended-models 中的
+// ClinePass 与免费模型。补充请求复制模型列表请求（认证头、头覆写、代理与响应大小上限
+// 都相同）；补充请求失败只记日志，原列表原样返回。自定义中转端点不发补充请求。
+func (s *AccountTestService) appendClineRecommendedModels(listReq *http.Request, account *Account, models []string) []string {
+	if listReq == nil || listReq.URL == nil || listReq.URL.Scheme != "https" || !strings.EqualFold(listReq.URL.Host, "api.cline.bot") {
+		return models
+	}
+	target, err := url.Parse(DefaultClineBaseURL + "/ai/cline/recommended-models")
+	if err != nil {
+		return models
+	}
+	req := listReq.Clone(listReq.Context())
+	req.URL = target
+	req.Host = target.Host
+	req = req.WithContext(WithHTTPUpstreamRedirectsDisabled(req.Context()))
+	resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
+	if err != nil {
+		return models
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return models
+	}
+	limit := resolveModelsListReadLimit(s.cfg)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(body)) > limit {
+		return models
+	}
+	var payload struct {
+		ClinePass []struct {
+			ID string `json:"id"`
+		} `json:"clinePass"`
+		Free []struct {
+			ID string `json:"id"`
+		} `json:"free"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return models
+	}
+	merged := append([]string(nil), models...)
+	for _, entry := range append(payload.ClinePass, payload.Free...) {
+		merged = append(merged, entry.ID)
+	}
+	return dedupeAndSortModelIDs(merged)
 }

@@ -3842,6 +3842,30 @@ func validateOpenAIAPIKeyFirstTokenTimeoutTarget(account *Account, effectiveType
 	return nil
 }
 
+func validateVideoOverride(account *Account, extra map[string]any) error {
+	if nested, ok := extra[PlatformOpenAI].(map[string]any); ok {
+		for _, k := range []string{CodexVideoReadBridgeExtraKey, CodexVideoReadBridgeLegacyExtraKey} {
+			if v, exists := nested[k]; exists && v != nil {
+				enabled, valid := v.(bool)
+				if !valid || (enabled && !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead)) {
+					return infraerrors.BadRequest("INVALID_VIDEO_READ_CONFIG", "video_read requires a direct OpenAI OAuth account")
+				}
+			}
+		}
+	}
+	for _, key := range []string{CodexVideoReadBridgeExtraKey, CodexVideoReadBridgeLegacyExtraKey} {
+		raw, exists := extra[key]
+		if !exists || raw == nil {
+			continue
+		}
+		enabled, ok := raw.(bool)
+		if !ok || (enabled && !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead)) {
+			return infraerrors.BadRequest("INVALID_VIDEO_READ_CONFIG", "video_read requires a direct OpenAI OAuth account")
+		}
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
 	stripOpenCodeGoUsageManagedKeys(input.Extra)
 	if err := validateSeedanceCredentialPatch(input.Credentials); err != nil {
@@ -4002,6 +4026,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 			return nil, errors.New("load_factor must be <= 10000")
 		}
 		account.LoadFactor = input.LoadFactor
+	}
+	if err := validateVideoOverride(account, account.Extra); err != nil {
+		return nil, err
 	}
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, err
@@ -4639,6 +4666,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	propagateProxyAtomically := input.ProxyID != nil && !account.IsCredentialShadow()
 	needsAtomicGroupConfig := input.GroupIDs != nil || input.UpstreamBillingGuardGroupLimits != nil || input.UpstreamBillingGuardGroupMinLimits != nil || propagateProxyAtomically
+	if err := validateVideoOverride(account, account.Extra); err != nil {
+		return nil, err
+	}
 	usedAtomicGroupConfig := false
 	if needsAtomicGroupConfig {
 		if updater, ok := s.accountRepo.(AccountGroupBillingBoundsRepository); ok {
@@ -5055,7 +5085,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// 预加载账号平台信息（混合渠道检查需要）。
 	platformByID := map[int64]string{}
 	var cachedTargets []*Account
-	if needMixedChannelCheck || hasLongContextBillingUpdate || hasTierDowngradeUpdate || hasModelFilterUpdate || hasAPIKeyFirstTokenTimeoutValueUpdate || hasOAuthFirstTokenTimeoutUpdate || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasCNConfigUpdate {
+	hasVideoUpdate := input.Extra[PlatformOpenAI] != nil || input.Extra[CodexVideoReadBridgeExtraKey] != nil || input.Extra[CodexVideoReadBridgeLegacyExtraKey] != nil
+	if hasVideoUpdate || needMixedChannelCheck || hasLongContextBillingUpdate || hasTierDowngradeUpdate || hasModelFilterUpdate || hasAPIKeyFirstTokenTimeoutValueUpdate || hasOAuthFirstTokenTimeoutUpdate || input.ProbeEnabled != nil || input.RateMultiplier != nil || hasCNConfigUpdate {
 		accounts, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -5064,16 +5095,20 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		for _, account := range accounts {
 			if account != nil {
 				platformByID[account.ID] = account.Platform
-				if hasTierDowngradeUpdate {
-					candidate := *account
-					candidate.Credentials = maps.Clone(account.Credentials)
-					if candidate.Credentials == nil {
-						candidate.Credentials = make(map[string]any)
-					}
+				candidate := *account
+				if hasVideoUpdate || hasTierDowngradeUpdate {
+					candidate.Credentials = cloneAccountCredentials(account.Credentials)
 					for _, key := range input.CredentialsRemoveKeys {
 						delete(candidate.Credentials, strings.TrimSpace(key))
 					}
 					maps.Copy(candidate.Credentials, input.Credentials)
+				}
+				if hasVideoUpdate {
+					if err := validateVideoOverride(&candidate, input.Extra); err != nil {
+						return nil, err
+					}
+				}
+				if hasTierDowngradeUpdate {
 					if candidate.IsShadow() {
 						return nil, infraerrors.BadRequest("OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_ACCOUNT_INVALID", "service-tier downgrade override requires an independent API-key account")
 					}

@@ -218,6 +218,8 @@ type BulkUpdateAccountsRequest struct {
 }
 
 var allowedBulkExtraRemoveKeys = map[string]struct{}{
+	"codex_video_read_bridge":                                                  {},
+	"codex_video_read_bridge_enabled":                                          {},
 	"codex_image_generation_bridge":                                            {},
 	"codex_image_generation_bridge_enabled":                                    {},
 	"codex_image_generation_explicit_tool_policy":                              {},

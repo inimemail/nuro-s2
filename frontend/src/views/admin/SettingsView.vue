@@ -1079,6 +1079,7 @@
               </template>
             </div>
           </div>
+          <VideoReadSettings />
           <!-- OpenAI Fast/Flex Policy Settings -->
           <div class="card">
             <div
@@ -8276,6 +8277,7 @@
 import { formatRechargeMultiplier } from '@/utils/rechargeBonus'
 import RegistrationEmailBlacklist from "@/components/settings/RegistrationEmailBlacklist.vue";
 import { ref, reactive, computed, defineAsyncComponent, onMounted, watch } from "vue";
+import VideoReadSettings from "@/components/admin/VideoReadSettings.vue";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
 import {

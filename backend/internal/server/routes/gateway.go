@@ -245,6 +245,9 @@ func RegisterGatewayRoutes(
 	}
 
 	// API网关（Claude API兼容）
+	// Multipart goes through its own limit regardless of the ordinary JSON limit.
+	fileLimit := middleware.RequestBodyLimit((32 + 1) << 20)
+	r.POST("/v1/files", fileLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.OpenAIGateway.UploadVideoFile)
 	gateway := r.Group("/v1")
 	gateway.Use(bodyLimit)
 	gateway.Use(clientRequestID)
@@ -262,6 +265,9 @@ func RegisterGatewayRoutes(
 		}
 	}
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	// File operations have no model to resolve. Let the bounded upload reader
+	// consume multipart data directly, including for Composite API keys.
+	gateway.DELETE("/files/:file_id", requireGroupAnthropic, h.OpenAIGateway.DeleteVideoFile)
 	gateway.Use(fieldCheck, compositeTarget, requireGroupAnthropic)
 	{
 		// /v1/messages: auto-route based on group platform
@@ -428,6 +434,8 @@ func RegisterGatewayRoutes(
 	}
 	r.POST("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic, responsesHandler)
 	r.POST("/responses/*subpath", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic, guardResponsesSubpath(responsesHandler))
+	r.POST("/files", fileLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.OpenAIGateway.UploadVideoFile)
+	r.DELETE("/files/:file_id", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.OpenAIGateway.DeleteVideoFile)
 	r.POST("/alpha/search", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, requireGroupAnthropic, h.OpenAIGateway.AlphaSearch)
 	r.GET("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic, h.OpenAIGateway.ResponsesWebSocket)
 	r.GET("/models", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, modelsHandler)

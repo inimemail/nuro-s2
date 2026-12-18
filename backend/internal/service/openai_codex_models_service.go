@@ -930,12 +930,39 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 	return converted
 }
 
+// isClaudeCodexImageInputFallbackModel reports whether a mapped upstream model
+// name is an actual Claude model, rather than merely being routed through a
+// provider-qualified Anthropic-compatible endpoint. Account declarations and
+// synced metadata are checked before this fallback.
+func isClaudeCodexImageInputFallbackModel(modelID string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(modelID))
+	for {
+		previous := normalized
+		for _, prefix := range []string{"models/", "anthropic/", "claude/", "anthropic."} {
+			if strings.HasPrefix(normalized, prefix) {
+				normalized = normalized[len(prefix):]
+				break
+			}
+		}
+		for _, prefix := range bedrockCrossRegionPrefixes {
+			if strings.HasPrefix(normalized, prefix) {
+				normalized = normalized[len(prefix):]
+				break
+			}
+		}
+		if normalized == previous {
+			break
+		}
+	}
+	return strings.HasPrefix(normalized, "claude-")
+}
+
 func applyAccountImageInputCatalog(body []byte, endpoint string, account *Account) []byte {
 	u, err := url.Parse(endpoint)
 	official := err == nil && u.Scheme == "https" && u.User == nil &&
 		strings.EqualFold(u.Hostname(), "api.commandcode.ai") && (u.Port() == "" || u.Port() == "443")
 	var declared map[string]struct{}
-	if account != nil && (account.IsOpenAIApiKey() || account.Platform == PlatformCommandCode) {
+	if account != nil && (account.IsOpenAIApiKey() || account.Platform == PlatformCommandCode || account.Platform == PlatformAnthropic) {
 		raw, _ := json.Marshal(account.Extra["image_input_models"])
 		var values []string
 		if json.Unmarshal(raw, &values) == nil && len(values) > 0 && len(values) <= 64 {
@@ -948,7 +975,8 @@ func applyAccountImageInputCatalog(body []byte, endpoint string, account *Accoun
 			}
 		}
 	}
-	if !official && len(declared) == 0 {
+	claude := account != nil && account.Platform == PlatformAnthropic
+	if !official && !claude && len(declared) == 0 {
 		return body
 	}
 	var envelope map[string]json.RawMessage
@@ -968,6 +996,9 @@ func applyAccountImageInputCatalog(body []byte, endpoint string, account *Accoun
 		slug = strings.ToLower(strings.TrimSpace(slug))
 		_, explicit := declared[slug]
 		_, present := model["input_modalities"]
+		if claude && !present && isClaudeCodexImageInputFallbackModel(slug) {
+			explicit = true
+		}
 		if !explicit && (present || !official || strings.TrimPrefix(slug, "deepseek/") != "deepseek-v4.1-flash") {
 			continue
 		}

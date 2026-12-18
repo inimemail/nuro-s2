@@ -23,6 +23,18 @@ import "encoding/json"
 // events.
 func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 	switch e.Type {
+	case "response.refusal.delta", "response.refusal.done":
+		m := e.wireBase()
+		e.putItemID(m)
+		m["output_index"] = e.OutputIndex
+		m["content_index"] = e.ContentIndex
+		if e.Type == "response.refusal.done" {
+			m["refusal"] = e.Refusal
+		} else {
+			m["delta"] = e.Delta
+		}
+		return json.Marshal(m)
+
 	case "response.output_text.delta", "response.output_text.done":
 		m := e.wireBase()
 		e.putItemID(m)
@@ -40,7 +52,11 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		e.putItemID(m)
 		m["output_index"] = e.OutputIndex
 		m["content_index"] = e.ContentIndex
-		m["part"] = outputTextPartWire(e.Part)
+		if e.Part != nil && e.Part.Type == "refusal" {
+			m["part"] = map[string]any{"type": "refusal", "refusal": e.Part.Refusal}
+		} else {
+			m["part"] = outputTextPartWire(e.Part)
+		}
 		return json.Marshal(m)
 
 	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
@@ -211,6 +227,10 @@ func messageContentWire(parts []ResponsesContentPart) []map[string]any {
 		typ := p.Type
 		if typ == "" {
 			typ = "output_text"
+		}
+		if typ == "refusal" {
+			out = append(out, map[string]any{"type": typ, "refusal": p.Refusal})
+			continue
 		}
 		out = append(out, map[string]any{"type": typ, "text": p.Text})
 	}

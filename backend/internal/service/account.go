@@ -156,7 +156,8 @@ const (
 	OpenAIEndpointCapabilityGrokMediaGeneration OpenAIEndpointCapability = "grok_media_generation"
 	// Responses is used only for image-intent routing. It prevents a known
 	// Responses-incompatible API-key account from silently falling back to Chat.
-	OpenAIEndpointCapabilityResponses OpenAIEndpointCapability = "responses"
+	OpenAIEndpointCapabilityResponses      OpenAIEndpointCapability = "responses"
+	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2654,6 +2655,28 @@ func (a *Account) GetChatGPTAccountID() string {
 	return ""
 }
 
+func (a *Account) IsChatGPTAccountFedRAMP() bool {
+	if a == nil || !a.IsOpenAIOAuthLike() || a.Credentials == nil {
+		return false
+	}
+	v, ok := a.Credentials["chatgpt_account_is_fedramp"]
+	if !ok || v == nil {
+		return false
+	}
+	switch value := v.(type) {
+	case bool:
+		return value
+	case string:
+		parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+		return err == nil && parsed
+	case json.Number:
+		parsed, err := strconv.ParseBool(value.String())
+		return err == nil && parsed
+	default:
+		return false
+	}
+}
+
 func (a *Account) GetOpenAIDeviceID() string {
 	if !a.IsOpenAIOAuthLike() {
 		return ""
@@ -2706,6 +2729,8 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return a.Platform == PlatformOpenAI &&
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIAgentIdentity()
+	case OpenAIEndpointCapabilityCodexVideoRead:
+		return a.Platform == PlatformOpenAI && a.Type == AccountTypeOAuth && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !credentialFlagTruthy(a.Credentials["image_pool_mode"]) && strings.TrimSpace(a.GetCredential("base_url")) == ""
 	case OpenAIEndpointCapabilityResponses:
 		if !a.IsOpenAI() {
 			return false

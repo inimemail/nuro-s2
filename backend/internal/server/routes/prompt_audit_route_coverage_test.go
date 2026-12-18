@@ -58,6 +58,8 @@ func TestGatewayPostRoutesHavePromptAuditCoverageOrExplicitNoPromptReason(t *tes
 		"/web_search":                "native search query is not a model prompt audit event",
 		"/x_search":                  "native X search query is not a model prompt audit event",
 		"/systemone":                 "native TypeSafe evaluation payload is not a prompt audit event",
+		"/v1/files":                  "bounded multipart upload contains no model prompt; extracted frames are moderated during Responses",
+		"/files":                     "temporary media upload is owner-scoped and contains no model prompt",
 	}
 	var unclassified []string
 	for route := range actual {

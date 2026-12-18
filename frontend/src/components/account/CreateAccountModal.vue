@@ -3940,6 +3940,17 @@
         v-if="isOpenAIOAuthCreate"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
+        <div class="mb-4 rounded-lg border border-indigo-100 bg-indigo-50/60 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/20">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <label class="input-label mb-0">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
+              <p class="mt-1 text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('admin.accounts.openai.codexVideoReadBridgeDesc') }}</p>
+            </div>
+            <div class="w-full sm:w-52">
+              <Select v-model="codexVideoReadBridgeMode" data-testid="create-codex-video-read-bridge-select" :options="codexVideoReadBridgeModeOptions" />
+            </div>
+          </div>
+        </div>
         <div class="flex items-center justify-between">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.openai.codexCLIOnly') }}</label>
@@ -5387,6 +5398,13 @@ watch(openaiAPIKeyFirstTokenTimeoutStageConfig, (config) => {
 }, { deep: true, immediate: true })
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAllowClaudeCodeEnabled = ref(false)
+type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
+const codexVideoReadBridgeModeOptions = computed(() => [
+  { value: 'inherit' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeInherit') },
+  { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled') },
+  { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled') }
+])
 const codexFingerprintMode = ref<'off' | 'device' | 'session' | 'full'>('off')
 const codexRequestCompression = ref(false)
 const codexFingerprintModeOptions = [
@@ -6609,6 +6627,7 @@ const resetForm = () => {
   resetOpenAIAPIKeyFirstTokenTimeoutStages()
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAllowClaudeCodeEnabled.value = false
+  codexVideoReadBridgeMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicKiroEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -6668,6 +6687,12 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   }
 
   const extra: Record<string, unknown> = { ...(base || {}) }
+  delete extra.codex_video_read_bridge_enabled
+  if (isOpenAIOAuthCreate.value && codexVideoReadBridgeMode.value !== 'inherit') {
+    extra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled'
+  } else {
+    delete extra.codex_video_read_bridge
+  }
   if (isOpenAIOAuthCreate.value) {
     const firstTokenStage = openaiOAuthFirstTokenTimeoutStageConfig.value.stages[0]
     extra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value

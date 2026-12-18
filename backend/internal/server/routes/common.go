@@ -15,7 +15,12 @@ import (
 )
 
 // RegisterCommonRoutes 注册通用路由（健康检查、状态等）
-func RegisterCommonRoutes(r *gin.Engine, cfg *config.Config) {
+type VideoRuntime interface {
+	VideoSchemaReady() bool
+	VideoMetrics() string
+}
+
+func RegisterCommonRoutes(r *gin.Engine, cfg *config.Config, video ...VideoRuntime) {
 	// 健康检查
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -23,6 +28,10 @@ func RegisterCommonRoutes(r *gin.Engine, cfg *config.Config) {
 	r.GET("/readyz", func(c *gin.Context) {
 		if runtimeops.IsDraining() {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "draining"})
+			return
+		}
+		if len(video) > 0 && !video[0].VideoSchemaReady() {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "migration_pending"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
@@ -55,6 +64,9 @@ func RegisterCommonRoutes(r *gin.Engine, cfg *config.Config) {
 			memory.HeapAlloc,
 			time.Since(snapshot.StartedAt).Seconds(),
 		)
+		if len(video) > 0 {
+			body += video[0].VideoMetrics()
+		}
 		body += fmt.Sprintf("# TYPE sub2api_admission_claims_total counter\nsub2api_admission_claims_total %d\n", snapshot.AdmissionClaims)
 		body += fmt.Sprintf("# TYPE sub2api_admission_claim_errors_total counter\nsub2api_admission_claim_errors_total %d\n", snapshot.AdmissionErrors)
 		body += "# TYPE sub2api_admission_claim_duration_seconds histogram\n"

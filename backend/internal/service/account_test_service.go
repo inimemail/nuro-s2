@@ -484,7 +484,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 		}
 		apiURL = strings.TrimSuffix(normalizedBaseURL, "/") + "/v1/messages"
-		if account.Platform != PlatformCommandCode {
+		if account.Platform != PlatformCommandCode && !(account.Platform == PlatformAnthropic && strings.EqualFold(apiURL, "https://api.anthropic.com/v1/messages")) {
 			apiURL += "?beta=true"
 		}
 	} else {
@@ -498,10 +498,13 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	// Create Claude Code style payload (same for all account types)
+	officialKey := account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey && strings.EqualFold(apiURL, "https://api.anthropic.com/v1/messages")
 	payload, err := createTestPayload(testModelID)
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
+	}
+	if officialKey {
+		payload = map[string]any{"model": testModelID, "max_tokens": 64, "stream": true, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -518,8 +521,10 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	// Apply Claude Code client headers
-	for key, value := range claude.DefaultHeaders {
-		req.Header.Set(key, value)
+	if !officialKey {
+		for key, value := range claude.DefaultHeaders {
+			req.Header.Set(key, value)
+		}
 	}
 
 	// Set authentication header
@@ -527,7 +532,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	} else {
-		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		if !officialKey {
+			req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		}
 		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken)
 	}
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
@@ -832,6 +839,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Create OpenAI Responses API payload
 	payload := createOpenAITestPayload(testModelID, isOAuth)
+	if account.Platform == PlatformOpenAI && !isOAuth && isOfficialOpenAIModelsBaseURL(apiURL) {
+		delete(payload, "instructions")
+		payload["store"] = false
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event

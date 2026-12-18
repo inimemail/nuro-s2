@@ -1449,3 +1449,17 @@ func TestHandleSelectionExhausted(t *testing.T) {
 		require.Equal(t, FailoverContinue, action)
 	})
 }
+
+func TestUpgradeForceCacheBillingOnReturn(t *testing.T) {
+	for _, bound := range []bool{true, false} {
+		fs := NewFailoverState(3, bound)
+		fs.SetBoundAccountID(7)
+		if fs.ForceCacheBillingFor(8) {
+			t.Fatal("unexpected force before failover")
+		}
+		fs.ForceCacheBilling = true
+		if !fs.ForceCacheBillingFor(8) || fs.ForceCacheBillingFor(7) == bound || !fs.ForceCacheBillingFor(9) {
+			t.Fatal("billing depends on final serving account")
+		}
+	}
+}

@@ -1002,6 +1002,22 @@ func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *A
 // handle429 处理429限流错误
 // 解析响应头获取重置时间，标记账号为限流状态
 func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+	if account != nil && account.Platform == PlatformZhipu && account.IsCodingPlan() {
+		if until := parseZhipuQuotaResetTime(responseBody, time.Now()); until != nil {
+			var err error
+			if repo, ok := s.accountRepo.(interface {
+				SetRateLimitedIfLater(context.Context, int64, time.Time) error
+			}); ok {
+				err = repo.SetRateLimitedIfLater(ctx, account.ID, *until)
+			} else {
+				err = s.accountRepo.SetRateLimited(ctx, account.ID, *until)
+			}
+			if err == nil {
+				s.notifyAccountSchedulingBlocked(account, *until, "429")
+				return
+			}
+		}
+	}
 	if cnCodingPlanFrequency429(account, responseBody, time.Now()) {
 		s.apply429FallbackRateLimit(ctx, account, "cn_frequency_limit")
 		return

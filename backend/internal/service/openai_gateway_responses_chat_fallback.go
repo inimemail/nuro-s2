@@ -151,6 +151,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	if normalized, changed := NormalizeGLMOpenAIReasoningEffort(chatBody, upstreamModel); changed {
 		chatBody = normalized
 	}
+	reasoningEffort = extractOpenAIReasoningEffortFromBody(chatBody, upstreamModel, billingModel, originalModel)
 	chatBody, err = s.applyOpenAIFastPolicyToBody(ctx, account, upstreamModel, chatBody)
 	if err != nil {
 		writeGPT63RequestError(c, err)

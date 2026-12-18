@@ -45,7 +45,7 @@ func resolveCodexClientVersion(manualVersion, syncedVersion string) string {
 	if version := NormalizeCodexClientVersion(manualVersion); version != "" {
 		return version
 	}
-	if version := NormalizeCodexClientVersion(syncedVersion); version != "" {
+	if version := NormalizeCodexClientVersion(syncedVersion); version != "" && CompareVersions(version, codexCLIVersion) >= 0 {
 		return version
 	}
 	return codexCLIVersion
@@ -55,7 +55,7 @@ func resolveCodexClientVersionSource(manualVersion, syncedVersion string) string
 	if NormalizeCodexClientVersion(manualVersion) != "" {
 		return "manual"
 	}
-	if NormalizeCodexClientVersion(syncedVersion) != "" {
+	if v := NormalizeCodexClientVersion(syncedVersion); v != "" && CompareVersions(v, codexCLIVersion) >= 0 {
 		return "synced"
 	}
 	return "builtin"

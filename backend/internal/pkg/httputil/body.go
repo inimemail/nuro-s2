@@ -28,6 +28,16 @@ type preReadRequestBody struct {
 	data []byte
 }
 
+// PreReadBytes borrows the bounded, unconsumed middleware buffer for routing only.
+func PreReadBytes(req *http.Request) []byte {
+	if req != nil {
+		if b, ok := req.Body.(*preReadRequestBody); ok && b.Len() == len(b.data) {
+			return b.data
+		}
+	}
+	return nil
+}
+
 func (b *preReadRequestBody) Close() error { return nil }
 
 // RestorePreReadRequestBody lets gateway handlers consume the bounded request

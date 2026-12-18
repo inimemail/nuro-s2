@@ -1027,17 +1027,15 @@ func chatMessageToResponsesOutput(message ChatMessage, customTools map[string]bo
 	}
 
 	text := chatMessageContentText(message.Content)
-	if text != "" || (len(message.ToolCalls) == 0 && message.reasoningText() == "") {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "message",
-			ID:   generateItemID(),
-			Role: "assistant",
-			Content: []ResponsesContentPart{{
-				Type: "output_text",
-				Text: text,
-			}},
-			Status: "completed",
-		})
+	var content []ResponsesContentPart
+	if text != "" || (message.Refusal == "" && len(message.ToolCalls) == 0 && message.reasoningText() == "") {
+		content = append(content, ResponsesContentPart{Type: "output_text", Text: text})
+	}
+	if message.Refusal != "" {
+		content = append(content, ResponsesContentPart{Type: "refusal", Refusal: message.Refusal})
+	}
+	if len(content) > 0 {
+		outputs = append(outputs, ResponsesOutput{Type: "message", ID: generateItemID(), Role: "assistant", Content: content, Status: "completed"})
 	}
 
 	for _, toolCall := range message.ToolCalls {
@@ -1179,8 +1177,11 @@ type ChatCompletionsToResponsesStreamState struct {
 	MessageIndex  int
 	TextPartOpen  bool
 
-	Text      strings.Builder
-	Reasoning strings.Builder
+	Text          strings.Builder
+	Reasoning     strings.Builder
+	Refusal       strings.Builder
+	RefusalItemID string
+	RefusalIndex  int
 
 	ToolCalls          map[int]*ChatToolCall
 	ToolItemIDs        map[int]string
@@ -1294,6 +1295,29 @@ func ChatCompletionsChunkToResponsesEvents(
 				ItemID:       state.MessageItemID,
 			}))
 		}
+		if refusal := choice.Delta.Refusal; refusal != nil && *refusal != "" {
+			events = append(events, closeChatReasoningItem(state)...)
+			if state.RefusalItemID == "" {
+				state.RefusalItemID = generateItemID()
+				state.RefusalIndex = state.allocOutputIndex()
+				item := state.refusalItem("in_progress")
+				item.Content = nil
+				events = append(events,
+					chatToResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+						OutputIndex: state.RefusalIndex, Item: &item,
+					}),
+					chatToResponsesEvent(state, "response.content_part.added", &ResponsesStreamEvent{
+						OutputIndex: state.RefusalIndex, ItemID: state.RefusalItemID,
+						Part: &ResponsesContentPart{Type: "refusal"},
+					}),
+				)
+			}
+			_, _ = state.Refusal.WriteString(*refusal)
+			events = append(events, chatToResponsesEvent(state, "response.refusal.delta", &ResponsesStreamEvent{
+				OutputIndex: state.RefusalIndex, ItemID: state.RefusalItemID, Delta: *refusal,
+			}))
+		}
+
 		for _, toolCall := range choice.Delta.ToolCalls {
 			if state.toolRoutingErr != nil {
 				break
@@ -1423,6 +1447,21 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 			},
 		}))
 	}
+	if state.RefusalItemID != "" {
+		item := state.refusalItem("completed")
+		events = append(events,
+			chatToResponsesEvent(state, "response.refusal.done", &ResponsesStreamEvent{
+				OutputIndex: state.RefusalIndex, ItemID: item.ID, Refusal: state.Refusal.String(),
+			}),
+			chatToResponsesEvent(state, "response.content_part.done", &ResponsesStreamEvent{
+				OutputIndex: state.RefusalIndex, ItemID: item.ID, Part: &item.Content[0],
+			}),
+			chatToResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+				OutputIndex: state.RefusalIndex, Item: &item,
+			}),
+		)
+	}
+
 	events = append(events, closeChatToolItems(state)...)
 
 	status := "completed"
@@ -1672,10 +1711,30 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 	return events
 }
 
+func (state *ChatCompletionsToResponsesStreamState) refusalItem(status string) ResponsesOutput {
+	return ResponsesOutput{
+		Type:    "message",
+		ID:      state.RefusalItemID,
+		Role:    "assistant",
+		Status:  status,
+		Content: []ResponsesContentPart{{Type: "refusal", Refusal: state.Refusal.String()}},
+	}
+}
+
 func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
-	var outputs []ResponsesOutput
+	// The first delta assigns output_index. Later deltas can interleave
+	// tool calls, text and refusals in any order.
+	outputs := make([]ResponsesOutput, state.nextOutputIndex)
+	put := func(index int, item ResponsesOutput) {
+		if index >= 0 && index < state.nextOutputIndex {
+			outputs[index] = item
+			return
+		}
+		// Empty responses and directly constructed states have no deltas.
+		outputs = append(outputs, item)
+	}
 	if state.Reasoning.Len() > 0 {
-		outputs = append(outputs, ResponsesOutput{
+		put(state.ReasoningIndex, ResponsesOutput{
 			Type: "reasoning",
 			ID:   nonEmpty(state.ReasoningItemID, generateItemID()),
 			Summary: []ResponsesSummary{{
@@ -1684,8 +1743,8 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			}},
 		})
 	}
-	if state.MessageItemID != "" || (len(state.ToolCalls) == 0 && state.Reasoning.Len() == 0) {
-		outputs = append(outputs, ResponsesOutput{
+	if state.MessageItemID != "" || (state.RefusalItemID == "" && len(state.ToolCalls) == 0 && state.Reasoning.Len() == 0) {
+		put(state.MessageIndex, ResponsesOutput{
 			Type: "message",
 			ID:   nonEmpty(state.MessageItemID, generateItemID()),
 			Role: "assistant",
@@ -1696,6 +1755,10 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			Status: "completed",
 		})
 	}
+	if state.RefusalItemID != "" {
+		put(state.RefusalIndex, state.refusalItem("completed"))
+	}
+
 	for _, i := range sortedChatToolCallIndexes(state.ToolCalls) {
 		toolCall, ok := state.ToolCalls[i]
 		if !ok || toolCall == nil {
@@ -1706,18 +1769,18 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			arguments = "{}"
 		}
 		if state.toolIsCustom[i] {
-			outputs = append(outputs, ResponsesOutput{Type: "custom_tool_call", ID: nonEmpty(state.ToolItemIDs[i], generateItemID()), CallID: toolCall.ID, Name: toolCall.Function.Name, Input: extractCustomToolCallInput(arguments), Status: "completed"})
+			put(state.ToolOutputIndex[i], ResponsesOutput{Type: "custom_tool_call", ID: nonEmpty(state.ToolItemIDs[i], generateItemID()), CallID: toolCall.ID, Name: toolCall.Function.Name, Input: extractCustomToolCallInput(arguments), Status: "completed"})
 			continue
 		}
 		if state.toolIsToolSearch[i] {
-			outputs = append(outputs, ResponsesOutput{Type: "tool_search_call", ID: nonEmpty(state.ToolItemIDs[i], generateItemID()), CallID: toolCall.ID, Arguments: arguments, Status: "completed"})
+			put(state.ToolOutputIndex[i], ResponsesOutput{Type: "tool_search_call", ID: nonEmpty(state.ToolItemIDs[i], generateItemID()), CallID: toolCall.ID, Arguments: arguments, Status: "completed"})
 			continue
 		}
 		name, namespace := toolCall.Function.Name, ""
 		if ns, ok := state.toolNamespace[i]; ok {
 			name, namespace = ns.Name, ns.Namespace
 		}
-		outputs = append(outputs, ResponsesOutput{
+		put(state.ToolOutputIndex[i], ResponsesOutput{
 			Type:      "function_call",
 			ID:        nonEmpty(state.ToolItemIDs[i], generateItemID()),
 			CallID:    toolCall.ID,

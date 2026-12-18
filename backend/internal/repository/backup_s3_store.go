@@ -57,6 +57,16 @@ func NewS3BackupStoreFactory() service.BackupObjectStoreFactory {
 }
 
 func (s *S3BackupStore) Upload(ctx context.Context, key string, body io.Reader, contentType string) (int64, error) {
+	// The video path already owns a bounded, seekable buffer. Preserve it for
+	// SDK retries without allocating a second copy of a 32 MiB upload.
+	if buf, ok := body.(*bytes.Reader); ok && contentType == "video/mp4" {
+		size := int64(buf.Len())
+		_, err := s.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, ContentLength: &size, Body: buf, ContentType: &contentType})
+		if err != nil {
+			return 0, fmt.Errorf("S3 PutObject: %w", err)
+		}
+		return size, nil
+	}
 	// 读取全部内容以获取大小（S3 PutObject 需要知道内容长度）
 	// 注意：阿里云 OSS 不兼容 s3manager 分片上传的签名方式，因此使用 PutObject
 	data, err := io.ReadAll(body)

@@ -78,11 +78,11 @@
             <span
               v-if="row.upstream_model_mismatch != null"
               class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset"
-              :class="row.upstream_model_mismatch
+              :class="auditMismatch(row)
                 ? 'bg-rose-50 text-rose-700 ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30'
                 : 'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30'"
             >
-              {{ row.upstream_model_mismatch ? t('admin.usage.mismatch') : t('admin.usage.match') }}
+              {{ auditMismatch(row) ? t('admin.usage.mismatch') : t('admin.usage.match') }}
             </span>
             <span v-else class="text-gray-400 dark:text-gray-500">{{ t('admin.usage.auditUnavailable') }}</span>
           </div>
@@ -462,6 +462,23 @@
 </template>
 
 <script setup lang="ts">
+const GEMINI_THINKING_TIER_SUFFIX = /-(minimal|low|medium|high|xhigh|max|tiered)$/
+
+const normalizeAuditModelName = (model: string): string => model.trim().toLowerCase().replace(/^models\//, '')
+
+// Antigravity reports the base Gemini model (gemini-4-neon) for tier IDs such as
+// gemini-4-neon-high. The backend no longer flags this pair; this keeps rows recorded
+// before that fix classified as a variant rather than a different model.
+const isGeminiThinkingTierBaseResponse = (sent: string, response: string): boolean => {
+  const sentName = normalizeAuditModelName(sent)
+  if (!sentName.startsWith('gemini-') || !GEMINI_THINKING_TIER_SUFFIX.test(sentName)) return false
+  const base = sentName.replace(GEMINI_THINKING_TIER_SUFFIX, '')
+  return base !== 'gemini' && base === normalizeAuditModelName(response)
+}
+
+const auditMismatch = (row: { upstream_model_mismatch?: boolean | null, model?: string, upstream_model?: string | null, upstream_response_model?: string | null }) =>
+  row.upstream_model_mismatch && !isGeminiThinkingTierBaseResponse(row.upstream_model || row.model || '', row.upstream_response_model || '')
+
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDateTime, formatReasoningEffort } from '@/utils/format'

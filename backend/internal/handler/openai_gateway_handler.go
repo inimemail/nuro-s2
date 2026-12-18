@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -399,7 +400,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
-	if h.tryOpenAIEdgeIngressProxy(c) {
+	// Reuse the bounded body already inspected by gateway middleware. Keep the
+	// original Edge path for all other requests and its authenticated fallback.
+	staged := pkghttputil.PreReadBytes(c.Request)
+	videoFileID, matchedVideo, _ := openaivideo.Reference(staged)
+	videoIntent := matchedVideo && openaivideo.IsStagedFileID(videoFileID)
+	if !videoIntent && h.tryOpenAIEdgeIngressProxy(c) {
 		return
 	}
 	compactStartedAt := time.Now()
@@ -539,6 +545,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	video, videoHandled := h.prepareResponsesVideoRead(c, reqLog, apiKey, subject, body, reqModel, isOpenAIRemoteCompactPath(c), nativeCompactionV2, requestPlatform)
+	videoRead := video != nil
+	if videoRead {
+		defer func() { video.release() }()
+	}
+	if videoHandled {
+		return
+	}
+	if videoRead && healthProbe {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read is not supported on health probes")
+		return
+	}
 	// The body passed JSON validation. The Codex normalizers preserve validity.
 	routingModel := service.AdditionalProviderRoutingModel(c.Request.Context(), requestPlatform, reqModel)
 	imageIntent := service.IsExplicitImageGenerationIntentForValidJSON("/v1/responses", reqModel, body)
@@ -641,7 +659,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			forwardBodyForResponses = newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 		}
 	}
-	if !isOpenAIRemoteCompactPath(c) && !imageIntent {
+	if !videoRead && !isOpenAIRemoteCompactPath(c) && !imageIntent {
 		// Forward keeps HTTP ingress on SSE even when the account enables WS.
 		requestCtx = service.WithOpenAIStreamExperienceRequest(requestCtx, forwardBodyForResponses(channelMapping.Mapped, channelMapping.MappedModel), service.OpenAIUpstreamTransportHTTPSSE)
 		c.Request = c.Request.WithContext(requestCtx)
@@ -728,9 +746,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-	if (imageIntent || nativeCompactionV2 || requireCompact) && requestPlatform == service.PlatformOpenAI {
+	requiredTransport := service.OpenAIUpstreamTransportAny
+	if videoRead {
+		requiredCapability = service.OpenAIEndpointCapabilityCodexVideoRead
+		requiredTransport = service.OpenAIUpstreamTransportHTTPSSE
+	}
+	if !videoRead && (imageIntent || nativeCompactionV2 || requireCompact) && requestPlatform == service.PlatformOpenAI {
 		requiredCapability = service.OpenAIEndpointCapabilityResponses
 	}
+	videoSkippedIncompatible := false
+	videoSkippedBridgeDisabled := false
+	videoSparkModel := ""
 	for {
 		excludedAccountIDs := mergeOpenAIAccountExclusions(failedAccountIDs, capacitySkippedIDs)
 		// Select account supporting the requested model
@@ -750,7 +776,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				sessionHash,
 				routingModel,
 				excludedAccountIDs,
-				service.OpenAIUpstreamTransportAny,
+				requiredTransport,
 				requiredCapability,
 				requireCompact,
 				requestPlatform,
@@ -782,7 +808,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					sameAccountRetryAccountID,
 					routingModel,
 					excludedAccountIDs,
-					service.OpenAIUpstreamTransportAny,
+					requiredTransport,
 					requiredCapability,
 					requireCompact,
 					requestPlatform,
@@ -796,7 +822,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					sessionHash,
 					routingModel,
 					excludedAccountIDs,
-					service.OpenAIUpstreamTransportAny,
+					requiredTransport,
 					requiredCapability,
 					requireCompact,
 					requestPlatform,
@@ -823,6 +849,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if videoRead && videoSkippedIncompatible && lastFailoverErr == nil {
+				if videoSparkModel != "" && !videoSkippedBridgeDisabled {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("model %s does not support video_read", videoSparkModel), streamStarted)
+				} else {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+				}
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -848,6 +883,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if videoRead && videoSkippedIncompatible && lastFailoverErr == nil {
+				if videoSparkModel != "" && !videoSkippedBridgeDisabled {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("model %s does not support video_read", videoSparkModel), streamStarted)
+				} else {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+				}
+				return
+			}
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -868,6 +912,27 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if videoRead {
+			enabled := h.gatewayService.IsCodexVideoReadBridgeEnabled(requestCtx, account, apiKey)
+			var unsupported bool
+			if enabled {
+				videoSparkModel, unsupported = h.gatewayService.CodexVideoReadModelUnsupported(requestCtx, apiKey.GroupID, account, routingModel)
+			}
+			if !enabled || unsupported {
+				videoSkippedIncompatible = true
+				videoSkippedBridgeDisabled = videoSkippedBridgeDisabled || !enabled
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+				}
+				if sameAccountRetryAccountID > 0 && sameAccountRetryAccount != nil && sameAccountRetryErr != nil {
+					if !settleFailover(sameAccountRetryAccount, sameAccountRetryErr) {
+						return
+					}
+				}
+				failedAccountIDs[account.ID] = struct{}{}
+				continue
+			}
+		}
 		sessionHash = h.gatewayService.NormalizeOpenAIPromptCacheBoostAffinitySessionHash(sessionHash, account)
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
@@ -897,6 +962,23 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		accountReleaseFunc := slotResult.ReleaseFunc
+		if videoRead && video.data == nil {
+			data, release, readErr := video.store.ReadShared(requestCtx, video.owner, video.id)
+			if readErr != nil || data == nil {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				if errors.Is(readErr, openaivideo.ErrQuota) {
+					h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Concurrent video read limit reached")
+				} else if readErr != nil {
+					h.errorResponse(c, 503, "server_error", "Temporary video storage unavailable")
+				} else {
+					h.errorResponse(c, 404, "invalid_request_error", "Video file not found")
+				}
+				return
+			}
+			video.data, video.release = data, release
+		}
 		sameAccountRetryAccountID = 0
 		sameAccountRetryAccount = nil
 		sameAccountRetryErr = nil
@@ -914,6 +996,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 			}()
 			forwardCtx := sharedRaceResponseHeaderContext(requestCtx, sameAccountRetryStartedAt)
+			if videoRead {
+				forwardCtx = video.forwardContext(forwardCtx)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, forwardBody)
 		}()
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -924,6 +1009,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 		recordSuccessfulOpenAIOpsTTFT(c, result, err)
+		videoNeutral := videoRead && err != nil && videoReadAccountNeutral(requestCtx, err)
 		if err != nil {
 			if shouldSettleOpenAIForwardResultAfterError(c, writerSizeBeforeForward, result) {
 				reqLog.Warn("openai.forward_partial_result",
@@ -1032,7 +1118,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					continue
 				}
-				if !healthProbe && service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
+				if !videoNeutral && !healthProbe && service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1074,7 +1160,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			var neutralOutcome bool
 			successfulOutcome, neutralOutcome = classifyOpenAIResponsesForwardResultWithError(result, err)
-			if !successfulOutcome && service.GetOpsCyberPolicy(c) != nil {
+			if !successfulOutcome && (videoNeutral || service.GetOpsCyberPolicy(c) != nil) {
 				neutralOutcome = true
 			}
 			if !successfulOutcome {
@@ -1091,7 +1177,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 			}
-			if !successfulOutcome && !openAIEdgeUsageIsBillable(result.Usage) && service.GetOpsCyberPolicy(c) == nil {
+			if !successfulOutcome && !openAIResponsesHasUsage(result) && service.GetOpsCyberPolicy(c) == nil {
 				reqLog.Debug("openai.request_completed_without_billable_usage",
 					zap.Int64("account_id", account.ID),
 					zap.String("terminal_event_type", result.TerminalEventType),
@@ -1107,8 +1193,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return
 		}
-		service.ApplyObservedOpenAIServiceTierForAccount(account, c, result)
-		if !healthProbe && successfulOutcome {
+		if videoRead && result != nil && len(result.TurnUsages) > 0 {
+			// The final billed turn can omit its tier. Never inherit an earlier turn's observation.
+			tier := result.TurnUsages[len(result.TurnUsages)-1].BillingServiceTier
+			result.ServiceTier = nil
+			if tier != "" {
+				result.ServiceTier = &tier
+			}
+		} else {
+			service.ApplyObservedOpenAIServiceTierForAccount(account, c, result)
+		}
+		if !videoRead && !healthProbe && successfulOutcome {
 			h.recordOpenAIHealthProbeRecentSuccess(apiKey.ID, requestPlatform, reqModel)
 		}
 		if successfulOutcome && !healthProbe && sessionHash != "" && apiKey.Group != nil &&
@@ -1222,11 +1317,17 @@ func recordSuccessfulOpenAIOpsTTFT(c *gin.Context, result *service.OpenAIForward
 	}
 }
 
+// Video turns are recorded only after the provider reports billable usage.
+// A partial turn can report image input details without an input token total.
+func openAIResponsesHasUsage(result *service.OpenAIForwardResult) bool {
+	return result != nil && (openAIEdgeUsageIsBillable(result.Usage) || len(result.TurnUsages) > 0)
+}
+
 func shouldSettleOpenAIForwardResultAfterError(c *gin.Context, writerSizeBeforeForward int, result *service.OpenAIForwardResult) bool {
 	if result == nil {
 		return false
 	}
-	if result.ClientDisconnect || result.ImageCount > 0 || openAIEdgeUsageIsBillable(result.Usage) {
+	if result.ClientDisconnect || result.ImageCount > 0 || openAIResponsesHasUsage(result) {
 		return true
 	}
 	if service.OpenAIRequestHasPlaceholderCoordinator(c) && service.OpenAIRequestAllowsFailover(c, writerSizeBeforeForward) {

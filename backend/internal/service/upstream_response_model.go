@@ -292,12 +292,30 @@ func upstreamSentModel(requestedModel, upstreamModel string) string {
 	return strings.TrimSpace(requestedModel)
 }
 
+// isGeminiThinkingTierBaseResponse reports whether responseModel is exactly
+// the base model of the Gemini thinking-tier variant sentModel. Only the
+// direction "sent tier variant -> reported base" is accepted: a different
+// tier (gemini-4-neon-high -> gemini-4-neon-low), a different family, or a
+// suffixed response for a bare request still count as mismatches.
+func isGeminiThinkingTierBaseResponse(sentModel, responseModel string) bool {
+	sent := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sentModel)), "models/")
+	if !strings.HasPrefix(sent, "gemini-") {
+		return false
+	}
+	base, ok := trimGeminiThinkingTierSuffix(sent)
+	if !ok || base == "gemini" {
+		return false
+	}
+	response := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(responseModel)), "models/")
+	return response == base
+}
+
 func upstreamModelMismatch(sentModel, responseModel string) *bool {
 	responseModel = strings.TrimSpace(responseModel)
 	if responseModel == "" {
 		return nil
 	}
-	mismatch := strings.TrimSpace(sentModel) == "" || !strings.EqualFold(strings.TrimSpace(sentModel), responseModel)
+	mismatch := !strings.EqualFold(strings.TrimSpace(sentModel), responseModel) && !isGeminiThinkingTierBaseResponse(sentModel, responseModel)
 	return &mismatch
 }
 

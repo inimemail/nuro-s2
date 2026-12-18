@@ -18,6 +18,18 @@ describe('ccswitchImport utils', () => {
     usageScript: 'return true'
   }
 
+  it.each([
+    ['claude', 'claude', ''],
+    ['gemini', 'gemini', ''],
+    ['codex-http', 'codex', '/v1']
+  ] as const)('imports Composite for %s', (clientType, app, suffix) => {
+    const params = paramsFromDeeplink(buildCcSwitchImportDeeplink({
+      ...baseInput, platform: 'composite', clientType
+    }))
+    expect(params.get('app')).toBe(app)
+    expect(params.get('endpoint')).toBe(baseInput.baseUrl + suffix)
+  })
+
   it('uses the current Codex import model', () => {
     expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe('gpt-6.1-sol')
   })

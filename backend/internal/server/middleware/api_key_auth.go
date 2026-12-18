@@ -180,7 +180,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// Usage, billing observation, and async image task reads only require
 		// authentication; they do not initiate new billable upstream work.
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || isSeedanceTaskManagement(c.Request.Method, c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || isSeedanceTaskManagement(c.Request.Method, c.Request.URL.Path) || isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
 		var subscription *service.UserSubscription
 		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
@@ -308,12 +308,27 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 	}
 	path := strings.TrimRight(c.Request.URL.Path, "/")
 	for _, root := range []string{
+		"/v1/files",
+		"/openai/v1/files",
+		"/files",
 		"/v1/responses",
 		"/openai/v1/responses",
 		"/responses",
 		"/backend-api/codex/responses",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isStagedFileDelete(method, path string) bool {
+	if method != http.MethodDelete {
+		return false
+	}
+	for _, root := range []string{"/v1/files/", "/openai/v1/files/", "/files/"} {
+		if id, ok := strings.CutPrefix(path, root); ok && id != "" && !strings.Contains(id, "/") {
 			return true
 		}
 	}

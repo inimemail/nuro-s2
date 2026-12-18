@@ -264,6 +264,12 @@ gateway:
   # 默认 false：保持纯文本 Codex 请求不被改写；客户端显式提供 image_generation tool 时，
   # 仍会在分组允许图片生成的情况下正常转发。
   codex_image_generation_bridge_enabled: false
+  # Additional seconds to finish in-flight, non-streaming Anthropic calls
+  # after a client disconnects. 0 disables the grace period. Maximum 120.
+  non_stream_client_disconnect_timeout: 0
+  # Private S3 and a common VIDEO_OWNER_HMAC_KEY are required on every Go
+  # replica. See deploy/video-read.md. No load balancer affinity is needed.
+  codex_video_read_bridge_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #

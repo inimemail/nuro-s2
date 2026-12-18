@@ -188,20 +188,12 @@ func wrapReleaseOnDone(ctx context.Context, releaseFunc func()) func() {
 		return nil
 	}
 	var once sync.Once
-	var stop func() bool
-
-	release := func() {
-		once.Do(func() {
-			if stop != nil {
-				_ = stop()
-			}
-			releaseFunc()
-		})
+	release := func() { once.Do(releaseFunc) }
+	stop := context.AfterFunc(ctx, release)
+	return func() {
+		stop()
+		release()
 	}
-
-	stop = context.AfterFunc(ctx, release)
-
-	return release
 }
 
 // IncrementWaitCount increments the wait count for a user

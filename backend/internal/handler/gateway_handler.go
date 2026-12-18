@@ -322,7 +322,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		waitCounted = false
 	}
 	// 在请求结束或 Context 取消时确保释放槽位，避免客户端断开造成泄漏
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	slotGuard, slotCtx, finishSlots := h.nonStreamSlotContext(c.Request.Context(), reqStream)
+	defer finishSlots()
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -417,6 +419,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	if platform == service.PlatformGemini {
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 
 		// 单账号检查按请求惰性执行，仅在重试分类需要时查询一次。
 		// 避免单账号分组收到 503 (MODEL_CAPACITY_EXHAUSTED) 时设 29s 限流，导致后续请求连续快速失败。
@@ -706,7 +709,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					IPAddress:           clientIP,
 					SessionID:           sessionID,
 					RequestPayloadHash:  requestPayloadHash,
-					ForceCacheBilling:   fs.ForceCacheBilling,
+					ForceCacheBilling:   fs.ForceCacheBillingFor(account.ID),
 					SkipAccountLastUsed: !successfulOutcome,
 					APIKeyService:       h.apiKeyService,
 					ChannelUsageFields:  channelMapping.ToUsageFields(reqModel, result.UpstreamModel),
@@ -739,6 +742,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 		retryWithFallback := false
 
 		for {
@@ -906,7 +910,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			// 账号槽位/等待计数需要在超时或断开时安全回收
-			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+			accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 			fs.clearPendingSameAccountRetry()
 
 			// ===== 用户消息串行队列 START =====
@@ -977,7 +981,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if fs.ForceCacheBillingFor(account.ID) {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
@@ -986,7 +990,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, body, hasBoundSession)
 			} else {
-				result, err = h.gatewayService.Forward(requestCtx, c, account, parsedReq)
+				func() {
+					forwardCtx, finishDrain := slotGuard.ForwardContext(requestCtx, account)
+					defer finishDrain()
+					result, err = h.gatewayService.Forward(forwardCtx, c, account, parsedReq)
+				}()
 			}
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
@@ -1013,7 +1021,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				recordParsedRequest.Body = append([]byte(nil), parsedReq.Body...)
 				recordBody := append([]byte(nil), body...)
 				recordForwardErr := err
-				recordForceCacheBilling := fs.ForceCacheBilling
+				recordForceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				recordChannelUsageFields := channelMapping.ToUsageFields(reqModel, forwardResult.UpstreamModel)
 				recordUserID := subject.UserID
 				recordAPIKeyID := currentAPIKey.ID

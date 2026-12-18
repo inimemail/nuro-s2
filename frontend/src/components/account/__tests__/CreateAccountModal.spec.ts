@@ -311,6 +311,26 @@ describe('CreateAccountModal', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty('anthropic_apikey_auth_scheme')
   })
 
+  it('keeps the video bridge override out of API key credentials after switching from OAuth', async () => {
+    const wrapper = mountModal()
+    await wrapper.findAll('button').find(button => button.text().trim() === 'OpenAI')!.trigger('click')
+    await flushPromises()
+    const selector = '[data-testid="create-codex-video-read-bridge-select"]'
+    expect((wrapper.get(selector).element as HTMLSelectElement).value).toBe('inherit')
+    await wrapper.get(selector).setValue('enabled')
+    await wrapper.findAll('button').find(button => button.text().includes('API Key'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await wrapper.get('input[data-tour="account-form-name"]').setValue('OpenAI Key')
+    await wrapper.get('input[placeholder="sk-proj-..."]').setValue('sk-test')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0]?.[0]
+    expect(payload?.extra ?? {}).not.toHaveProperty('codex_video_read_bridge')
+    expect(payload?.credentials).not.toHaveProperty('codex_video_read_bridge')
+  })
+
   it('submits cache creation optimization for a non-pool OpenAI API Key account', async () => {
     const wrapper = mountModal()
 

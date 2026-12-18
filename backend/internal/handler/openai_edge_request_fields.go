@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestfields"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -67,6 +69,18 @@ func (h *OpenAIGatewayHandler) ValidateOpenAIEdgePrepareFields(c *gin.Context) {
 		middleware.MarkIngressRejected(c, "conflicting_request_fields")
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Request contains duplicate or ambiguous fields"})
 		return
+	}
+	// HAProxy may send Responses directly to Edge. Return the existing Go
+	// fallback before account selection, including for invalid streaming
+	// references that the authenticated Responses handler must reject.
+	if bytes.Contains(clientBody, []byte("input_video_reference")) || bytes.Contains(clientBody, []byte(`\u00`)) {
+		if id, matched, _ := openaivideo.Reference(clientBody); matched && openaivideo.IsStagedFileID(id) &&
+			gjson.GetBytes(body, "method").String() == http.MethodPost &&
+			normalizeOpenAIEdgePath(gjson.GetBytes(body, "path").String()) == EndpointResponses {
+			prepare := service.OpenAIEdgePrepareRequest{EdgeRequestID: gjson.GetBytes(body, "edge_request_id").String()}
+			c.AbortWithStatusJSON(http.StatusOK, openAIEdgeFallbackPlan(prepare, "video_read_requires_go", h.openAIEdgeConfig(), h.openAIEdgeLowLatencyMode()))
+			return
+		}
 	}
 	httputil.RestorePreReadRequestBody(req, body)
 	c.Next()

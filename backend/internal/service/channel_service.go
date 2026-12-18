@@ -755,7 +755,33 @@ func formatMaxTokens(max *int) string {
 // --- CRUD ---
 
 // Create 创建渠道
+func validateChannelVideoConfig(features map[string]any) error {
+	value, exists := features[CodexVideoReadBridgeExtraKey]
+	if !exists || value == nil {
+		return nil
+	}
+	// Keep legacy booleans readable, but never allow a platform map to turn
+	// the OpenAI-only feature on for an unrelated provider.
+	if _, ok := value.(bool); ok {
+		return nil
+	}
+	if m, ok := value.(map[string]any); ok {
+		if len(m) == 0 {
+			return nil
+		}
+		if _, valid := m[PlatformOpenAI].(bool); valid && len(m) == 1 {
+			return nil
+		}
+	}
+	return infraerrors.BadRequest("INVALID_VIDEO_READ_CONFIG", "video_read only accepts an OpenAI boolean override")
+}
+
 func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) (*Channel, error) {
+	if input != nil {
+		if err := validateChannelVideoConfig(input.FeaturesConfig); err != nil {
+			return nil, err
+		}
+	}
 	exists, err := s.repo.ExistsByName(ctx, input.Name)
 	if err != nil {
 		return nil, fmt.Errorf("check channel exists: %w", err)
@@ -894,6 +920,9 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 		channel.BillingModelSource = input.BillingModelSource
 	}
 	if input.FeaturesConfig != nil {
+		if err := validateChannelVideoConfig(input.FeaturesConfig); err != nil {
+			return err
+		}
 		channel.FeaturesConfig = mergeWebSearchEmulationDimensions(channel.FeaturesConfig, input.FeaturesConfig)
 	}
 	if input.ApplyPricingToAccountStats != nil {

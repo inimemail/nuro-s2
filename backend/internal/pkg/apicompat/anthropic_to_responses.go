@@ -24,6 +24,22 @@ func AnthropicToResponsesForChatCompletions(req *AnthropicRequest) (*ResponsesRe
 }
 
 func AnthropicToResponsesForChatCompletionsWithMinOutputTokens(req *AnthropicRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	if req != nil && len(req.Tools) > 0 {
+		filtered := *req
+		filtered.Tools = nil
+		for _, t := range req.Tools {
+			switch t.Type {
+			case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+				"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+				"advisor_20260301",
+				"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
+				continue
+			}
+
+			filtered.Tools = append(filtered.Tools, t)
+		}
+		req = &filtered
+	}
 	return anthropicToResponses(req, true, minOutputTokens)
 }
 

@@ -167,7 +167,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.concurrencyHelper.DecrementWaitCount(c.Request.Context(), subject.UserID)
 		waitCounted = false
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	slotGuard, slotCtx, finishSlots := h.nonStreamSlotContext(c.Request.Context(), reqStream)
+	defer finishSlots()
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -310,7 +312,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 		fs.clearPendingSameAccountRetry()
 
 		// 5. Forward request
@@ -342,7 +344,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
 		} else {
-			result, err = h.gatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
+			func() {
+				forwardCtx, finishDrain := slotGuard.ForwardContext(requestCtx, account)
+				defer finishDrain()
+				result, err = h.gatewayService.ForwardAsResponses(forwardCtx, c, account, forwardBody, parsedReq)
+			}()
 		}
 
 		if service.IsAntigravityCommittedNoContent(err) {

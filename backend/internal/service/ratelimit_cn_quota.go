@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -79,6 +80,9 @@ func cnCodingPlanFrequency429(account *Account, body []byte, now time.Time) bool
 			break
 		}
 	}
+	if account.Platform == PlatformKimi && (strings.Contains(text, "engine_overloaded_error") || strings.Contains(text, "engine is currently overloaded")) {
+		frequency = true
+	}
 	if !frequency {
 		return false
 	}
@@ -100,4 +104,32 @@ func cnCodingPlanFrequency429(account *Account, body []byte, now time.Time) bool
 		}
 	}
 	return true
+}
+
+var zhipuQuotaResetPattern = regexp.MustCompile(`将在\s*(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s*重置`)
+
+// zhipuQuotaResetLocation 是智谱文案时间的时区：北京时间且不带偏移。
+// 用固定 +08:00 而非 Asia/Shanghai，避免依赖运行环境的 tzdata。
+var zhipuQuotaResetLocation = time.FixedZone("UTC+8", 8*60*60)
+
+// zhipuQuotaResetMaxAhead 是可信重置时刻的上限（月度窗口 + 余量），
+// 超出视为异常文案，回退到快照冷却。
+const zhipuQuotaResetMaxAhead = 35 * 24 * time.Hour
+
+// parseZhipuQuotaResetTime 从智谱 429 响应（JSON error.message 或纯文本）中解析
+// 上游声明的额度重置时刻；仅返回 (now, now+zhipuQuotaResetMaxAhead] 内的时间。
+func parseZhipuQuotaResetTime(responseBody []byte, now time.Time) *time.Time {
+	msg := extractUpstreamErrorMessage(responseBody)
+	if strings.TrimSpace(msg) == "" {
+		msg = string(responseBody)
+	}
+	m := zhipuQuotaResetPattern.FindStringSubmatch(msg)
+	if m == nil {
+		return nil
+	}
+	resetAt, err := time.ParseInLocation("2006-01-02 15:04:05", m[1]+" "+m[2], zhipuQuotaResetLocation)
+	if err != nil || !resetAt.After(now) || resetAt.Sub(now) > zhipuQuotaResetMaxAhead {
+		return nil
+	}
+	return &resetAt
 }

@@ -461,3 +461,26 @@ func TestUsageHandlerCancelCleanupTaskSuccess(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 }
+
+func TestUsageHandlerCreateCleanupTaskCalendarDays(t *testing.T) {
+	for _, day := range []string{"2024-03-10", "2024-11-03"} {
+		t.Run(day, func(t *testing.T) {
+			repo := &cleanupRepoStub{}
+			cfg := &config.Config{UsageCleanup: config.UsageCleanupConfig{Enabled: true, MaxRangeDays: 1}}
+			router := setupCleanupRouter(service.NewUsageCleanupService(repo, nil, nil, cfg), 88)
+			body, err := json.Marshal(map[string]string{"start_date": day, "end_date": day, "timezone": "America/New_York"})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/usage/cleanup-tasks", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			loc, err := time.LoadLocation("America/New_York")
+			require.NoError(t, err)
+			repo.mu.Lock()
+			defer repo.mu.Unlock()
+			require.Len(t, repo.created, 1)
+			require.Equal(t, day+" 23:59:59.999999999", repo.created[0].Filters.EndTime.In(loc).Format("2006-01-02 15:04:05.999999999"))
+		})
+	}
+}

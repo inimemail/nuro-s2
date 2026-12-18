@@ -1111,3 +1111,26 @@ func TestAdminServiceBulkUpdateAccounts_ResolvesIDsFromFilters(t *testing.T) {
 	require.Equal(t, 0, result.Failed)
 	require.Equal(t, []int64{7, 11}, result.SuccessIDs)
 }
+
+func TestAdminBulkVideoReadUsesResultingCredentials(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{}}
+		input := &BulkUpdateAccountsInput{AccountIDs: []int64{7}, Extra: map[string]any{CodexVideoReadBridgeExtraKey: true}}
+		if direct {
+			account.Credentials["base_url"] = "https://relay.example"
+			input.CredentialsRemoveKeys = []string{"base_url"}
+		} else {
+			input.Credentials = map[string]any{"base_url": "https://relay.example"}
+		}
+		repo := &accountRepoStubForBulkUpdate{getByIDsAccounts: []*Account{account}}
+		svc := &adminServiceImpl{accountRepo: repo}
+		_, err := svc.BulkUpdateAccounts(t.Context(), input)
+		if direct {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "video_read")
+		}
+		_, hasBaseURL := account.Credentials["base_url"]
+		require.Equal(t, direct, hasBaseURL)
+	}
+}

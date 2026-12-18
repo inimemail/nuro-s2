@@ -257,6 +257,7 @@ func ProvideOpenAIGatewayService(
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
 	redisClient *redis.Client,
 	db *sql.DB,
+	videoFactory BackupObjectStoreFactory,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(
 		accountRepo,
@@ -282,6 +283,7 @@ func ProvideOpenAIGatewayService(
 		tlsFPProfileService,
 		userPlatformQuotaRepo,
 	)
+	svc.ConfigureVideoStore(db, redisClient, videoFactory)
 	svc.SetGrokTokenProvider(grokTokenProvider)
 	svc.SetOpenAIFirstTokenTimeoutPlaceholderGuardRedisClient(redisClient)
 	svc.SetOpenAIAccountHealthRedisClient(redisClient)

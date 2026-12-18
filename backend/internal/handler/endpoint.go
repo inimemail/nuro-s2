@@ -35,6 +35,7 @@ const (
 	EndpointVideosEdits                = "/v1/videos/edits"
 	EndpointVideosExtensions           = "/v1/videos/extensions"
 	EndpointVideos                     = "/v1/videos"
+	EndpointFiles                      = "/v1/files"
 	EndpointVideoStatus                = EndpointVideos
 	EndpointGeminiModels               = "/v1beta/models"
 	EndpointAntigravityGenerateContent = "/v1internal:streamGenerateContent"
@@ -82,6 +83,8 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointVideosExtensions
 	case strings.Contains(path, EndpointVideos) || strings.Contains(path, "/videos/"):
 		return EndpointVideos
+	case isFilesEndpointPath(path):
+		return EndpointFiles
 	case strings.Contains(path, EndpointResponsesCompact) || isResponsesCompactAliasPath(path):
 		return EndpointResponsesCompact
 	case strings.Contains(path, EndpointResponses) || isResponsesRootAliasPath(path):
@@ -91,6 +94,11 @@ func NormalizeInboundEndpoint(path string) string {
 	default:
 		return path
 	}
+}
+
+func isFilesEndpointPath(path string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(path), "/")
+	return isBareOrSubpathOf(trimmed, EndpointFiles) || isBareOrSubpathOf(trimmed, "/files") || isBareOrSubpathOf(trimmed, "/openai/v1/files")
 }
 
 func isResponsesCompactAliasPath(path string) bool {
@@ -133,7 +141,7 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 	case service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepSeek, service.PlatformMiniMax, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline, service.PlatformOllamaCloud:
 		return EndpointChatCompletions
 	case service.PlatformOpenAI, service.PlatformGrok:
-		if inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos {
+		if inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos || inbound == EndpointFiles {
 			return inbound
 		}
 		// OpenAI forwards everything to the Responses API.

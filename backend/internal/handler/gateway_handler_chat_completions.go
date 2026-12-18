@@ -165,7 +165,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.concurrencyHelper.DecrementWaitCount(c.Request.Context(), subject.UserID)
 		waitCounted = false
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	slotGuard, slotCtx, finishSlots := h.nonStreamSlotContext(c.Request.Context(), reqStream)
+	defer finishSlots()
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -302,7 +304,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 		fs.clearPendingSameAccountRetry()
 
 		if groupPlatform == service.PlatformGemini && account.Platform != service.PlatformGemini {
@@ -342,7 +344,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
 		} else {
-			result, err = h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
+			func() {
+				forwardCtx, finishDrain := slotGuard.ForwardContext(c.Request.Context(), account)
+				defer finishDrain()
+				result, err = h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, parsedReq)
+			}()
 		}
 
 		if service.IsAntigravityCommittedNoContent(err) {

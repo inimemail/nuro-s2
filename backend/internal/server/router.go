@@ -144,7 +144,7 @@ func registerRoutes(
 	redisClient *redis.Client,
 ) {
 	// 通用路由（健康检查、状态等）
-	routes.RegisterCommonRoutes(r, cfg)
+	routes.RegisterCommonRoutes(r, cfg, h.OpenAIGateway)
 	routes.RegisterOpenAIEdgeRoutes(r, h, cfg)
 
 	// API v1

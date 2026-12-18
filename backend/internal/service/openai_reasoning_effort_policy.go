@@ -529,7 +529,14 @@ func applyOpenAIReasoningEffortPolicyWithModel(body []byte, modelOverride, maxEf
 	}
 	result := body
 	changed := false
-	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+	paths := []string{"reasoning.effort", "reasoning_effort", "output_config.effort"}
+	// GPT-6.3 also supports persistent effort, handled below.
+	if openai.GPT63ModelID(requestModel) == "" {
+		if idx, _ := activeResponsesEffort(body, requestModel); idx >= 0 {
+			paths = append(paths, fmt.Sprintf("input.%d.reasoning.effort", idx))
+		}
+	}
+	for _, path := range paths {
 		field := gjson.GetBytes(result, path)
 		if !field.Exists() || field.Type != gjson.String {
 			continue
@@ -651,6 +658,26 @@ func applyGPT63ConfigurationPolicy(body []byte, model, maxEffort string, maxRank
 func isGPT63PersistentEffort(effort string) bool {
 	effort = strings.TrimSpace(effort)
 	return strings.EqualFold(effort, "disabled") || strings.EqualFold(effort, "persistent")
+}
+
+func activeResponsesEffort(body []byte, model string) (int, string) {
+	if openai.GPT63ModelID(model) != "" {
+		return latestGPT63ConfigurationEffort(body)
+	}
+	idx, active, effort := 0, -1, ""
+	if items := gjson.GetBytes(body, "input"); items.IsArray() {
+		items.ForEach(func(_, item gjson.Result) bool {
+			if item.Get("type").Str == "configuration_update" {
+				val := strings.TrimSpace(item.Get("reasoning.effort").Str)
+				if normalizeReasoningEffortMappingSource(val) != "" {
+					active, effort = idx, val
+				}
+			}
+			idx++
+			return true
+		})
+	}
+	return active, effort
 }
 
 func latestGPT63ConfigurationEffort(body []byte) (int, string) {

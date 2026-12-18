@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"github.com/shopspring/decimal"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -12,14 +13,14 @@ const billingNotifyWorkers = 4
 const billingNotifyQueueSize = 128
 
 type billingNotifyJob struct {
-	user                    *User // Newly constructed notification-only value; no request/User aliases.
-	oldBalance, balanceCost float64
-	deductionKey            string
-	accountID               int64
-	accountName, platform   string
-	quotaDims               []quotaDim
-	quotaCost               float64
-	refreshQuota            bool
+	user                   *User // Newly constructed notification-only value; no request/User aliases.
+	oldBalance, newBalance float64
+	deductionKey           string
+	accountID              int64
+	accountName, platform  string
+	quotaDims              []quotaDim
+	quotaCost              float64
+	refreshQuota           bool
 }
 type billingNotifyWorker struct {
 	mu      sync.RWMutex
@@ -112,7 +113,7 @@ func (s *BalanceNotifyService) enqueueBillingNotification(p *postUsageBillingPar
 		job.user = &User{ID: u.ID, Email: u.Email, Username: u.Username, BalanceNotifyEnabled: true,
 			BalanceNotifyThresholdType: u.BalanceNotifyThresholdType, BalanceNotifyThreshold: cloneUsageValue(u.BalanceNotifyThreshold),
 			BalanceNotifyExtraEmails: append([]NotifyEmailEntry(nil), u.BalanceNotifyExtraEmails...), TotalRecharged: u.TotalRecharged}
-		job.oldBalance, job.balanceCost = resolveOldBalance(p, result), p.Cost.ActualCost
+		job.oldBalance, job.newBalance = committedBalanceTransition(p, result)
 		if len(deductionKey) > 0 && result != nil && result.NewBalance != nil {
 			job.deductionKey = deductionKey[0]
 		}
@@ -144,7 +145,7 @@ func (s *BalanceNotifyService) runBillingNotification(ctx context.Context, job b
 	}
 	ctx = context.WithValue(ctx, balanceNotifySettingsKey{}, settings)
 	if job.user != nil {
-		s.checkBalanceAfterDeduction(ctx, job.user, job.oldBalance, job.balanceCost, job.deductionKey)
+		s.checkBalanceTransition(ctx, job.user, job.oldBalance, job.newBalance, job.deductionKey)
 	}
 	if job.quotaCost > 0 && settings[SettingKeyAccountQuotaNotifyEnabled] == "true" {
 		recipients := filterVerifiedEmails(ParseNotifyEmails(settings[SettingKeyAccountQuotaNotifyEmails]))
@@ -181,4 +182,13 @@ func (s *BalanceNotifyService) notificationSetting(ctx context.Context, key stri
 		return settings[key], nil
 	}
 	return s.settingRepo.GetValue(ctx, key)
+}
+
+func committedBalanceTransition(p *postUsageBillingParams, result *UsageBillingApplyResult) (float64, float64) {
+	if result == nil || result.NewBalance == nil {
+		return p.User.Balance, p.User.Balance - p.Cost.ActualCost
+	}
+	after := *result.NewBalance
+	before, _ := decimal.NewFromFloat(after).Add(decimal.NewFromFloat(quantizeUsageBillingAmount(p.Cost.ActualCost))).Float64()
+	return before, after
 }

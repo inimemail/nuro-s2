@@ -1276,6 +1276,19 @@
         </div>
       </div>
 
+      <div v-if="allOpenAIOAuth && !targetIncludesShadow" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <label id="bulk-edit-codex-video-read-bridge-label" class="input-label mb-0" for="bulk-edit-codex-video-read-bridge-enabled">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
+            <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('admin.accounts.openai.codexVideoReadBridgeDesc') }}</p>
+          </div>
+          <input id="bulk-edit-codex-video-read-bridge-enabled" v-model="enableCodexVideoReadBridge" type="checkbox" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" />
+        </div>
+        <div :class="!enableCodexVideoReadBridge && 'pointer-events-none opacity-50'" aria-labelledby="bulk-edit-codex-video-read-bridge-label">
+          <Select v-model="codexVideoReadBridgeMode" data-testid="bulk-codex-video-read-bridge-select" :disabled="!enableCodexVideoReadBridge" :options="codexVideoReadBridgeModeOptions" />
+        </div>
+      </div>
+
       <!-- OpenAI OAuth: 额外放行 Claude Code 的 Codex 插件 -->
       <div v-if="allOpenAIOAuth" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between">
@@ -2143,6 +2156,14 @@ const enableOpenAIAPIKeySafeTokenPlaceholder = ref(false)
 const enableOpenAIAPIKeyFirstTokenTimeoutPlaceholder = ref(false)
 const enableCodexCLIOnly = ref(false)
 const enableCodexCLIOnlyAllowClaudeCode = ref(false)
+const enableCodexVideoReadBridge = ref(false)
+type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
+const codexVideoReadBridgeModeOptions = computed(() => [
+  { value: 'inherit' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeInherit') },
+  { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled') },
+  { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled') }
+])
 const enableCodexFingerprintMode = ref(false)
 const codexFingerprintMode = ref<'off' | 'device' | 'session' | 'full'>('off')
 const codexFingerprintModeOptions = [
@@ -2734,6 +2755,16 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.codex_cli_only = codexCLIOnlyEnabled.value
   }
 
+  if (enableCodexVideoReadBridge.value && allOpenAIOAuth.value && !targetIncludesShadow.value) {
+    const extra = ensureExtra()
+    // JSONB merge cannot remove historical aliases. Explicit null stops legacy
+    // keys from reviving an account override after returning to inherit mode.
+    extra.codex_video_read_bridge_enabled = null
+    extra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled'
+      ? true
+      : codexVideoReadBridgeMode.value === 'disabled' ? false : null
+  }
+
   if (enableCodexFingerprintMode.value && allOpenAIOAuthLike.value) {
     if (codexFingerprintMode.value === 'off') {
       const removeKeys = (updates.extra_remove_keys as string[] | undefined) ?? []
@@ -2919,6 +2950,7 @@ const handleSubmit = async () => {
     (allOpenAITextAPIKey.value && enableOpenAIAPIKeySafeTokenPlaceholder.value) ||
     (allOpenAITextAPIKey.value && enableOpenAIAPIKeyFirstTokenTimeoutPlaceholder.value) ||
     enableCodexCLIOnly.value ||
+    (enableCodexVideoReadBridge.value && allOpenAIOAuth.value && !targetIncludesShadow.value) ||
     enableCodexCLIOnlyAllowClaudeCode.value ||
     enableCodexFingerprintMode.value ||
     enablePlanType.value ||
@@ -3067,6 +3099,7 @@ watch(
       enableOpenAIAPIKeySafeTokenPlaceholder.value = false
       enableOpenAIAPIKeyFirstTokenTimeoutPlaceholder.value = false
       enableCodexCLIOnly.value = false
+      enableCodexVideoReadBridge.value = false
       enableCodexCLIOnlyAllowClaudeCode.value = false
       enableCodexFingerprintMode.value = false
       enablePlanType.value = false
@@ -3113,6 +3146,7 @@ watch(
       resetOpenAIFirstTokenTimeoutPlaceholderMs('apikey')
       resetOpenAIFirstTokenTimeoutPlaceholderGuard('apikey')
       codexCLIOnlyEnabled.value = false
+      codexVideoReadBridgeMode.value = 'inherit'
       codexCLIOnlyAllowClaudeCodeEnabled.value = false
       codexFingerprintMode.value = 'off'
       planType.value = ''

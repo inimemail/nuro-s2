@@ -354,6 +354,19 @@
               </div>
             </div>
 
+            <!-- Codex Video Read Bridge (OpenAI only) -->
+            <div v-if="section.platform === 'openai'" class="border-t border-gray-200 pt-3 dark:border-dark-600">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 flex-1">
+                  <label class="text-xs font-medium text-gray-700 dark:text-gray-300">{{ t('admin.channels.form.codexVideoReadBridge') }}</label>
+                  <p class="mt-0.5 text-[11px] leading-4 text-gray-500 dark:text-gray-400">{{ t('admin.channels.form.codexVideoReadBridgeHint') }}</p>
+                </div>
+                <div class="w-36 flex-shrink-0">
+                  <Select v-model="section.codex_video_read_bridge" data-testid="channel-codex-video-read-bridge-select" :options="codexVideoReadBridgeOptions" />
+                </div>
+              </div>
+            </div>
+
             <!-- Bedrock CC Compatibility (Anthropic only) -->
             <div v-if="section.platform === 'anthropic'" class="border-t border-gray-200 pt-3 dark:border-dark-600">
               <div class="flex items-center justify-between gap-4">
@@ -688,6 +701,7 @@ interface PlatformSection {
   model_pricing: PricingFormEntry[]
   web_search_emulation: boolean
   codex_image_generation_bridge: boolean
+  codex_video_read_bridge: 'inherit' | 'enabled' | 'disabled'
   bedrock_cc_compat: boolean
   account_stats_pricing_rules: FormPricingRule[]
 }
@@ -701,6 +715,12 @@ const columns = computed<Column[]>(() => [
   { key: 'pricing_count', label: t('admin.channels.columns.pricing', 'Pricing'), sortable: false },
   { key: 'created_at', label: t('admin.channels.columns.createdAt', 'Created'), sortable: true },
   { key: 'actions', label: t('admin.channels.columns.actions', 'Actions'), sortable: false }
+])
+
+const codexVideoReadBridgeOptions = computed(() => [
+  { value: 'inherit' as const, label: t('admin.channels.form.codexVideoReadBridgeInherit') },
+  { value: 'enabled' as const, label: t('admin.channels.form.codexVideoReadBridgeEnabled') },
+  { value: 'disabled' as const, label: t('admin.channels.form.codexVideoReadBridgeDisabled') }
 ])
 
 const statusFilterOptions = computed(() => [
@@ -785,6 +805,7 @@ function addPlatformSection(platform: GroupPlatform) {
     model_pricing: [],
     web_search_emulation: false,
     codex_image_generation_bridge: false,
+    codex_video_read_bridge: 'inherit',
     bedrock_cc_compat: false,
     account_stats_pricing_rules: [],
   })
@@ -1177,6 +1198,14 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
     delete featuresConfig.codex_image_generation_bridge
   }
 
+  const codexVideoReadBridge: Record<string, boolean> = {}
+  for (const section of form.platforms) {
+    if (!section.enabled || section.platform !== 'openai' || section.codex_video_read_bridge === 'inherit') continue
+    codexVideoReadBridge.openai = section.codex_video_read_bridge === 'enabled'
+  }
+  if (Object.keys(codexVideoReadBridge).length > 0) featuresConfig.codex_video_read_bridge = codexVideoReadBridge
+  else delete featuresConfig.codex_video_read_bridge
+
   Object.assign(featuresConfig, channelBedrockCompatibility(featuresConfig, form.platforms))
 
   return { group_ids, model_pricing, model_mapping, features_config: featuresConfig }
@@ -1235,6 +1264,13 @@ function apiToForm(channel: Channel): PlatformSection[] {
     const webSearchEnabled = wsEmulation?.[platform] === true
     const codexImageGenerationBridge = fc?.codex_image_generation_bridge as Record<string, boolean> | undefined
     const codexImageGenerationBridgeEnabled = codexImageGenerationBridge?.[platform] === true
+    const rawVideoBridge = fc?.codex_video_read_bridge
+    const videoBridgeValue = typeof rawVideoBridge === 'boolean'
+      ? rawVideoBridge
+      : rawVideoBridge && typeof rawVideoBridge === 'object'
+        ? (rawVideoBridge as Record<string, unknown>)[platform]
+        : undefined
+    const codexVideoReadBridge = videoBridgeValue === true ? 'enabled' : videoBridgeValue === false ? 'disabled' : 'inherit'
     const bedrockCCCompat = fc?.bedrock_cc_compat
     const bedrockCCCompatEnabled = platform === 'anthropic' && channelFeatureBoolean(typeof bedrockCCCompat === 'object' && bedrockCCCompat !== null ? (bedrockCCCompat as Record<string, unknown>)[platform] : bedrockCCCompat)
 
@@ -1247,6 +1283,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
       model_pricing: pricing,
       web_search_emulation: webSearchEnabled,
       codex_image_generation_bridge: codexImageGenerationBridgeEnabled,
+      codex_video_read_bridge: codexVideoReadBridge,
       bedrock_cc_compat: bedrockCCCompatEnabled,
       account_stats_pricing_rules: [],
     })

@@ -165,6 +165,7 @@
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
+    :model-options="requestedModelStats.map(item => item.model)"
     :filters="filters"
     :start-date="startDate"
     :end-date="endDate"

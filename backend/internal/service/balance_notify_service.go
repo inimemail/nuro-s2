@@ -78,6 +78,9 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, u
 }
 
 func (s *BalanceNotifyService) checkBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
+	s.checkBalanceTransition(ctx, user, oldBalance, oldBalance-cost, deductionKey)
+}
+func (s *BalanceNotifyService) checkBalanceTransition(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
 	if !s.canNotifyBalance(user) {
 		return
 	}
@@ -85,7 +88,6 @@ func (s *BalanceNotifyService) checkBalanceAfterDeduction(ctx context.Context, u
 	if !ok {
 		return
 	}
-	newBalance := oldBalance - cost
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
 	}

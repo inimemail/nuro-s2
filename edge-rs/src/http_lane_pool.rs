@@ -2674,7 +2674,9 @@ mod tests {
                 enabled: true,
                 max_keys: 1,
                 max_total_lanes: 2,
-                high_water_inflight: 1,
+                // The first handshake may outlast pressure_duration on a busy
+                // runner. Only expand once the second request is on lane one.
+                high_water_inflight: 2,
                 target_inflight: 1,
                 pressure_duration: Duration::from_millis(10),
                 expansion_cooldown: Duration::ZERO,

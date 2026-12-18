@@ -159,6 +159,23 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
+  it.each(['inherit', 'enabled', 'disabled'])('只批量修改视频桥接设置 %s', async mode => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    const selector = wrapper.get('[data-testid="bulk-codex-video-read-bridge-select"]')
+    expect(selector.attributes('disabled')).toBeDefined()
+    await wrapper.get('#bulk-edit-codex-video-read-bridge-enabled').setValue(true)
+    expect(selector.attributes('disabled')).toBeUndefined()
+    await selector.setValue(mode)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        codex_video_read_bridge_enabled: null,
+        codex_video_read_bridge: mode === 'inherit' ? null : mode === 'enabled'
+      }
+    })
+  })
+
   it.each(['off', 'session'])('指纹设置只有明确勾选后才提交：%s', async mode => {
     const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
     await wrapper.get('[data-testid="bulk-fingerprint-enabled"]').setValue(true)

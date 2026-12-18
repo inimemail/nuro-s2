@@ -830,6 +830,11 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 			filtered[key] = value
 		}
 	}
+	// Carry only the effective override. A canonical null must also suppress
+	// legacy nested values when rebuilding a compact snapshot.
+	if override := (&service.Account{Platform: service.PlatformOpenAI, Extra: extra}).CodexVideoReadBridgeOverride(); override != nil {
+		filtered[service.CodexVideoReadBridgeExtraKey] = *override
+	}
 	// Manual upstream multipliers are valid only when the upstream explicitly
 	// reported unsupported billing discovery. Keep just that small status marker
 	// in the scheduler snapshot; the full probe payload can be large and is not

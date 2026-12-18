@@ -2661,6 +2661,29 @@
         </div>
       </div>
 
+      <!-- OpenAI Codex video_read bridge account override -->
+      <div v-if="account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadowAccount" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div class="overflow-hidden rounded-lg border border-indigo-100 bg-indigo-50/50 shadow-sm dark:border-indigo-900/50 dark:bg-indigo-950/20">
+          <div class="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="input-label mb-0">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
+                <span class="rounded-full px-2 py-0.5 text-[11px] font-medium" :class="codexVideoReadBridgeBadgeClass">{{ codexVideoReadBridgeBadgeLabel }}</span>
+              </div>
+              <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t('admin.accounts.openai.codexVideoReadBridgeDesc') }}</p>
+            </div>
+          </div>
+          <div class="border-t border-indigo-100 bg-white/70 p-2 dark:border-indigo-900/50 dark:bg-dark-800/70">
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button v-for="option in codexVideoReadBridgeOptions" :key="option.value" type="button" :aria-pressed="codexVideoReadBridgeMode === option.value" :data-testid="`codex-video-read-bridge-${option.value}`" @click="codexVideoReadBridgeMode = option.value" :class="['group flex min-h-[62px] items-start gap-2 rounded-md border px-3 py-2 text-left transition-all', codexVideoReadBridgeMode === option.value ? option.selectedCardClass : 'border-transparent bg-transparent text-slate-600 hover:border-gray-200 hover:bg-gray-50 dark:text-slate-300 dark:hover:border-dark-500 dark:hover:bg-dark-700']">
+                <span :class="['mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors', codexVideoReadBridgeMode === option.value ? option.selectedDotClass : 'border-gray-300 text-transparent group-hover:border-gray-400 dark:border-dark-500']"><Icon name="check" size="xs" :stroke-width="2" /></span>
+                <span class="min-w-0 flex-1"><span class="block break-words text-sm font-medium">{{ option.label }}</span><span class="mt-0.5 block break-words text-xs leading-4 text-slate-500 dark:text-slate-400">{{ option.description }}</span></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- OpenAI WS Mode 三态（off/ctx_pool/passthrough） -->
       <div
         v-if="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'apikey') && !isSparkShadowAccount"
@@ -4705,6 +4728,8 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAllowClaudeCodeEnabled = ref(false)
 type CodexImageGenerationBridgeMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageGenerationBridgeMode = ref<CodexImageGenerationBridgeMode>('inherit')
+type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 const anthropicPassthroughEnabled = ref(false)
 const anthropicKiroEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<'x_api_key' | 'authorization_bearer'>('x_api_key')
@@ -4907,6 +4932,13 @@ const codexImageGenerationBridgeBadgeClass = computed(() => {
       return 'bg-slate-100 text-slate-600 dark:bg-dark-600 dark:text-slate-300'
   }
 })
+const codexVideoReadBridgeOptions = computed(() => [
+  { value: 'inherit' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeInherit'), description: t('admin.accounts.openai.codexVideoReadBridgeInheritDesc'), selectedCardClass: 'border-indigo-300 bg-indigo-50 text-indigo-900 shadow-sm ring-1 ring-indigo-200 dark:border-indigo-700 dark:bg-indigo-900/25 dark:text-indigo-100 dark:ring-indigo-800', selectedDotClass: 'border-indigo-500 bg-indigo-500 text-white' },
+  { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled'), description: t('admin.accounts.openai.codexVideoReadBridgeEnabledDesc'), selectedCardClass: 'border-emerald-300 bg-emerald-50 text-emerald-900 shadow-sm ring-1 ring-emerald-200 dark:border-emerald-700 dark:bg-emerald-900/25 dark:text-emerald-100 dark:ring-emerald-800', selectedDotClass: 'border-emerald-500 bg-emerald-500 text-white' },
+  { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled'), description: t('admin.accounts.openai.codexVideoReadBridgeDisabledDesc'), selectedCardClass: 'border-amber-300 bg-amber-50 text-amber-900 shadow-sm ring-1 ring-amber-200 dark:border-amber-700 dark:bg-amber-900/25 dark:text-amber-100 dark:ring-amber-800', selectedDotClass: 'border-amber-500 bg-amber-500 text-white' }
+])
+const codexVideoReadBridgeBadgeLabel = computed(() => ({ inherit: t('admin.accounts.openai.codexVideoReadBridgeBadgeInherit'), enabled: t('admin.accounts.openai.codexVideoReadBridgeBadgeEnabled'), disabled: t('admin.accounts.openai.codexVideoReadBridgeBadgeDisabled') })[codexVideoReadBridgeMode.value])
+const codexVideoReadBridgeBadgeClass = computed(() => codexVideoReadBridgeMode.value === 'enabled' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : codexVideoReadBridgeMode.value === 'disabled' ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' : 'bg-slate-100 text-slate-600 dark:bg-dark-600 dark:text-slate-300')
 const openAICompactModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.compactModeAuto') },
   { value: 'force_on', label: t('admin.accounts.openai.compactModeForceOn') },
@@ -5871,6 +5903,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAllowClaudeCodeEnabled.value = false
   codexImageGenerationBridgeMode.value = 'inherit'
+  codexVideoReadBridgeMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicKiroEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -5927,6 +5960,20 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       codexImageGenerationBridgeMode.value = 'enabled'
     } else if (codexImageGenerationBridgeValue === false) {
       codexImageGenerationBridgeMode.value = 'disabled'
+    }
+    if (newAccount.type === 'oauth') {
+      const nestedOpenAIExtra = extra?.openai && typeof extra.openai === 'object' && !Array.isArray(extra.openai)
+        ? (extra.openai as Record<string, unknown>)
+        : undefined
+      const videoBridgeValue = extra && Object.prototype.hasOwnProperty.call(extra, 'codex_video_read_bridge')
+        ? extra.codex_video_read_bridge
+        : typeof extra?.codex_video_read_bridge_enabled === 'boolean'
+          ? extra.codex_video_read_bridge_enabled
+          : typeof nestedOpenAIExtra?.codex_video_read_bridge === 'boolean'
+            ? nestedOpenAIExtra.codex_video_read_bridge
+            : nestedOpenAIExtra?.codex_video_read_bridge_enabled
+      if (videoBridgeValue === true) codexVideoReadBridgeMode.value = 'enabled'
+      else if (videoBridgeValue === false) codexVideoReadBridgeMode.value = 'disabled'
     }
     openaiOAuthResponsesWebSocketV2Mode.value = resolveOpenAIWSModeFromExtra(extra, {
       modeKey: 'openai_oauth_responses_websockets_v2_mode',
@@ -7896,6 +7943,21 @@ const handleSubmit = async () => {
         default:
           delete newExtra.codex_image_generation_bridge
           delete newExtra.codex_image_generation_explicit_tool_policy
+      }
+
+      delete newExtra.codex_video_read_bridge_enabled
+      if (newExtra.openai && typeof newExtra.openai === 'object' && !Array.isArray(newExtra.openai)) {
+        const nested = { ...(newExtra.openai as Record<string, unknown>) }
+        delete nested.codex_video_read_bridge
+        delete nested.codex_video_read_bridge_enabled
+        if (Object.keys(nested).length) newExtra.openai = nested
+        else delete newExtra.openai
+      }
+      if (props.account.type === 'oauth' && !isSparkShadowAccount.value) {
+        if (codexVideoReadBridgeMode.value === 'inherit') delete newExtra.codex_video_read_bridge
+        else newExtra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled'
+      } else {
+        delete newExtra.codex_video_read_bridge
       }
 
       if (props.account.type === 'oauth' || props.account.type === 'setup-token') {

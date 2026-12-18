@@ -1791,6 +1791,29 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_responses_supported).toBe(true)
   })
 
+  it.each(['enabled', 'disabled', 'inherit'])('persists video policy %s without reviving cleared legacy keys', async (mode) => {
+    const account = buildOpenAIOAuthAccount()
+    account.extra = {
+      codex_video_read_bridge: null,
+      codex_video_read_bridge_enabled: true,
+      openai: { codex_video_read_bridge: true, unrelated: 'keep' }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="codex-video-read-bridge-inherit"]').attributes('aria-pressed')).toBe('true')
+    await wrapper.get(`[data-testid="codex-video-read-bridge-${mode}"]`).trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const saved = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(saved.openai).toEqual({ unrelated: 'keep' })
+    expect(saved).not.toHaveProperty('codex_video_read_bridge_enabled')
+    if (mode === 'inherit') expect(saved).not.toHaveProperty('codex_video_read_bridge')
+    else expect(saved.codex_video_read_bridge).toBe(mode === 'enabled')
+    await wrapper.setProps({ account: { ...account, extra: saved } })
+    expect(wrapper.get(`[data-testid="codex-video-read-bridge-${mode}"]`).attributes('aria-pressed')).toBe('true')
+  })
+
   it('submits account-level Codex image generation bridge override', async () => {
     const account = buildAccount()
     account.extra = {

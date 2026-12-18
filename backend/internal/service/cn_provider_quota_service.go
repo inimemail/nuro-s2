@@ -183,7 +183,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	case PlatformZhipu:
 		targetURL = zhipuQuotaURL(baseURL)
 		authHeader = apiKey // 智谱额度端点鉴权不加 Bearer 前缀
-		zhipuOrg = strings.TrimSpace(account.GetCredential("zhipu_organization"))
+		zhipuOrg = normalizeZhipuOrganizationID(account.GetCredential("zhipu_organization"))
 		if zhipuOrg != "" {
 			targetURL += "?type=2"
 		}
@@ -214,7 +214,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		req.Header.Set("Accept-Language", "en-US,en")
 		if zhipuOrg != "" {
 			req.Header.Set("bigmodel-organization", zhipuOrg)
-			if project := strings.TrimSpace(account.GetCredential("zhipu_project")); project != "" {
+			if project := normalizeZhipuProjectID(account.GetCredential("zhipu_project")); project != "" {
 				req.Header.Set("bigmodel-project", project)
 			}
 		}
@@ -429,6 +429,32 @@ func zhipuQuotaHost(baseURL string) string {
 		// 国产优先：未知域名回落国内站（与前端 zhipu 预设一致）。
 		return "https://open.bigmodel.cn"
 	}
+}
+
+// normalizeZhipuPrefixedID ensures a BigModel team identifier carries its required
+// prefix (e.g. "org-" or "proj_"). BigModel silently returns HTTP 200 with an empty
+// `data: {}` payload when bare IDs without prefixes are sent in team quota headers.
+func normalizeZhipuPrefixedID(raw, prefix string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		rest := trimmed[len(prefix):]
+		if rest == "" {
+			return ""
+		}
+		return prefix + rest
+	}
+	return prefix + trimmed
+}
+
+func normalizeZhipuOrganizationID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "org-")
+}
+
+func normalizeZhipuProjectID(raw string) string {
+	return normalizeZhipuPrefixedID(raw, "proj_")
 }
 
 // parseKimiUsageTiers 解析 Kimi For Coding 的 /usages 响应。

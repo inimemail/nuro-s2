@@ -144,6 +144,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	}
 
 	anthropicBody = withChatCompletionsMetadataUserID(body, anthropicBody)
+	if account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey && strings.HasPrefix(strings.ToLower(lastOpenAIModelSegment(mappedModel)), "claude-") {
+		anthropicBody = withClaudeChatSessionFallback(c, anthropicBody)
+	}
 	anthropicBody = s.applyAnthropicCacheBoostBody(ctx, account, anthropicBody)
 	if account.IsAnthropicUpstreamStrongIsolationEnabled() {
 		isolatedBody, isolated, isolationErr := applyAnthropicUpstreamStrongIsolationBody(anthropicBody)

@@ -6398,13 +6398,19 @@ func injectAnthropicCacheControlTTL1h(body []byte) []byte {
 const claudeCodeCompactPreamble = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
 
 func isClaudeCodeCompactionRequest(body []byte) bool {
-	var content gjson.Result
+	seenUser, compact := false, false
 	gjson.GetBytes(body, "messages").ForEach(func(_, message gjson.Result) bool {
-		if message.Get("role").Str == "user" {
-			content = message.Get("content")
+		switch message.Get("role").Str {
+		case "user":
+			seenUser, compact = true, claudeContentHasCompactPrompt(message.Get("content"))
+		case "system":
+			compact = compact || (seenUser && claudeContentHasCompactPrompt(message.Get("content")))
 		}
 		return true
 	})
+	return compact
+}
+func claudeContentHasCompactPrompt(content gjson.Result) bool {
 	if content.Type == gjson.String {
 		return strings.HasPrefix(content.Str, claudeCodeCompactPreamble)
 	}
@@ -11156,6 +11162,10 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 	if ctx == nil {
 		return context.Background(), func() {}
 	}
+	// Chat and Responses can force upstream SSE even for a non-streaming client.
+	if attempt, ok := ctx.Value(nonStreamGraceKey{}).(anthropicAttempt); ok {
+		return attempt.start(ctx), func() {}
+	}
 	if !stream {
 		return ctx, func() {}
 	}
@@ -11923,8 +11933,8 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	}
 
 	// Bedrock 不支持 count_tokens 端点
-	if account != nil && account.IsBedrock() {
-		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for Bedrock")
+	if account != nil && (account.IsBedrock() || (account.Platform == PlatformAnthropic && account.IsVertexServiceAccount())) {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
 		return nil
 	}
 

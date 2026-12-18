@@ -29,6 +29,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetokens"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
@@ -51,7 +52,7 @@ const (
 	openaiPlatformAPIURL            = "https://api.openai.com/v1/responses"
 	openaiPlatformAPIInputTokensURL = "https://api.openai.com/v1/responses/input_tokens"
 	openaiStickySessionTTL          = time.Hour // 粘性会话TTL
-	codexCLIUserAgent               = "codex_cli_rs/0.146.0 (Ubuntu 22.4.0; x86_64) xterm-256color"
+	codexCLIUserAgent               = "codex_cli_rs/0.177.3 (Ubuntu 22.4.0; x86_64) xterm-256color"
 	// codex_cli_only 拒绝时单个请求头日志长度上限（字符）
 	codexCLIOnlyHeaderValueMaxBytes = 256
 
@@ -68,7 +69,7 @@ const (
 	openAIPromptCacheBoostMinBodyBytes       = 16 * 1024
 	openAIPromptCacheBoostAffinityStickyTTL  = 24 * time.Hour
 	openAIPromptCacheBoostAggressiveCacheTTL = 2 * time.Second
-	codexCLIVersion                          = "0.146.0"
+	codexCLIVersion                          = "0.177.3"
 	// Codex 限额快照仅用于后台展示/诊断，不需要每个成功请求都立即落库。
 	openAICodexSnapshotPersistMinInterval = 30 * time.Second
 	// Do not keep an account auto-paused forever from a quota snapshot that has
@@ -245,17 +246,25 @@ func (s *OpenAICodexUsageSnapshot) Normalize() *NormalizedCodexLimits {
 
 // OpenAIUsage represents OpenAI API response usage
 type OpenAIUsage struct {
+	TurnUpstreamModel        string `json:"-"`
+	TurnModel                string `json:"-"`
+	TurnEffort               string `json:"-"`
 	usageInvalid             bool
 	reportedGrokSearchCount  int
-	CacheCreation5mTokens    int `json:"-"`
-	CacheCreation1hTokens    int `json:"-"`
-	InputTokens              int `json:"input_tokens"`
-	ImageInputTokens         int `json:"image_input_tokens,omitempty"`
-	ImageCacheReadTokens     int `json:"image_cache_read_tokens,omitempty"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
-	ImageOutputTokens        int `json:"image_output_tokens,omitempty"`
+	CacheCreation5mTokens    int    `json:"-"`
+	CacheCreation1hTokens    int    `json:"-"`
+	InputTokens              int    `json:"input_tokens"`
+	ImageInputTokens         int    `json:"image_input_tokens,omitempty"`
+	ImageCacheReadTokens     int    `json:"image_cache_read_tokens,omitempty"`
+	OutputTokens             int    `json:"output_tokens"`
+	CacheCreationInputTokens int    `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int    `json:"cache_read_input_tokens,omitempty"`
+	ImageOutputTokens        int    `json:"image_output_tokens,omitempty"`
+	RequestedServiceTier     string `json:"-"`
+	ObservedServiceTier      string `json:"-"`
+	HasTurnServiceTier       bool   `json:"-"`
+	BillingServiceTier       string `json:"-"`
+	HasBillingServiceTier    bool   `json:"-"`
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -277,6 +286,7 @@ type OpenAIForwardResult struct {
 	UpstreamRequestBodyStarted bool
 	ResponseID                 string
 	Usage                      OpenAIUsage
+	TurnUsages                 []OpenAIUsage
 	Model                      string // 原始模型（用于响应和日志显示）
 	// BillingModel is the model used for cost calculation.
 	// When non-empty, CalculateCost uses this instead of Model.
@@ -289,6 +299,7 @@ type OpenAIForwardResult struct {
 	UpstreamModel                 string
 	UpstreamResponseModel         string
 	UpstreamResponseModelConflict bool
+	UpstreamResponseServiceTier   string
 	UpstreamEndpoint              string
 	// ServiceTier records the OpenAI Responses API service tier, e.g. "priority" / "flex".
 	// Nil means the request did not specify a recognized tier.
@@ -476,19 +487,23 @@ type OpenAIGatewayService struct {
 	openaiScheduler               OpenAIAccountScheduler
 	openaiWSPassthroughDialer     openAIWSClientDialer
 	openaiAccountStats            *openAIAccountRuntimeStats
-	openaiProxyStreamCircuit      *openAIProxyStreamCircuit
-	liveObserverQueue             chan string
-	liveObserverPermits           chan struct{}
-	liveObserverPending           sync.Map
-	liveObserverContext           context.Context
-	liveObserverCancel            context.CancelFunc
-	liveLifecycleMu               sync.Mutex
-	liveCreateWorkers             sync.WaitGroup
-	liveObserverWorkers           sync.WaitGroup
-	liveProxyWorkers              sync.WaitGroup
-	liveProxyPermits              chan struct{}
-	liveObserverStopped           atomic.Bool
-	openaiAccountHealthRedis      *redis.Client
+	videoStorage                  *videoStorage
+	openaiVideoStoreOnce          sync.Once
+	openaiVideoStore              *openaivideo.Store
+
+	openaiProxyStreamCircuit *openAIProxyStreamCircuit
+	liveObserverQueue        chan string
+	liveObserverPermits      chan struct{}
+	liveObserverPending      sync.Map
+	liveObserverContext      context.Context
+	liveObserverCancel       context.CancelFunc
+	liveLifecycleMu          sync.Mutex
+	liveCreateWorkers        sync.WaitGroup
+	liveObserverWorkers      sync.WaitGroup
+	liveProxyWorkers         sync.WaitGroup
+	liveProxyPermits         chan struct{}
+	liveObserverStopped      atomic.Bool
+	openaiAccountHealthRedis *redis.Client
 
 	openaiWSFallbackUntil                        sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil               sync.Map // key: int64(accountID), value: time.Time
@@ -4427,6 +4442,18 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	beginUpstreamResponseModelObservation(c).resetServiceTiers()
+	if openaivideo.HasAttachedFile(ctx) {
+		if account == nil || account.Platform != PlatformOpenAI || !account.IsOpenAIOAuthLike() {
+			return nil, openaivideo.ErrUnsupported
+		}
+		workingLease, err := s.VideoStore().AcquireWorkingLease()
+		if err != nil {
+			return nil, s.writeOpenAIVideoPostUploadFailure(c, err)
+		}
+		defer workingLease.ReleaseAll()
+		ctx = openaivideo.WithWorkingLease(ctx, workingLease)
+		return s.forwardOpenAICodexVideoRead(ctx, c, account, body)
+	}
 	if sanitizedBody, changed, err := sanitizeOpenAIResponsesToolParameterTypes(body); err != nil {
 		return nil, fmt.Errorf("sanitize OpenAI Responses tool parameters: %w", err)
 	} else if changed {
@@ -4778,7 +4805,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 
 	// 非透传模式下，instructions 为空时注入默认指令。
-	if isInstructionsEmpty(reqBody) && !compatMessagesBridge {
+	if isInstructionsEmpty(reqBody) && !compatMessagesBridge && !(account.IsOpenAIOAuthLike() && !isCompactRequest && usesCacheableCodexDeveloperPrefix(fmt.Sprint(reqBody["model"]))) {
 		reqBody["instructions"] = "You are a helpful coding assistant."
 		bodyModified = true
 		markPatchSet("instructions", "You are a helpful coding assistant.")
@@ -7614,6 +7641,36 @@ func (s *OpenAIGatewayService) classifyOpenAIStreamFailover(
 	}
 }
 
+// Committed provider failures cannot use HTTP failover. Apply explicit rules
+// only to a terminal error, never to generated text or request instructions.
+func (s *OpenAIGatewayService) applyCommittedOpenAIStreamRule(ctx context.Context, a *Account, model string, payload []byte, message string) {
+	if s == nil || s.rateLimitService == nil || s.rateLimitService.accountRepo == nil || a == nil || !a.IsOpenAI() || !a.IsTempUnschedulableEnabled() || ctx.Err() != nil {
+		return
+	}
+	status := openAIStreamFailedEventSemanticStatus(payload, message)
+	if status < 500 || status > 599 || !a.ShouldHandleErrorCode(status) {
+		return
+	}
+	event := gjson.GetBytes(payload, "type").String()
+	if event != "response.failed" && event != "error" {
+		return
+	}
+	reason := gjson.GetBytes(payload, "response.error")
+	if !reason.IsObject() {
+		reason = gjson.GetBytes(payload, "error")
+	}
+	if !reason.IsObject() {
+		return
+	}
+	fields, err := json.Marshal(map[string]string{"code": reason.Get("code").String(), "type": reason.Get("type").String(), "message": reason.Get("message").String()})
+	if err != nil {
+		return
+	}
+	state, stop := openAIAccountStateContext(ctx)
+	defer stop()
+	s.rateLimitService.tryTempUnschedulable(state, a, status, fields, model)
+}
+
 func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 	c *gin.Context,
 	account *Account,
@@ -8003,6 +8060,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 				if !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
 					serviceFailureRecorded = true
+					if !clientDisconnected && openAIStreamClientOutputStarted(c, clientOutputStarted) {
+						s.applyCommittedOpenAIStreamRule(ctx, account, mappedModel, dataBytes, failedMessage)
+					}
 					s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureUpstreamError, false, false, nil)
 				}
 				if !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
@@ -8743,6 +8803,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		}
 		ids := resolveCodexFingerprintIDsFromRequest(account, headers)
 		stageCodexFingerprintIDs(c, ids)
+		// The video turn already applied the fingerprint before strong isolation.
+		// Keep the staged header IDs, but do not recreate stripped body metadata.
+		if ids != nil && openaivideo.HasAttachedFile(ctx) && account.IsOpenAIUpstreamStrongIsolationEnabled() {
+			ids = nil
+		}
 		if rewritten, changed, err := applyCodexFingerprintClientMetadataRaw(body, ids); err != nil {
 			return nil, err
 		} else if changed {
@@ -9875,6 +9940,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 				}
 				if !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
 					serviceFailureRecorded = true
+					if !clientDisconnected && openAIStreamClientOutputStarted(c, clientOutputStarted) {
+						s.applyCommittedOpenAIStreamRule(ctx, account, mappedModel, dataBytes, failedMessage)
+					}
 					s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureUpstreamError, false, false, nil)
 				}
 				if !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
@@ -11979,7 +12047,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
 	actualInputTokens := usagetokens.Remainder(result.Usage.InputTokens, result.Usage.CacheReadInputTokens, result.Usage.CacheCreationInputTokens)
-	if !input.HealthProbe && !input.SkipSuccessSideEffects && result.WebSearchCalls == 0 {
+	if !input.HealthProbe && !input.SkipSuccessSideEffects && result.WebSearchCalls == 0 && len(result.TurnUsages) == 0 {
 		s.logOpenAIPromptCacheHitRate(ctx, account, result.Usage)
 		s.recordOpenAIPromptCacheWarmResult(ctx, input)
 	}
@@ -12278,7 +12346,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
-	if apiKey.GroupID != nil {
+	if apiKey.GroupID != nil && len(result.TurnUsages) > 0 {
+		usageLog.AccountStatsCost = s.videoAccountStatsCost(ctx, account.ID, *apiKey.GroupID, result, cost.TotalCost, longContextBillingEnabled)
+	} else if apiKey.GroupID != nil {
 		applyAccountStatsCostWithPolicy(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, cost.TotalCost, longContextBillingEnabled,
@@ -12478,6 +12548,25 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		if candidate == "" {
 			continue
 		}
+		if result != nil && len(result.TurnUsages) > 0 {
+			// Apply the normal requested/channel pricing precedence and fallbacks
+			// without changing the per-turn provider audit used by account stats.
+			turns := result.TurnUsages
+			if candidate != result.BillingModel {
+				turns = append([]OpenAIUsage(nil), turns...)
+				for i := range turns {
+					if billingModel != result.BillingModel || turns[i].TurnModel == result.BillingModel {
+						turns[i].TurnModel = candidate
+					}
+				}
+			}
+			cost, err := s.calculateOpenAIVideoTurnCosts(ctx, apiKey, candidate, multiplier, turns, serviceTier, optionalStringValue(result.ReasoningEffort), longContextBillingEnabled)
+			if err == nil {
+				return cost, nil
+			}
+			lastErr = err
+			continue
+		}
 		cost, err := s.calculateOpenAIRecordUsageTokenCost(
 			ctx,
 			apiKey,
@@ -12508,6 +12597,88 @@ func isUsagePricingUnavailableError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no pricing available") || strings.Contains(msg, "pricing not found")
+}
+
+func videoTurnTokens(usage OpenAIUsage) UsageTokens {
+	input := usagetokens.Remainder(usage.InputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
+	return UsageTokens{
+		InputTokens:           input,
+		OutputTokens:          usage.OutputTokens,
+		CacheReadTokens:       usage.CacheReadInputTokens,
+		CacheCreationTokens:   usage.CacheCreationInputTokens,
+		CacheCreation5mTokens: usage.CacheCreation5mTokens,
+		CacheCreation1hTokens: usage.CacheCreation1hTokens,
+		ImageInputTokens:      max(0, usage.ImageInputTokens-usage.ImageCacheReadTokens),
+		ImageCacheReadTokens:  usage.ImageCacheReadTokens,
+		ImageOutputTokens:     usage.ImageOutputTokens,
+	}
+}
+
+func (s *OpenAIGatewayService) calculateOpenAIVideoTurnCosts(
+	ctx context.Context,
+	apiKey *APIKey,
+	model string,
+	multiplier float64,
+	turns []OpenAIUsage,
+	fallbackTier string,
+	reasoningEffort string,
+	longContextBillingEnabled bool,
+) (*CostBreakdown, error) {
+	var total CostBreakdown
+	var requestCharge *CostBreakdown
+	largestContext := -1
+	for _, usage := range turns {
+		tokens := videoTurnTokens(usage)
+		input := tokens.InputTokens
+		tier := fallbackTier
+		if usage.HasBillingServiceTier {
+			tier = usage.BillingServiceTier
+		} else if strings.TrimSpace(usage.ObservedServiceTier) != "" {
+			tier = ResolveBillingServiceTier(usage.RequestedServiceTier, usage.ObservedServiceTier)
+		}
+		contextTokens, valid := usagetokens.Add(input, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
+		if !valid || usage.usageInvalid {
+			return nil, errors.New("invalid video turn token counts")
+		}
+		// A per-request channel charges once, at the largest individual
+		// context interval reached by the internal inference turns.
+		turnModel, turnEffort := model, reasoningEffort
+		if usage.TurnModel != "" {
+			turnModel, turnEffort = usage.TurnModel, usage.TurnEffort
+		}
+		cost, err := s.calculateOpenAIRecordUsageTokenCost(ctx, apiKey, turnModel, multiplier, tokens, tier, turnEffort, longContextBillingEnabled)
+		if err != nil {
+			return nil, fmt.Errorf("calculate video turn usage cost: %w", err)
+		}
+		if cost.BillingMode != "" && cost.BillingMode != string(BillingModeToken) {
+			if contextTokens > largestContext {
+				largestContext = contextTokens
+				requestCharge = cost
+			}
+			continue
+		}
+		addOpenAICostBreakdown(&total, cost)
+	}
+	if requestCharge != nil {
+		addOpenAICostBreakdown(&total, requestCharge)
+	}
+	return &total, nil
+}
+
+func addOpenAICostBreakdown(dst *CostBreakdown, src *CostBreakdown) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.InputCost += src.InputCost
+	dst.ImageInputCost += src.ImageInputCost
+	dst.OutputCost += src.OutputCost
+	dst.ImageOutputCost += src.ImageOutputCost
+	dst.CacheCreationCost += src.CacheCreationCost
+	dst.CacheReadCost += src.CacheReadCost
+	dst.TotalCost += src.TotalCost
+	dst.ActualCost += src.ActualCost
+	dst.BillingMode = src.BillingMode
+	dst.LongContextBillingApplied = dst.LongContextBillingApplied || src.LongContextBillingApplied
 }
 
 func usageLogLatencyIntFromContext(ctx context.Context, key ctxkey.Key) *int {
@@ -12936,7 +13107,28 @@ func (s *OpenAIGatewayService) UpdateCodexUsageSnapshotFromHeaders(ctx context.C
 	}
 }
 
+func latestResponsesInputEffortFromMap(reqBody map[string]any, accept func(string) bool) string {
+	items, _ := reqBody["input"].([]any)
+	for i := len(items) - 1; i >= 0; i-- {
+		item, _ := items[i].(map[string]any)
+		if item["type"] != "configuration_update" {
+			continue
+		}
+		reasoning, _ := item["reasoning"].(map[string]any)
+		raw, _ := reasoning["effort"].(string)
+		if effort := strings.TrimSpace(raw); effort != "" && (accept == nil || accept(effort)) {
+			return effort
+		}
+	}
+	return ""
+}
+
 func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel string) (value string, present bool) {
+	if e := latestResponsesInputEffortFromMap(reqBody, func(v string) bool {
+		return normalizeReasoningEffortMappingSource(v) != "" || isGPT63PersistentEffort(v)
+	}); e != "" {
+		return normalizeOpenAIReasoningEffortForModel(e, requestedModel), true
+	}
 	if reqBody == nil {
 		return "", false
 	}
@@ -13119,7 +13311,10 @@ func isOpenAICodexModel(model string) bool {
 }
 
 func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	reasoningEffort := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	_, reasoningEffort := activeResponsesEffort(body, firstNonEmpty(modelCandidates...))
+	if reasoningEffort == "" {
+		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	}
 	if reasoningEffort == "" {
 		reasoningEffort = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
 	}
@@ -13775,6 +13970,10 @@ func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
 // usage/settlement producers retain their existing shutdown path; late reminders
 // are best effort and rejected after Stop.
 func (s *OpenAIGatewayService) StopBillingNotifications() {
+	if s != nil && s.videoStorage != nil {
+		s.videoStorage.stop()
+		<-s.videoStorage.done
+	}
 	if s != nil && s.balanceNotifyService != nil {
 		s.balanceNotifyService.Stop()
 	}

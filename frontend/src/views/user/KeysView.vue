@@ -1295,6 +1295,8 @@ const ccsClientOptions = computed(() => selectingCodexTransport.value
       { type: 'codex-websocket', icon: 'terminal', label: 'codexWebSocket' }
     ] as const
   : [
+      ...(pendingCcsRow.value?.group?.platform === 'composite'
+        ? [{ type: 'codex-http', icon: 'terminal', label: 'codexHttp' } as const] : []),
       { type: 'claude', icon: 'terminal', label: 'claudeCode' },
       { type: 'gemini', icon: 'sparkles', label: 'geminiCli' }
     ] as const)
@@ -1859,7 +1861,7 @@ const resetRateLimitUsage = async () => {
 const importToCcswitch = (row: ApiKey) => {
   const platform = row.group?.platform || 'anthropic'
 
-  if (platform === 'antigravity' || platform === 'openai') {
+  if (platform === 'antigravity' || platform === 'openai' || platform === 'composite') {
     pendingCcsRow.value = row
     showCcsClientSelect.value = true
     return

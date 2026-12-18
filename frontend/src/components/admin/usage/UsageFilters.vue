@@ -81,7 +81,7 @@
         <!-- Model Filter -->
         <div class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('usage.model') }}</label>
-          <Select v-model="filters.model" :options="modelOptions" searchable @change="emitChange" />
+          <Select v-model="filters.model" :options="availableModelOptions" searchable @change="emitChange" />
         </div>
 
         <!-- Account Filter -->
@@ -122,7 +122,7 @@
         </div>
 
         <!-- Request ID Filter -->
-        <div class="w-full sm:w-auto sm:min-w-[220px]">
+        <div v-if="mode !== 'cleanup'" class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('admin.usage.requestId') }}</label>
           <div class="relative">
             <input
@@ -156,12 +156,12 @@
         </div>
 
         <!-- Billing Mode Filter -->
-        <div class="w-full sm:w-auto sm:min-w-[200px]">
+        <div v-if="mode !== 'cleanup'" class="w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.billingMode') }}</label>
           <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="emitChange" />
         </div>
 
-        <div class="w-full sm:w-auto sm:min-w-[220px]">
+        <div v-if="mode !== 'cleanup'" class="w-full sm:w-auto sm:min-w-[220px]">
           <label class="input-label">{{ t('admin.usage.upstreamModelAudit') }}</label>
           <Select v-model="filters.upstream_model_mismatch" :options="upstreamModelMismatchOptions" @change="emitChange" />
         </div>
@@ -195,7 +195,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, toRef, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -208,6 +208,8 @@ interface Props {
   exporting: boolean
   startDate: string
   endDate: string
+  mode?: 'usage' | 'cleanup'
+  modelOptions?: string[]
   showActions?: boolean
 }
 
@@ -249,7 +251,15 @@ const accountResults = ref<SimpleAccount[]>([])
 const showAccountDropdown = ref(false)
 let accountSearchTimeout: ReturnType<typeof setTimeout> | null = null
 
-const modelOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allModels') }])
+const dashboardModels = ref<string[]>([])
+const availableModelOptions = computed<SelectOption[]>(() => {
+  const models = new Set([...(props.modelOptions ?? []), ...dashboardModels.value])
+  if (filters.value.model) models.add(filters.value.model)
+  return [
+    { value: null, label: t('admin.usage.allModels') },
+    ...Array.from(models).sort().map(model => ({ value: model, label: model }))
+  ]
+})
 const groupOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allGroups') }])
 
 const requestTypeOptions = ref<SelectOption[]>([
@@ -462,27 +472,15 @@ watch(
 onMounted(async () => {
   document.addEventListener('click', onDocumentClick)
 
-  try {
-    const [gs, ms] = await Promise.all([
-      adminAPI.groups.list(1, 1000),
-      adminAPI.dashboard.getModelStats({ start_date: props.startDate, end_date: props.endDate })
-    ])
-
-    groupOptions.value.push(...gs.items.map((g: any) => ({ value: g.id, label: g.name })))
-
-    const uniqueModels = new Set<string>()
-    ms.models?.forEach((s: any) => {
-      if (s.model) {
-        uniqueModels.add(s.model)
-      }
-    })
-    modelOptions.value.push(
-      ...Array.from(uniqueModels)
-        .sort()
-        .map((m) => ({ value: m, label: m }))
-    )
-  } catch {
-    // Ignore filter option loading errors (page still usable)
+  const [groups, stats] = await Promise.allSettled([
+    adminAPI.groups.list(1, 1000),
+    adminAPI.dashboard.getModelStats({ start_date: props.startDate, end_date: props.endDate })
+  ])
+  if (groups.status === 'fulfilled') {
+    groupOptions.value.push(...groups.value.items.map(g => ({ value: g.id, label: g.name })))
+  }
+  if (stats.status === 'fulfilled') {
+    dashboardModels.value = (stats.value.models ?? []).map(s => s.model).filter(Boolean)
   }
 })
 

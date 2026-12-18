@@ -275,6 +275,10 @@ parse_replica_metrics() {
     lane_pools_overflowing="$(printf '%s\n' "$replica_edge_metrics" | integer_metric sub2api_edge_upstream_lane_pools_overflowing)" || return 1
     lane_overflow_active="$(printf '%s\n' "$replica_edge_metrics" | integer_metric sub2api_edge_upstream_lane_overflow_active)" || return 1
 
+    # Older Go versions omit these gauges during a rolling upgrade.
+    video_active="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_video_active_reads)" || video_active=0
+    video_working="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_video_working_bytes)" || video_working=0
+    video_latency="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_video_object_latency_ms)" || video_latency=0
     go_active="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_go_active_requests)" || return 1
     go_requests="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_go_requests_total)" || return 1
     go_errors="$(printf '%s\n' "$replica_go_metrics" | integer_metric sub2api_go_server_errors_total)" || return 1
@@ -727,6 +731,8 @@ while :; do
     fi
 
     total_streams=0
+    video_busy=0
+    video_pressure=0
     total_go_active=0
     total_accepted=0
     total_relay_requests=0
@@ -757,6 +763,12 @@ while :; do
         fi
         healthy=$((healthy + 1))
         total_streams=$((total_streams + streams))
+        if [ "$video_active" -gt 0 ] || [ "$video_working" -gt 0 ]; then
+            video_busy=1
+            if [ "$video_working" -ge 100663296 ] && [ "$video_latency" -lt 2000 ]; then
+                video_pressure=1
+            fi
+        fi
         total_go_active=$((total_go_active + go_active))
         total_go_requests=$((total_go_requests + go_requests))
         total_go_errors=$((total_go_errors + go_errors))
@@ -916,6 +928,7 @@ while :; do
     desired="$(clamp_replicas "$desired")"
 
     signals=0
+    [ "$video_pressure" -eq 0 ] || signals=$((signals + 1))
     [ "$total_streams" -le $((current * effective_streams)) ] || signals=$((signals + 1))
     [ "$predicted_rps" -le $((current * effective_rps)) ] || signals=$((signals + 1))
     [ "$total_go_active" -le $((current * effective_go)) ] || signals=$((signals + 1))
@@ -955,7 +968,7 @@ while :; do
             fi
             up_samples=0
         fi
-    elif [ "$lane_pressure" -eq 1 ]; then
+    elif [ "$lane_pressure" -eq 1 ] || [ "$video_busy" -eq 1 ]; then
         # A single hot upstream key is intentionally insufficient for scale
         # out, but it must still block scale down; removing a pair while a
         # lane is overflowing would make the local bottleneck worse.

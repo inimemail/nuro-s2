@@ -21,7 +21,7 @@ func (s *GeminiMessagesCompatService) AntigravityGeminiModelIDs(ctx context.Cont
 			model = strings.TrimPrefix(model, "models/")
 			if strings.TrimSpace(target) != "" && strings.HasPrefix(model, "gemini-") && IsSafeGeminiModelPathSegment(model) && !strings.ContainsAny(model, "*?") {
 				seen[model] = true
-				for _, suffix := range geminiThinkingVariantSuffixes {
+				for _, suffix := range geminiThinkingTierSuffixes {
 					if bare, found := strings.CutSuffix(model, suffix); found {
 						if _, supported := resolveGeminiThinkingVariantModel(&account, bare, "high"); supported {
 							seen[bare] = true

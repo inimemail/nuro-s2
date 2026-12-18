@@ -54,3 +54,53 @@ func TestEdgePrepareFieldPolicyBeforeLease(t *testing.T) {
 	}
 	require.Equal(t, 1, reached)
 }
+
+func TestEdgePrepareVideoBeforeLease(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIEdgeRS.InternalAPIEnabled = true
+	cfg.Gateway.OpenAIEdgeRS.InternalSecret = "local-fixture"
+	h := &OpenAIGatewayHandler{cfg: cfg}
+	api := gin.New()
+	for _, path := range []string{"/prepare", "/v2/claim"} {
+		api.POST(path, h.ValidateOpenAIEdgePrepareFields, func(c *gin.Context) {
+			c.Status(http.StatusNoContent)
+		})
+	}
+	const local = "file-0123456789abcdef0123456789abcdef"
+	const video = `{"model":"gpt-5.4","stream":true,"tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"` + local + `"}]}]}`
+	for _, tc := range []struct {
+		name, path, client string
+		raw, fallback      bool
+	}{
+		{"local", "/prepare", video, false, true},
+		{"raw claim", "/v2/claim", video, true, true},
+		{"escaped marker", "/prepare", strings.Replace(video, "input_video_reference", `input_video_\u0072eference`, 1), true, true},
+		{"provider file", "/prepare", strings.Replace(video, local, "external", 1), false, false},
+		{"ordinary text", "/v2/claim", `{"stream":true,"input":"input_video_reference video_read"}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := true
+			payload := service.OpenAIEdgePrepareRequest{EdgeRequestID: "video-fixture", Method: http.MethodPost, Path: "/v1/responses", Stream: &stream}
+			if tc.raw {
+				payload.BodyRawBase64 = base64.StdEncoding.EncodeToString([]byte(tc.client))
+			} else {
+				payload.Body = json.RawMessage(tc.client)
+			}
+			body, err := json.Marshal(payload)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(string(body)))
+			req.Header.Set(openAIEdgeSecretHeader, "local-fixture")
+			rec := httptest.NewRecorder()
+			api.ServeHTTP(rec, req)
+			if !tc.fallback {
+				require.Equal(t, http.StatusNoContent, rec.Code)
+				return
+			}
+			require.Equal(t, http.StatusOK, rec.Code)
+			var plan service.OpenAIEdgePlan
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &plan))
+			require.Equal(t, service.OpenAIEdgeActionFallbackGo, plan.Action)
+			require.Equal(t, payload.EdgeRequestID, plan.EdgeRequestID)
+		})
+	}
+}
