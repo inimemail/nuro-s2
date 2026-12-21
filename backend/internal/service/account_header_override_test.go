@@ -129,6 +129,8 @@ func TestHeaderOverrideCacheClearedWhenCloningSchedulerAccount(t *testing.T) {
 		},
 	}
 	require.Equal(t, map[string]string{"user-agent": "before"}, account.GetHeaderOverrides())
+	require.False(t, account.headerOverrideCacheReady)
+	account.readHeaderOverrides(true)
 	require.True(t, account.headerOverrideCacheReady)
 
 	clone := cloneSchedulerAccount(account)

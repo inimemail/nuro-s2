@@ -978,13 +978,13 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label class="input-label">1K ($)</label>
               <input
                 v-model.number="createForm.image_price_1k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.134"
@@ -995,7 +995,7 @@
               <input
                 v-model.number="createForm.image_price_2k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.201"
@@ -1006,10 +1006,21 @@
               <input
                 v-model.number="createForm.image_price_4k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.268"
+              />
+            </div>
+            <div>
+              <label class="input-label">8K ($)</label>
+              <input
+                v-model.number="createForm.image_price_8k"
+                type="number"
+                step="0.00000001"
+                min="0"
+                class="input"
+                :placeholder="t('admin.groups.imagePricing.inherit')"
               />
             </div>
           </div>
@@ -2604,13 +2615,13 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label class="input-label">1K ($)</label>
               <input
                 v-model.number="editForm.image_price_1k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.134"
@@ -2621,7 +2632,7 @@
               <input
                 v-model.number="editForm.image_price_2k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.201"
@@ -2632,10 +2643,21 @@
               <input
                 v-model.number="editForm.image_price_4k"
                 type="number"
-                step="0.001"
+                step="0.00000001"
                 min="0"
                 class="input"
                 placeholder="0.268"
+              />
+            </div>
+            <div>
+              <label class="input-label">8K ($)</label>
+              <input
+                v-model.number="editForm.image_price_8k"
+                type="number"
+                step="0.00000001"
+                min="0"
+                class="input"
+                :placeholder="t('admin.groups.imagePricing.inherit')"
               />
             </div>
           </div>
@@ -4323,6 +4345,7 @@ const createForm = reactive({
   image_price_1k: null as number | null,
   image_price_2k: null as number | null,
   image_price_4k: null as number | null,
+  image_price_8k: null as number | null,
   video_rate_independent: false,
   video_rate_multiplier: 1,
   video_price_480p: null as number | null,
@@ -4689,6 +4712,7 @@ const editForm = reactive({
   image_price_1k: null as number | null,
   image_price_2k: null as number | null,
   image_price_4k: null as number | null,
+  image_price_8k: null as number | null,
   video_rate_independent: false,
   video_rate_multiplier: 1,
   video_price_480p: null as number | null,
@@ -4755,6 +4779,7 @@ type ImagePricingFormState = {
   image_price_1k: number | string | null;
   image_price_2k: number | string | null;
   image_price_4k: number | string | null;
+  image_price_8k: number | string | null;
   video_rate_independent: boolean;
   video_rate_multiplier: number;
   video_price_480p: number | string | null;
@@ -4767,6 +4792,7 @@ const imagePricingTiers = [
   { key: "image_price_1k", label: "1K" },
   { key: "image_price_2k", label: "2K" },
   { key: "image_price_4k", label: "4K" },
+  { key: "image_price_8k", label: "8K" },
 ] as const;
 
 const videoPricingTiers = [
@@ -4791,7 +4817,8 @@ const formatImagePricePreview = (value: number | string | null | undefined) => {
   if (!Number.isFinite(price) || price < 0) {
     return t("admin.groups.imagePricing.notConfigured");
   }
-  return `$${price.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`;
+  if (price > 0 && price < 0.00000001) return "< $0.00000001";
+  return `$${price.toFixed(8).replace(/0+$/, "").replace(/\.$/, "")}`;
 };
 
 const parseVideoModelPrices = (raw: string) => {
@@ -4810,6 +4837,18 @@ const parseVideoModelPrices = (raw: string) => {
   return parsed;
 };
 
+function imagePriceChanges(form: ImagePricingFormState, original?: AdminGroup | null) {
+  const changes: Partial<Record<(typeof imagePricingTiers)[number]["key"], number | undefined>> = {};
+  for (const { key } of imagePricingTiers) {
+    const value = form[key];
+    const previous = original?.[key];
+    changes[key] = value === "" || value == null
+      ? previous == null ? undefined : -1
+      : value === previous ? undefined : Number(value);
+  }
+  return changes;
+}
+
 const buildImageFinalPricePreview = (form: ImagePricingFormState) => {
   const multiplier = form.image_rate_independent
     ? normalizePreviewNumber(form.image_rate_multiplier, 1)
@@ -4818,9 +4857,9 @@ const buildImageFinalPricePreview = (form: ImagePricingFormState) => {
     const basePrice = normalizePreviewNumber(form[tier.key]);
     return {
       label: tier.label,
-      value: basePrice > 0
+      value: form[tier.key] != null && form[tier.key] !== ""
         ? formatImagePricePreview(basePrice * multiplier)
-        : t("admin.groups.imagePricing.notConfigured"),
+        : t("admin.groups.imagePricing.inherit"),
     };
   });
 };
@@ -5149,6 +5188,7 @@ const closeCreateModal = () => {
   createForm.image_price_1k = null;
   createForm.image_price_2k = null;
   createForm.image_price_4k = null;
+  createForm.image_price_8k = null;
   createForm.video_rate_independent = false;
   createForm.video_rate_multiplier = 1;
   createForm.video_price_480p = null;
@@ -5242,6 +5282,7 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createForm,
+      ...imagePriceChanges(createForm),
       model_pricing: groupPricingToAPI(createForm.model_pricing, createForm.platform),
       upstream_billing_guard_max_multiplier: guardBounds.max,
       upstream_billing_guard_min_multiplier: guardBounds.min,
@@ -5342,6 +5383,7 @@ const handleEdit = async (group: AdminGroup) => {
   if (group.platform === "composite") {
     try {
       const routes = await adminAPI.groups.getCompositeRoutes(group.id);
+      if (loadGeneration !== editLoadGeneration || editingGroup.value?.id !== group.id) return;
       editCompositeImageCapability.value = routes.some(
         (route) =>
           route.enabled &&
@@ -5349,6 +5391,7 @@ const handleEdit = async (group: AdminGroup) => {
           (route.target_platform === "openai" || route.target_platform === "grok"),
       );
     } catch {
+      if (loadGeneration !== editLoadGeneration || editingGroup.value?.id !== group.id) return;
       editCompositeImageCapability.value = false;
     }
   }
@@ -5371,6 +5414,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.image_price_1k = group.image_price_1k;
   editForm.image_price_2k = group.image_price_2k;
   editForm.image_price_4k = group.image_price_4k;
+  editForm.image_price_8k = group.image_price_8k ?? null;
   editForm.video_rate_independent = group.video_rate_independent ?? false;
   editForm.video_rate_multiplier = group.video_rate_multiplier ?? 1;
   editForm.video_price_480p = group.video_price_480p ?? null;
@@ -5548,6 +5592,7 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      ...imagePriceChanges(editForm, editingGroup.value),
       model_pricing: groupPricingToAPI(editForm.model_pricing, editForm.platform),
       upstream_billing_guard_max_multiplier: guardBounds.max,
       upstream_billing_guard_min_multiplier: guardBounds.min,

@@ -51,6 +51,10 @@ func TestWebSearchSettingsRoundTripMasksKeys(t *testing.T) {
 	require.NotContains(t, legacy, `"type":"exa"`)
 	require.NotContains(t, legacy, "fixture-secret")
 	for key, value := range repo.values {
+		if key == "web_search_emulation_searchapi" {
+			require.Empty(t, value)
+			continue
+		}
 		if key != service.SettingKeyWebSearchEmulationConfig {
 			require.Contains(t, value, "fixture-secret")
 			require.Contains(t, value, `"quota_limit":12`)

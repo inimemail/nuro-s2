@@ -79,7 +79,7 @@ func (s *SchedulerLocalSnapshot) Get(bucket SchedulerBucket, now time.Time) ([]A
 		s.misses.Add(1)
 		runtimeops.ObserveSchedulerSnapshotMiss()
 		if ok {
-			s.Delete(bucket)
+			s.deleteExpired(key, entry.version, now)
 		}
 		return nil, false
 	}
@@ -101,6 +101,10 @@ func (s *SchedulerLocalSnapshot) Set(bucket SchedulerBucket, accounts []Account,
 		expiresAt: now.Add(s.ttl),
 	}
 
+	for i := range entry.accounts {
+		entry.accounts[i].readModelMapping(true)
+		entry.accounts[i].readHeaderOverrides(true)
+	}
 	s.mu.Lock()
 	s.version++
 	entry.version = s.version
@@ -444,4 +448,16 @@ func cloneTimePtr(value *time.Time) *time.Time {
 	}
 	cloned := *value
 	return &cloned
+}
+
+func (s *SchedulerLocalSnapshot) deleteExpired(key string, version uint64, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.buckets[key]
+	if !ok || entry.version != version || entry.expiresAt.IsZero() || now.Before(entry.expiresAt) {
+		return
+	}
+	s.removeAccountIndexLocked(key, entry.accounts)
+	delete(s.buckets, key)
+	s.compactOrderLocked()
 }

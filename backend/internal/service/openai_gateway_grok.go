@@ -349,6 +349,7 @@ func trimGrokInvalidEncryptedContentRetryBody(body []byte) ([]byte, bool, error)
 	if !trimOpenAIEncryptedReasoningItems(requestBody) {
 		return body, false, nil
 	}
+	dropEmptyGrokReplayReasoning(requestBody)
 	retryBody, err := json.Marshal(requestBody)
 	if err != nil {
 		return nil, false, err
@@ -428,7 +429,17 @@ func sanitizeGrokReasoningNullContent(body []byte) ([]byte, error) {
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
 		content := item.Get("content")
-		if strings.TrimSpace(item.Get("type").String()) != "reasoning" || !content.Exists() || content.Type != gjson.Null {
+		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
+			continue
+		}
+		if !item.Get("summary").IsArray() {
+			updated, err := sjson.SetRawBytes(body, fmt.Sprintf("input.%d.summary", i), []byte("[]"))
+			if err != nil {
+				return nil, err
+			}
+			body = updated
+		}
+		if !content.Exists() || content.Type != gjson.Null {
 			continue
 		}
 		updated, err := sjson.DeleteBytes(body, fmt.Sprintf("input.%d.content", i))
@@ -1030,5 +1041,60 @@ func (s *OpenAIGatewayService) tempUnscheduleGrok(ctx context.Context, account *
 		stateCtx, cancel := openAIAccountStateContext(ctx)
 		defer cancel()
 		_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, until, reason)
+	}
+}
+
+func dropEmptyGrokReplayReasoning(requestBody map[string]any) bool {
+	switch input := requestBody["input"].(type) {
+	case []any:
+		filtered := input[:0]
+		changed := false
+		for _, rawItem := range input {
+			if isEmptyGrokReplayReasoningItem(rawItem) {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, rawItem)
+		}
+		if !changed {
+			return false
+		}
+		if len(filtered) == 0 {
+			delete(requestBody, "input")
+			return true
+		}
+		requestBody["input"] = filtered
+		return true
+	case map[string]any:
+		if !isEmptyGrokReplayReasoningItem(input) {
+			return false
+		}
+		delete(requestBody, "input")
+		return true
+	default:
+		return false
+	}
+}
+
+func isEmptyGrokReplayReasoningItem(rawItem any) bool {
+	item, ok := rawItem.(map[string]any)
+	if !ok || !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["type"])), "reasoning") {
+		return false
+	}
+	summary, _ := item["summary"].([]any)
+	_, hasEncrypted := item["encrypted_content"]
+	return !hasEncrypted && len(summary) == 0 && !grokReasoningItemHasContent(item["content"])
+}
+
+func grokReasoningItemHasContent(content any) bool {
+	switch typed := content.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case []any:
+		return len(typed) > 0
+	default:
+		return true
 	}
 }

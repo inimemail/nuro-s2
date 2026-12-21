@@ -1022,7 +1022,8 @@ type GatewayConfig struct {
 	// ImageConcurrency: 图片生成独立并发限制配置（默认关闭）
 	ImageConcurrency ImageConcurrencyConfig `mapstructure:"image_concurrency"`
 	// ImageTasks: OpenAI image async task queue settings.
-	ImageTasks ImageTaskQueueConfig `mapstructure:"image_tasks"`
+	ImageTaskResultTTLSeconds int                  `mapstructure:"image_task_result_ttl_seconds"`
+	ImageTasks                ImageTaskQueueConfig `mapstructure:"image_tasks"`
 
 	// HTTP 上游连接池配置（性能优化：支持高并发场景调优）
 	// MaxIdleConns: 所有主机的最大空闲连接总数
@@ -2088,6 +2089,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	}
 
 	var cfg Config
+	if viper.GetInt("gateway.image_task_result_ttl_seconds") > 0 && !viper.InConfig("gateway.image_tasks.retention_hours") && os.Getenv("GATEWAY_IMAGE_TASKS_RETENTION_HOURS") == "" {
+		viper.SetDefault("gateway.image_tasks.retention_hours", 0)
+	}
 	if err := viper.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config error: %w", err)
 	}
@@ -2819,6 +2823,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.image_tasks.worker_count", 8)
 	viper.SetDefault("gateway.image_tasks.poll_interval_seconds", 1)
 	viper.SetDefault("gateway.image_tasks.lock_timeout_seconds", 0)
+	viper.SetDefault("gateway.image_task_result_ttl_seconds", 0)
 	viper.SetDefault("gateway.image_tasks.retention_hours", 24)
 	viper.SetDefault("gateway.image_tasks.max_unfinished_tasks", 100000)
 	viper.SetDefault("gateway.image_tasks.cleanup_batch_size", 1000)
@@ -3621,6 +3626,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ImageTasks.LockTimeoutSeconds < 0 {
 		return fmt.Errorf("gateway.image_tasks.lock_timeout_seconds must be non-negative")
+	}
+	if c.Gateway.ImageTaskResultTTLSeconds < 0 || int64(c.Gateway.ImageTaskResultTTLSeconds) > int64((1<<63-1)/time.Second) || int64(c.Gateway.ImageTasks.RetentionHours) > int64((1<<63-1)/time.Hour) {
+		return fmt.Errorf("invalid image task retention")
+	}
+	if lock := c.Gateway.ImageTasks.LockTimeoutSeconds; lock > 0 && (lock <= 1806 || lock <= c.Gateway.ImageStreamDataIntervalTimeout+306 || int64(lock) > int64((1<<63-1)/time.Second)) {
+		return fmt.Errorf("gateway.image_tasks.lock_timeout_seconds must exceed the image execution deadline plus 6 seconds")
 	}
 	if c.Gateway.ImageTasks.RetentionHours < 0 {
 		return fmt.Errorf("gateway.image_tasks.retention_hours must be non-negative")

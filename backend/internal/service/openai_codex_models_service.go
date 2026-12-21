@@ -270,7 +270,7 @@ func (s *OpenAIGatewayService) CompositeCodexCatalogModels(ctx context.Context, 
 	if s == nil || s.accountRepo == nil || group == nil {
 		return nil
 	}
-	gateway := &GatewayService{accountRepo: s.accountRepo}
+	gateway := &GatewayService{accountRepo: s.accountRepo, channelService: s.channelService}
 	models := gateway.GetCompositeCatalogModels(ctx, &group.ID, CompositeRouteEndpointResponses, false)
 	if !group.CustomModelsListEnabled() {
 		return models
@@ -319,18 +319,22 @@ func (s *OpenAIGatewayService) LocalCodexModelsManifest(ctx context.Context, gro
 			candidates = append(candidates, openai.DefaultModelIDs()...)
 		}
 	}
+	lk, err := s.channelService.listingPolicy(ctx, group.ID)
+	if err != nil {
+		return nil, err
+	}
 	models := make([]string, 0, len(candidates))
 	for _, model := range filterRetiredOpenAIModelIDs(accounts, candidates) {
 		if model == "" || strings.ContainsAny(model, "*?") || isOpenAIImageGenerationModel(model) ||
 			(group.CustomModelsListEnabled() && !groupModelAllowed(group.ModelsListConfig.Models, model)) ||
-			s.IsModelRestricted(ctx, group.ID, model) {
+			!lk.allowsListing(group.ID, group.Platform, model, accounts) {
 			continue
 		}
 		if slices.ContainsFunc(accounts, func(account Account) bool { return account.IsModelSupported(model) }) {
 			models = append(models, model)
 		}
 	}
-	if len(models) == 0 {
+	if len(models) == 0 && lk == nil {
 		return nil, nil
 	}
 	sort.Strings(models)
@@ -361,6 +365,10 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_INVALID", "invalid Codex models manifest")
 	}
 	if body, _, err = filterRetiredOpenAIPublicModelsBody(body, []Account{*account}, true); err != nil {
+		return nil, err
+	}
+	body, err = s.filterChannelManifest(ctx, group, account, body)
+	if err != nil {
 		return nil, err
 	}
 	projected := *manifest

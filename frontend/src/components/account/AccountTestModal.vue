@@ -330,7 +330,7 @@ let abortController: AbortController | null = null
 const generatedImages = ref<PreviewImage[]>([])
 const generatedVideos = ref<string[]>([])
 const generatedAudio = ref<string[]>([])
-const testMode = ref<'default' | 'compact' | 'compact_legacy'>('default')
+const testMode = ref<'default' | 'compact' | 'compact_legacy' | 'video_read'>('default')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
 const isTypeSafeAccount = computed(() => props.account?.platform === 'typesafe')
 const {
@@ -349,6 +349,7 @@ const grokTestModeOptions = computed(() => [
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const openAITestModeOptions = computed(() => [
   { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
+  ...(props.account?.type === 'oauth' ? [{ value: 'video_read', label: t('admin.accounts.openai.videoProbe') }] : []),
   { value: 'compact', label: t('admin.accounts.openai.testModeCompact') },
   { value: 'compact_legacy', label: t('admin.accounts.openai.testModeCompactLegacy') }
 ])

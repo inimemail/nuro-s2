@@ -7,12 +7,21 @@ const anthropicToolSearchName = "ToolSearch"
 // ApplyAnthropicNativeToolSearch promotes the client tool and replays discovered
 // schemas in its result items, leaving the top-level tool prefix stable.
 func ApplyAnthropicNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
-	if req == nil || out == nil || len(out.Tools) != len(req.Tools) {
+	if req == nil || out == nil {
 		return nil
 	}
 	deferred := make(map[string]AnthropicTool)
 	searchIndex := -1
+	converted := 0
 	for idx, tool := range req.Tools {
+		if unsupportedAnthropicServerTool(tool.Type) {
+			continue
+		}
+		if converted >= len(out.Tools) {
+			return nil
+		}
+
+		converted++
 		if tool.DeferLoading {
 			deferred[tool.Name] = tool
 		} else if tool.Name == anthropicToolSearchName {
@@ -22,7 +31,7 @@ func ApplyAnthropicNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest
 			searchIndex = idx
 		}
 	}
-	if searchIndex < 0 {
+	if converted != len(out.Tools) || searchIndex < 0 {
 		return nil
 	}
 	var choice struct {
@@ -36,7 +45,16 @@ func ApplyAnthropicNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest
 	}
 
 	tools := make([]ResponsesTool, 0, len(out.Tools))
+	converted = 0
 	for idx, tool := range req.Tools {
+		if unsupportedAnthropicServerTool(tool.Type) {
+			continue
+		}
+		if converted >= len(out.Tools) {
+			return nil
+		}
+		current := out.Tools[converted]
+		converted++
 		if tool.DeferLoading {
 			continue
 		}
@@ -46,7 +64,7 @@ func ApplyAnthropicNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest
 				Parameters: normalizeToolParameters(tool.InputSchema),
 			})
 		} else {
-			tools = append(tools, out.Tools[idx])
+			tools = append(tools, current)
 		}
 	}
 
@@ -118,7 +136,7 @@ func ApplyAnthropicNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest
 			loaded := make([]ResponsesTool, 0, len(names))
 			for _, name := range names {
 				tool, ok := deferred[name]
-				if !ok {
+				if !ok || unsupportedAnthropicServerTool(tool.Type) {
 					continue
 				}
 				loaded = append(loaded, ResponsesTool{

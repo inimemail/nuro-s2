@@ -46,7 +46,7 @@ func isGeminiImageGenerationIntent(geminiBody []byte, models ...string) bool {
 // isGeminiImageOutputModel 匹配以图片为输出的 Gemini 模型名，与图片接口共用
 // isGeminiCompatibleImageModel 判定。
 func isGeminiImageOutputModel(model string) bool {
-	return isGeminiCompatibleImageModel(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/"))
+	return isGeminiNanoBanana3Model(model) || isGeminiCompatibleImageModel(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/"))
 }
 
 // geminiRequestAsksForImageOutput 判断 generationConfig.responseModalities 是否包含 IMAGE。
@@ -57,9 +57,16 @@ func geminiRequestAsksForImageOutput(body []byte) bool {
 		return false
 	}
 	found := false
-	gjson.ParseBytes(body).ForEach(func(key, config gjson.Result) bool {
-		if key.Str == "generationConfig" || key.Str == "generation_config" {
-			found = geminiGenerationConfigAsksForImage(config)
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "generationConfig", "generation_config":
+			found = geminiGenerationConfigAsksForImage(value)
+		case "responseModalities", "response_modalities":
+			found = geminiModalitiesContainImage(value)
+		case "imageConfig", "image_config":
+			found = geminiImageConfigHasFields(value)
+		case "responseFormat", "response_format":
+			found = geminiResponseFormatAsksForImage(value)
 		}
 		return !found
 	})
@@ -71,9 +78,14 @@ func geminiGenerationConfigAsksForImage(config gjson.Result) bool {
 		return false
 	}
 	found := false
-	config.ForEach(func(key, modalities gjson.Result) bool {
-		if key.Str == "responseModalities" || key.Str == "response_modalities" {
-			found = geminiModalitiesContainImage(modalities)
+	config.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "responseModalities", "response_modalities":
+			found = geminiModalitiesContainImage(value)
+		case "imageConfig", "image_config":
+			found = geminiImageConfigHasFields(value)
+		case "responseFormat", "response_format":
+			found = geminiResponseFormatAsksForImage(value)
 		}
 		return !found
 	})
@@ -129,4 +141,54 @@ func GeminiImageGenerationDeniedForContext(c *gin.Context, group *Group, body []
 		c.Set(key, &geminiImageRequestFacts{body: bytes.Clone(body), image: image})
 	}
 	return image
+}
+
+func geminiResponseFormatAsksForImage(rf gjson.Result) bool {
+	if rf.IsObject() {
+		found := false
+		rf.ForEach(func(k, v gjson.Result) bool {
+			switch k.Str {
+			case "type", "modality":
+				found = geminiModalitiesContainImage(v)
+			case "mime_type", "mimeType":
+				found = strings.HasPrefix(strings.ToLower(strings.TrimSpace(v.String())), "image/")
+			case "image_size", "imageSize":
+				found = strings.TrimSpace(v.String()) != ""
+			case "image", "imageConfig", "image_config":
+				found = v.IsObject() || v.Bool()
+			}
+			return !found
+		})
+		return found
+	}
+	if rf.Type == gjson.String || rf.Type == gjson.Number {
+		return geminiModalitiesContainImage(rf)
+	}
+	if rf.IsArray() {
+		found := false
+		rf.ForEach(func(_, item gjson.Result) bool {
+			found = geminiResponseFormatAsksForImage(item)
+			return !found
+		})
+		return found
+	}
+	return false
+}
+
+func geminiImageConfigHasFields(cfg gjson.Result) bool {
+	if !cfg.IsObject() {
+		return false
+	}
+	hasField := false
+	cfg.ForEach(func(_, value gjson.Result) bool {
+		if value.Type == gjson.Null {
+			return true
+		}
+		if value.Type == gjson.String && strings.TrimSpace(value.Str) == "" {
+			return true
+		}
+		hasField = true
+		return false
+	})
+	return hasField
 }

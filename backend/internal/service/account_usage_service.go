@@ -884,7 +884,12 @@ func openAICodexAutoResetModeFromExtra(extra map[string]any) string {
 	if len(extra) == 0 {
 		return openAICodexAutoResetModeOff
 	}
-	return normalizeOpenAICodexAutoResetMode(fmt.Sprint(extra["codex_auto_reset_mode"]))
+	mode, _ := extra["codex_auto_reset_mode"].(string)
+	switch mode {
+	case openAICodexAutoResetModeBoth, openAICodexAutoResetModeShort, openAICodexAutoResetModeLong:
+		return mode
+	}
+	return openAICodexAutoResetModeOff
 }
 
 func parseExtraBool(value any) bool {
@@ -1095,6 +1100,15 @@ func (s *AccountUsageService) queryOpenAIWhamUsage(ctx context.Context, account 
 		return nil, nil, fmt.Errorf("read openai wham usage response: %w", readErr)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if matchesRevokedWhamCredential(account, resp, body) {
+			if repo, ok := s.accountRepo.(interface {
+				MarkOpenAIWhamRevokedIfCurrent(context.Context, int64, map[string]any, *int64) (bool, error)
+			}); ok {
+				if _, err := repo.MarkOpenAIWhamRevokedIfCurrent(ctx, account.ID, account.Credentials, account.ProxyID); err != nil {
+					return nil, nil, errors.New("could not persist revoked OAuth status")
+				}
+			}
+		}
 		return nil, nil, fmt.Errorf("openai wham usage returned status %d", resp.StatusCode)
 	}
 
@@ -1568,7 +1582,7 @@ func (s *AccountUsageService) SetOpenAICodexAutoResetMode(ctx context.Context, a
 		return nil, infraerrors.New(http.StatusConflict, "SPARK_SHADOW_RESET_NOT_SUPPORTED", "spark shadow account does not support credit reset; reset the parent account")
 	}
 
-	normalizedMode := normalizeOpenAICodexAutoResetMode(mode)
+	normalizedMode := openAICodexAutoResetModeFromExtra(map[string]any{"codex_auto_reset_mode": mode})
 	if normalizedMode != openAICodexAutoResetModeOff {
 		if len(account.Extra) == 0 {
 			normalizedMode = openAICodexAutoResetModeOff
@@ -2922,6 +2936,26 @@ func hasOpenAIQuotaObservation(updates map[string]any) bool {
 		if value, ok := cnParseF64(updates[key]); ok && value >= 0 {
 			return true
 		}
+	}
+	return false
+}
+
+const OpenAIWhamRevoked = "openai_oauth_token_revoked"
+
+func matchesRevokedWhamCredential(a *Account, resp *http.Response, body []byte) bool {
+	if a == nil || a.ID <= 0 || a.Platform != PlatformOpenAI || a.Type != AccountTypeOAuth || a.IsShadow() || a.IsCredentialShadow() || a.IsOpenAIAgentIdentity() ||
+		resp == nil || resp.StatusCode != http.StatusUnauthorized || resp.Request == nil || resp.Request.URL == nil ||
+		resp.Request.URL.String() != openAIWhamUsageURL || resp.Request.Method != http.MethodGet || resp.Request.Response != nil ||
+		len(body) >= 1<<20 || !gjson.ValidBytes(body) {
+		return false
+	}
+	token := a.GetOpenAIAccessToken()
+	if token == "" || resp.Request.Header.Get("Authorization") != "Bearer "+token {
+		return false
+	}
+	switch gjson.GetBytes(body, "error.code").String() {
+	case "token_revoked", "token_invalidated":
+		return true
 	}
 	return false
 }

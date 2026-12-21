@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -84,4 +85,29 @@ func TestMemoryOpenAIImageTaskUsesConfiguredRetention(t *testing.T) {
 	task := &openAIImageTask{ID: "task-retention", Model: "gpt-image-1", CreatedAt: now, UpdatedAt: now}
 	public := standardMemoryOpenAIImageTaskWithRetention(task, "/v1/images/tasks/task-retention", 6*time.Hour)
 	require.Equal(t, now.Add(6*time.Hour).Unix(), public.ExpiresAt)
+}
+
+func TestReview031MemoryStoreRetention(t *testing.T) {
+	for _, tc := range []struct {
+		hours, seconds int
+		want           time.Duration
+	}{{0, 0, 24 * time.Hour}, {0, 45, 45 * time.Second}, {5, 45, 5 * time.Hour}} {
+		cfg := &config.Config{}
+		cfg.Gateway.ImageTasks.RetentionHours = tc.hours
+		cfg.Gateway.ImageTaskResultTTLSeconds = tc.seconds
+		h := &OpenAIGatewayHandler{cfg: cfg}
+		store := h.ensureImageTaskStore()
+		require.Equal(t, tc.want, store.retention)
+		_, created := store.submit("owner", "id", "endpoint", "model")
+		require.True(t, created)
+		store.markRunning("owner", "id")
+		store.cleanupLocked(time.Now().Add(tc.want + time.Second))
+		require.NotNil(t, store.get("owner", "id"))
+		store.markSuccess("owner", "id", 200, nil)
+		finished := store.get("owner", "id").UpdatedAt
+		store.markError("owner", "id", 500, "ignored", nil)
+		require.Equal(t, finished, store.get("owner", "id").UpdatedAt)
+		store.cleanupLocked(finished.Add(tc.want + time.Second))
+		require.Nil(t, store.get("owner", "id"))
+	}
 }

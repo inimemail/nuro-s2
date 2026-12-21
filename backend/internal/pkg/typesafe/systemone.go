@@ -24,11 +24,8 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 		return "", err
 	}
 	model, err := requiredString(envelope["model"], "model")
-	if err != nil || model != JevLatestModel {
-		if err != nil {
-			return "", err
-		}
-		return "", fmt.Errorf("model must be %s", JevLatestModel)
+	if err != nil {
+		return "", err
 	}
 	if err := validateStringObjectOrArray(envelope["state"], "state"); err != nil {
 		return "", err

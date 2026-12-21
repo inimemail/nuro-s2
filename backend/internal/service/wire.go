@@ -552,9 +552,10 @@ func ProvideScheduledTestRunnerService(
 	scheduledSvc *ScheduledTestService,
 	accountTestSvc *AccountTestService,
 	rateLimitSvc *RateLimitService,
-	cfg *config.Config,
+	cfg *config.Config, lock LeaderLockCache,
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+	svc.lock = lock
 	svc.Start()
 	return svc
 }
@@ -902,10 +903,11 @@ func ProvideChannelMonitorService(
 // 通过 SetScheduler 注入回 service 后再 Start，确保启动时加载所有 enabled monitor，
 // 后续 CRUD 也能即时同步任务表。Runner.Stop 由 cleanup function 调用。
 // settingService 用于 runner 每次 fire 读取功能开关。
-func ProvideChannelMonitorRunner(svc *ChannelMonitorService, settingService *SettingService, quotaFetcher *ChannelMonitorQuotaFetcher) *ChannelMonitorRunner {
+func ProvideChannelMonitorRunner(svc *ChannelMonitorService, settingService *SettingService, quotaFetcher *ChannelMonitorQuotaFetcher, lock LeaderLockCache) *ChannelMonitorRunner {
 	r := NewChannelMonitorRunner(svc, settingService)
 	svc.SetScheduler(r)
 	svc.SetQuotaFetcher(quotaFetcher)
+	r.lock = lock
 	r.Start()
 	return r
 }

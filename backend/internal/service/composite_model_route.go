@@ -22,6 +22,7 @@ const (
 	CompositeRouteEndpointVoice           = "voice"
 	CompositeRouteEndpointSearch          = "search"
 	CompositeRouteEndpointGemini          = "gemini"
+	CompositeRouteEndpointSystemOne       = "systemone"
 	CompositeRouteSourceExplicit          = "route"
 	CompositeRouteSourceDetector          = "detector"
 )
@@ -80,7 +81,7 @@ type CompositeModelRouteRepository interface {
 
 func normalizeCompositeRouteEndpoint(endpoint string) string {
 	switch strings.ToLower(strings.TrimSpace(endpoint)) {
-	case CompositeRouteEndpointMessages, CompositeRouteEndpointCountTokens, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, CompositeRouteEndpointVideos, CompositeRouteEndpointVoice, CompositeRouteEndpointSearch, CompositeRouteEndpointGemini:
+	case CompositeRouteEndpointMessages, CompositeRouteEndpointCountTokens, CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointEmbeddings, CompositeRouteEndpointImages, CompositeRouteEndpointVideos, CompositeRouteEndpointVoice, CompositeRouteEndpointSearch, CompositeRouteEndpointGemini, CompositeRouteEndpointSystemOne:
 		return strings.ToLower(strings.TrimSpace(endpoint))
 	default:
 		return CompositeRouteEndpointAny
@@ -126,6 +127,10 @@ func (r *CompositeRouteResolver) CatalogModels(ctx context.Context, groupID int6
 	if err != nil {
 		return nil, err
 	}
+	return compositeCatalogModels(routes, models, endpoint, includeSystemOne), nil
+}
+
+func compositeCatalogModels(routes []CompositeModelRoute, models []string, endpoint string, includeSystemOne bool) []string {
 	seen := make(map[string]bool, len(models)+len(routes))
 	for _, model := range models {
 		if model != "" && !strings.Contains(model, "*") {
@@ -169,12 +174,12 @@ func (r *CompositeRouteResolver) CatalogModels(ctx context.Context, groupID int6
 		result = append(result, model)
 	}
 	sort.Strings(result)
-	return result, nil
+	return result
 }
 
 func (r *CompositeRouteResolver) CreateRoute(ctx context.Context, groupID int64, in CompositeRouteInput) (*CompositeModelRoute, error) {
 	in = normalizeCompositeRouteInput(in)
-	if in.PublicModel == "" || in.UpstreamModel == "" || !isCompositeConcretePlatform(in.TargetPlatform) {
+	if in.PublicModel == "" || in.UpstreamModel == "" || !validCompositeRouteTarget(in.Endpoint, in.TargetPlatform) {
 		return nil, infraerrors.BadRequest("COMPOSITE_ROUTE_INVALID", "invalid composite route")
 	}
 	routes, err := r.repo.ListByGroup(ctx, groupID, true)
@@ -195,7 +200,7 @@ func (r *CompositeRouteResolver) CreateRoute(ctx context.Context, groupID int64,
 
 func (r *CompositeRouteResolver) UpdateRoute(ctx context.Context, id int64, in CompositeRouteInput) (*CompositeModelRoute, error) {
 	in = normalizeCompositeRouteInput(in)
-	if in.PublicModel == "" || in.UpstreamModel == "" || !isCompositeConcretePlatform(in.TargetPlatform) {
+	if in.PublicModel == "" || in.UpstreamModel == "" || !validCompositeRouteTarget(in.Endpoint, in.TargetPlatform) {
 		return nil, infraerrors.BadRequest("COMPOSITE_ROUTE_INVALID", "invalid composite route")
 	}
 	row := &CompositeModelRoute{ID: id, PublicModel: in.PublicModel, MatchType: in.MatchType, TargetPlatform: in.TargetPlatform, UpstreamModel: in.UpstreamModel, Endpoint: in.Endpoint, Priority: in.Priority, Enabled: in.Enabled, Notes: in.Notes}
@@ -348,9 +353,17 @@ func DetectCompositeModelPlatform(model string) (string, bool) {
 	return "", false
 }
 
+// TypeSafe only speaks System One. Never accept a wildcard endpoint for it.
+func validCompositeRouteTarget(endpoint, platform string) bool {
+	if endpoint == CompositeRouteEndpointSystemOne {
+		return IsSystemOnePlatform(platform)
+	}
+	return platform != PlatformTypeSafe && isCompositeConcretePlatform(platform)
+}
+
 func isCompositeConcretePlatform(platform string) bool {
 	switch platform {
-	case PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline, PlatformOllamaCloud:
+	case PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepSeek, PlatformMiniMax, PlatformOpenCodeGo, PlatformCommandCode, PlatformCline, PlatformOllamaCloud, PlatformTypeSafe:
 		return true
 	default:
 		return false

@@ -32,6 +32,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const geminiStickySessionTTL = time.Hour
@@ -1286,7 +1287,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	imageCount := 0
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	if isImageGenerationModel(originalModel) && !failedOutcome && !neutralOutcome && !clientDisconnect {
+	if (isImageGenerationModel(originalModel) || isGeminiNanoBanana3Model(originalModel) || isGeminiNanoBanana3Model(mappedModel)) && !failedOutcome && !neutralOutcome && !clientDisconnect {
 		imageCount = c.GetInt(geminiObservedImageCountKey)
 	}
 
@@ -1303,6 +1304,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		FailedOutcome:    failedOutcome,
 		NeutralOutcome:   neutralOutcome,
 		ImageCount:       imageCount,
+		SearchCount:      geminiNanoSearchCount(c, mappedModel),
 		ImageSize:        imageSize,
 		ImageInputSize:   imageInputSize,
 	}, nil
@@ -1337,12 +1339,14 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 
 	// 过滤掉 parts 为空的消息（Gemini API 不接受空 parts）
-	if filteredBody, err := filterEmptyPartsFromGeminiRequest(body); err == nil {
-		body = filteredBody
+	if action != "interactions" {
+		if filteredBody, err := filterEmptyPartsFromGeminiRequest(body); err == nil {
+			body = filteredBody
+		}
 	}
 
 	switch action {
-	case "generateContent", "streamGenerateContent", "countTokens":
+	case "interactions", "generateContent", "streamGenerateContent", "countTokens":
 		// ok
 	default:
 		return nil, s.writeGoogleError(c, http.StatusNotFound, "Unsupported action: "+action)
@@ -1350,13 +1354,28 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
 	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
+	if action != "interactions" {
+		body = ensureGeminiFunctionCallThoughtSignatures(body)
+	}
 
 	mappedModel := originalModel
-	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
+	if action == "interactions" || account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
 	}
-	if isImageGenerationModel(mappedModel) {
+	if action == "interactions" {
+		if !IsGeminiInteractionsSupportedAccount(account) || !IsSafeGeminiModelPathSegment(mappedModel) {
+			return nil, s.writeGoogleError(c, 400, "Unsupported interaction request")
+		}
+		if gjson.GetBytes(body, "model").String() != mappedModel {
+			rewritten, e := sjson.SetBytes(body, "model", mappedModel)
+			if e != nil {
+				return nil, e
+			}
+			body = rewritten
+		}
+		c.Set(geminiObservedImageCountKey, 0)
+	}
+	if isImageGenerationModel(mappedModel) || isGeminiNanoBanana3Model(mappedModel) {
 		ctx = WithNonOpenAIPoolRequestKind(ctx, NonOpenAIPoolRequestKindImage)
 	}
 
@@ -1395,7 +1414,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				return nil, "", err
 			}
 
-			fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, mappedModel, upstreamAction, useUpstreamStream)
+			fullURL, err := geminiNativeActionURL(normalizedBaseURL, mappedModel, upstreamAction, useUpstreamStream)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1463,7 +1482,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					return nil, "", err
 				}
 
-				fullURL, err := buildGeminiAIStudioModelActionURL(normalizedBaseURL, mappedModel, upstreamAction, useUpstreamStream)
+				fullURL, err := geminiNativeActionURL(normalizedBaseURL, mappedModel, upstreamAction, useUpstreamStream)
 				if err != nil {
 					return nil, "", err
 				}
@@ -1481,7 +1500,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	case AccountTypeServiceAccount:
 		buildReq = func(ctx context.Context) (*http.Request, string, error) {
-			fullURL, err := buildVertexGeminiAccountURL(account, mappedModel, upstreamAction, useUpstreamStream)
+			fullURL, err := vertexNativeActionURL(account, mappedModel, upstreamAction, useUpstreamStream)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1564,7 +1583,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, safeUpstreamErrorMessage)
 		}
 
-		// 错误策略优先：匹配则跳过重试直接处理。
+		// Read interaction errors once below. Rebuilding the body here would
+		// lose read failures and hide truncation before the replay decision.
+		if action == "interactions" && resp.StatusCode >= 400 {
+			break
+		}
 		checkedPolicy, resp = s.checkErrorPolicyInLoop(ctx, account, resp, mappedModel)
 		if checkedPolicy != nil && *checkedPolicy != ErrorPolicyNone {
 			break
@@ -1656,7 +1679,37 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	isOAuth := account.Type == AccountTypeOAuth
 
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		const errorBodyLimit = 2 << 20
+		limit := int64(errorBodyLimit)
+		if action == "interactions" {
+			limit++ // distinguish an exact fit from a truncated rejection
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+		if action == "interactions" {
+			complete := readErr == nil && len(respBody) <= errorBodyLimit && gjson.ValidBytes(respBody)
+			respBody = respBody[:min(len(respBody), errorBodyLimit)]
+			if !geminiBoundPoolRetryable(ctx, account, resp.StatusCode) {
+				checkedPolicy = s.checkGeminiErrorBody(ctx, account, resp.StatusCode, respBody, mappedModel)
+			}
+			// Only a complete rejection without usage may be replayed.
+			usage, hasUsage := geminiInteractionErrorUsage(respBody)
+			status := resp.StatusCode
+			if !complete || hasUsage || !geminiInteractionRejected(status, respBody) {
+				if checkedPolicy == nil || *checkedPolicy == ErrorPolicyNone || *checkedPolicy == ErrorPolicyMatched {
+					s.handleGeminiUpstreamError(ctx, account, status, resp.Header, respBody, mappedModel)
+				}
+				setOpsUpstreamError(c, status, safeUpstreamErrorMessage, "")
+				if status >= 500 || status == http.StatusRequestTimeout {
+					status = http.StatusBadGateway
+				}
+				_ = s.writeGoogleError(c, status, safeUpstreamErrorMessage)
+				result := &ForwardResult{RequestID: requestID, Model: originalModel, UpstreamModel: mappedModel, Stream: stream, Duration: time.Since(startTime), FailedOutcome: true, NeutralOutcome: status == http.StatusBadRequest}
+				if usage != nil {
+					result.Usage = *usage
+				}
+				return result, nil
+			}
+		}
 		if isGeminiCachedContentNotFound(resp.StatusCode, respBody) {
 			return nil, s.writeGoogleError(c, http.StatusForbidden, "CachedContent not found (or permission denied)")
 		}
@@ -1829,7 +1882,17 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	failedOutcome := false
 	neutralOutcome := false
 
-	if stream {
+	if action == "interactions" {
+		res, e := s.readInteraction(c, resp, stream, startTime)
+		if e != nil {
+			return nil, e
+		}
+		usage = res.usage
+		firstTokenMs = res.firstTokenMs
+		clientDisconnect = res.clientDisconnect
+		failedOutcome = res.failedOutcome
+		neutralOutcome = res.neutralOutcome
+	} else if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth)
 		if err != nil {
 			return nil, err
@@ -1875,7 +1938,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	imageCount := 0
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	if isImageGenerationModel(originalModel) && !failedOutcome && !neutralOutcome && !clientDisconnect {
+	if (action == "interactions" || isImageGenerationModel(originalModel) || isGeminiImageOutputModel(mappedModel) || isGeminiNanoBanana3Model(originalModel)) && !failedOutcome && !neutralOutcome && !clientDisconnect {
 		imageCount = c.GetInt(geminiObservedImageCountKey)
 	}
 
@@ -1892,6 +1955,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		FailedOutcome:    failedOutcome,
 		NeutralOutcome:   neutralOutcome,
 		ImageCount:       imageCount,
+		SearchCount:      geminiNanoSearchCount(c, mappedModel),
 		ImageSize:        imageSize,
 		ImageInputSize:   imageInputSize,
 	}, nil
@@ -1910,15 +1974,19 @@ func (s *GeminiMessagesCompatService) checkErrorPolicyInLoop(ctx context.Context
 	rebuilt := new(http.Response)
 	*rebuilt = *resp
 	rebuilt.Body = io.NopCloser(bytes.NewReader(body))
-	if isGeminiCachedContentNotFound(resp.StatusCode, body) {
+	return s.checkGeminiErrorBody(ctx, account, resp.StatusCode, body, requestedModel...), rebuilt
+}
+
+func (s *GeminiMessagesCompatService) checkGeminiErrorBody(ctx context.Context, account *Account, status int, body []byte, requestedModel ...string) *ErrorPolicyResult {
+	if isGeminiCachedContentNotFound(status, body) {
 		policy := ErrorPolicySkipped
-		return &policy, rebuilt
+		return &policy
 	}
 	if s.rateLimitService == nil {
-		return nil, rebuilt
+		return nil
 	}
-	policy := s.rateLimitService.CheckErrorPolicy(ctx, account, resp.StatusCode, body, requestedModel...)
-	return &policy, rebuilt
+	policy := s.rateLimitService.CheckErrorPolicy(ctx, account, status, body, requestedModel...)
+	return &policy
 }
 
 func (s *GeminiMessagesCompatService) finalErrorPolicy(ctx context.Context, account *Account, status int, body []byte, model string, checked *ErrorPolicyResult) ErrorPolicyResult {
@@ -3535,7 +3603,52 @@ type geminiUsageSnapshot struct {
 }
 
 func (snapshot *geminiUsageSnapshot) observe(data []byte) *ClaudeUsage {
-	usage, updated := snapshot.Observe(gjson.GetBytes(data, "usageMetadata"))
+	return snapshot.observeUsagePaths(data, false, "usageMetadata", "usage_metadata", "usage", "interaction.usage", "interaction.usage_metadata", "interaction.usageMetadata")
+}
+
+var geminiInteractionUsagePaths = [...]string{
+	"usageMetadata", "usage_metadata", "usage",
+	"interaction.usageMetadata", "interaction.usage_metadata", "interaction.usage",
+}
+
+// Even an unknown usage format prevents replay. A broken response can still
+// contain a complete usage object, but a cut-off number is not a usage count.
+func geminiInteractionErrorUsage(data []byte) (*ClaudeUsage, bool) {
+	var valid []string
+	present := false
+	for _, path := range geminiInteractionUsagePaths {
+		v := gjson.GetBytes(data, path)
+		if v.Type == gjson.Null {
+			continue
+		}
+		present = true
+		if v.IsObject() && gjson.Valid(v.Raw) {
+			valid = append(valid, path)
+		}
+	}
+	var snapshot geminiUsageSnapshot
+	return snapshot.observeUsagePaths(data, true, valid...), present
+}
+
+// A relay may include only input counters on the envelope and final output
+// counters inside the interaction. Overlay cumulative fields, never add them.
+func (snapshot *geminiUsageSnapshot) observeInteraction(data []byte) *ClaudeUsage {
+	return snapshot.observeUsagePaths(data, true, geminiInteractionUsagePaths[:]...)
+}
+
+func (snapshot *geminiUsageSnapshot) observeUsagePaths(data []byte, merge bool, paths ...string) *ClaudeUsage {
+	var usage antigravity.ClaudeUsage
+	var updated bool
+	for _, path := range paths {
+		if v := gjson.GetBytes(data, path); v.IsObject() {
+			if next, ok := snapshot.Observe(v); ok {
+				usage, updated = next, true
+				if !merge {
+					break
+				}
+			}
+		}
+	}
 	if !updated {
 		return nil
 	}
@@ -4566,22 +4679,31 @@ func convertClaudeGenerationConfig(req map[string]any) map[string]any {
 }
 
 func (s *GeminiMessagesCompatService) extractImageInputSize(body []byte) string {
-	var req struct {
-		GenerationConfig *struct {
-			ImageConfig *struct {
-				ImageSize string `json:"imageSize"`
-			} `json:"imageConfig"`
-		} `json:"generationConfig"`
+	var size, highest string
+	var visit func(gjson.Result)
+	visit = func(r gjson.Result) {
+		if r.IsArray() {
+			r.ForEach(func(_, v gjson.Result) bool { visit(v); return true })
+			return
+		}
+		if !r.IsObject() {
+			return
+		}
+		r.ForEach(func(k, v gjson.Result) bool {
+			switch k.Str {
+			case "generationConfig", "generation_config", "imageConfig", "image_config", "responseFormat", "response_format", "image":
+				visit(v)
+			case "imageSize", "image_size", "resolution":
+				if tier, ok := ClassifyImageBillingTier(v.String()); ok && imageTierRank(tier) > imageTierRank(highest) {
+					highest = tier
+					size = strings.TrimSpace(v.String())
+				}
+			}
+			return true
+		})
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return ""
-	}
-
-	if req.GenerationConfig != nil && req.GenerationConfig.ImageConfig != nil {
-		return strings.TrimSpace(req.GenerationConfig.ImageConfig.ImageSize)
-	}
-
-	return ""
+	visit(gjson.ParseBytes(body))
+	return size
 }
 
 // isVertexSharedCapacity429 判断 Vertex 429 是否为按量付费共享容量不足：RESOURCE_EXHAUSTED、

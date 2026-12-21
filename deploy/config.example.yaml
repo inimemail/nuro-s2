@@ -269,6 +269,8 @@ gateway:
   non_stream_client_disconnect_timeout: 0
   # Private S3 and a common VIDEO_OWNER_HMAC_KEY are required on every Go
   # replica. See deploy/video-read.md. No load balancer affinity is needed.
+  # OAuth 默认策略。API Key 视频中继仅按账号显式开启，不继承该设置。
+  # 中继须同时支持文件上传、Responses 视频输入与删除。要求帧审核时仅使用合格 OAuth。
   codex_video_read_bridge_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
@@ -565,6 +567,9 @@ gateway:
     max_waiting_requests: 100
   # OpenAI image async task queue (/v1/images/*/async; legacy taskrun/taskid also supported)
   # OpenAI 图片异步任务队列（推荐 /v1/images/*/async；同时兼容旧 taskrun/taskid）
+  # 仅在未配置下方 retention_hours 或其值为 0 时生效。两者均为 0 时保留 24 小时。
+  image_task_result_ttl_seconds: 0
+  # 过期的运行中任务终止为错误，不自动重复生成。升级前等待旧 worker 完成在途任务。
   image_tasks:
     # Worker count in this process; increase together with account capacity
     # 当前进程的图片任务 worker 数量；可随账号容量增加

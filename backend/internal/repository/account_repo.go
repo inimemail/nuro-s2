@@ -4246,3 +4246,30 @@ func (r *accountRepository) ClearModelRateLimitIfOwned(ctx context.Context, id i
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return nil
 }
+
+// Match the same credential owner and version even if a refresh finished in flight.
+func (r *accountRepository) MarkOpenAIWhamRevokedIfCurrent(ctx context.Context, id int64, credentials map[string]any, proxy *int64) (bool, error) {
+	if r == nil || r.sql == nil || id <= 0 || len(credentials) == 0 {
+		return false, errors.New("invalid OAuth state update")
+	}
+	expected, err := json.Marshal(normalizeJSONMap(credentials))
+	if err != nil {
+		return false, err
+	}
+	result, err := r.sql.ExecContext(ctx, `WITH updated AS (
+ UPDATE accounts SET status='error', schedulable=false,error_message=$1,updated_at=NOW()
+ WHERE id=$2 AND deleted_at IS NULL AND platform='openai' AND type='oauth'
+ AND status='active' AND parent_account_id IS NULL AND credentials=$3::jsonb
+ AND proxy_id IS NOT DISTINCT FROM $4 RETURNING id)
+ INSERT INTO scheduler_outbox (event_type,account_id,group_id,payload)
+ SELECT $5,id,NULL,NULL FROM updated`, service.OpenAIWhamRevoked, id, string(expected), proxy, service.SchedulerOutboxEventAccountChanged)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
+}

@@ -19,6 +19,7 @@ func DefaultModels() []Model {
 	methods := []string{"generateContent", "streamGenerateContent"}
 	return []Model{
 		{Name: "models/gemini-3.1-flash-image", SupportedGenerationMethods: methods},
+		{Name: "models/gemini-nano-banana-3", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-3.1-flash-image-preview", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-3.1-flash-lite-image", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-3-pro-image", SupportedGenerationMethods: methods},

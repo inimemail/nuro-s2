@@ -26,9 +26,11 @@ const (
 )
 
 var (
-	openAIResponsesRejectedNamespaceParamPattern = regexp.MustCompile(`(?i)^input\[(\d+)\]\.namespace$`)
-	openAIResponsesRejectedStatusParamPattern    = regexp.MustCompile(`(?i)^input\[(\d+)\]\.status$`)
-	openAIResponsesRejectedMessageParamPattern   = regexp.MustCompile(`(?i)(?:unknown|unsupported)[ _-]+parameter\s*(?::|=|is)?\s*["']?(max_output_tokens|input\[\d+\]\.(?:namespace|status))(?:["']|\b)`)
+	openAIResponsesInvalidTypeMessageParamPattern = regexp.MustCompile(`(?i)invalid[ _-]+type\s+for\s+["']?(input\[\d+\]\.content)(?:["']|\b)[^\n]*\b(?:got|received)\s+null\b`)
+	openAIResponsesRejectedContentIndexPattern    = regexp.MustCompile(`^input\[(\d+)\]\.content$`)
+	openAIResponsesRejectedNamespaceParamPattern  = regexp.MustCompile(`(?i)^input\[(\d+)\]\.namespace$`)
+	openAIResponsesRejectedStatusParamPattern     = regexp.MustCompile(`(?i)^input\[(\d+)\]\.status$`)
+	openAIResponsesRejectedMessageParamPattern    = regexp.MustCompile(`(?i)(?:unknown|unsupported)[ _-]+parameter\s*(?::|=|is)?\s*["']?(max_output_tokens|input\[\d+\]\.(?:namespace|status))(?:["']|\b)`)
 )
 
 type openAIResponsesRejectedFieldRetryState struct {
@@ -369,6 +371,18 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 	}
 	code := strings.ToLower(strings.TrimSpace(openAIResponsesRejectedErrorField(responseBody, "code")))
 	message := strings.ToLower(strings.TrimSpace(openAIResponsesRejectedErrorField(responseBody, "message")))
+	if isExplicitOpenAIResponsesNullContentRejection(code, message) {
+		param := strings.TrimSpace(openAIResponsesRejectedErrorField(responseBody, "param"))
+		match := openAIResponsesInvalidTypeMessageParamPattern.FindStringSubmatch(message)
+		if len(match) == 2 && (param == "" || param == match[1]) {
+			if idx := openAIResponsesRejectedContentIndexPattern.FindStringSubmatch(match[1]); len(idx) == 2 {
+				if n, err := strconv.Atoi(idx[1]); err == nil {
+					return normalizeOpenAIResponsesRejectedNullContentAtIndex(body, n)
+				}
+			}
+		}
+		return nil, "", false, nil
+	}
 	if !isExplicitOpenAIResponsesFieldRejection(code, message) {
 		return nil, "", false, nil
 	}
@@ -521,4 +535,39 @@ func removeOpenAIResponsesRejectedNamespaceAtIndex(body []byte, index int) ([]by
 		return nil, "", false, fmt.Errorf("delete rejected namespace at input[%d]: %w", index, err)
 	}
 	return retryBody, fmt.Sprintf("input[%d].namespace", index), true, nil
+}
+
+func isExplicitOpenAIResponsesNullContentRejection(code, message string) bool {
+	code = strings.TrimSpace(code)
+	return (code == "invalid_type" || code == "invalid_request_error" || code == "") &&
+		openAIResponsesInvalidTypeMessageParamPattern.MatchString(strings.TrimSpace(message))
+}
+
+func normalizeOpenAIResponsesRejectedNullContentAtIndex(body []byte, index int) ([]byte, string, bool, error) {
+	itemPath := fmt.Sprintf("input.%d", index)
+	item := gjson.GetBytes(body, itemPath)
+	content := gjson.GetBytes(body, itemPath+".content")
+	if !item.IsObject() || !content.Exists() || content.Type != gjson.Null {
+		return nil, "", false, nil
+	}
+
+	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+	role := strings.TrimSpace(item.Get("role").String())
+	contentPath := itemPath + ".content"
+	switch {
+	case itemType == "reasoning":
+		retryBody, err := sjson.DeleteBytes(body, contentPath)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("delete rejected null content at input[%d]: %w", index, err)
+		}
+		return retryBody, "indexed reasoning null content rejection", true, nil
+	case itemType == "message" || role != "":
+		retryBody, err := sjson.SetBytes(body, contentPath, "")
+		if err != nil {
+			return nil, "", false, fmt.Errorf("normalize rejected null content at input[%d]: %w", index, err)
+		}
+		return retryBody, "indexed message null content rejection", true, nil
+	default:
+		return nil, "", false, nil
+	}
 }

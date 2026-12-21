@@ -424,6 +424,27 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it.each(['ollama_cloud', 'typesafe'] as const)('keeps %s disabled after clearing the list with a blank mapping row', async (platform) => {
+    const account = {
+      ...buildAccount(),
+      platform,
+      credentials: { api_key: 'fixture-key', model_mapping: { 'gpt-oss:120b': 'gpt-oss:120b' } },
+      extra: { allowed_models: ['qwen3.5:397b'] }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    const wrapper = mountModal(account)
+    const choose = (key: string) => wrapper.findAll('button').find(button => button.text().trim() === 'admin.accounts.' + key)!.trigger('click')
+    await choose('modelMapping')
+    await choose('addMapping')
+    await choose('modelWhitelist')
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.lastCall?.[1].credentials.model_mapping).toBeUndefined()
+    expect(updateAccountMock.mock.lastCall?.[1].extra.allowed_models).toEqual([])
+    wrapper.unmount()
+  })
+
   it('fills only confirmed upstream group fields and preserves the existing save payload', async () => {
     const account = buildAccount()
     account.notes = 'Keep my existing note'
@@ -1558,6 +1579,36 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { raw: [' Chat_Completions ', 'embeddings-disabled'], chat: true, embeddings: false },
+    { raw: { ' EMBEDDINGS ': true, chat_completions: false }, chat: false, embeddings: true },
+    { raw: { ' Chat_Completions ': true, embeddings: true }, chat: true, embeddings: true },
+    { raw: ['seedance'], chat: false, embeddings: false },
+    { raw: [], chat: false, embeddings: false },
+    { raw: { chat_completions: false, embeddings: false }, chat: false, embeddings: false },
+    { raw: null, chat: true, embeddings: true }
+  ])('preserves imported endpoint and relay eligibility on edit: $raw', async ({ raw, chat, embeddings }) => {
+    const account = buildAccount()
+    account.credentials.openai_capabilities = raw
+    account.extra = { codex_video_read_bridge: chat }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const relay = wrapper.getComponent({ name: 'VideoRelayControl' }).get<HTMLInputElement>('input')
+    expect(relay.element.disabled).toBe(!chat)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-chat_completions"]').element.checked).toBe(chat)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="openai-endpoint-capability-embeddings"]').element.checked).toBe(embeddings)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const saved = updateAccountMock.mock.calls[0][1]
+    const selected = [...(chat ? ['chat_completions'] : []), ...(embeddings ? ['embeddings'] : [])]
+    expect(saved.credentials.openai_capabilities).toEqual(selected.length === 2 ? undefined : selected)
+    expect(saved.extra?.codex_video_read_bridge === true).toBe(chat)
+    if (Array.isArray(raw) && raw.includes('seedance')) expect(saved.credentials.seedance_enabled).toBe(true)
+    wrapper.unmount()
+  })
+
   it('submits OpenAI APIKey endpoint capabilities from credentials', async () => {
     const account = buildAccount()
     account.credentials.openai_capabilities = ['chat_completions']
@@ -1758,6 +1809,15 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.openai_capabilities).toEqual([
       'chat_completions'
     ])
+  })
+
+  it.each([false, true, undefined])('checks Responses support before enabling API key video relay (%s)', async (supported) => {
+    const account = buildAccount()
+    account.extra = { openai_responses_supported: supported }
+    const wrapper = mountModal(account)
+    const relay = wrapper.getComponent({ name: 'VideoRelayControl' })
+    expect(relay.get<HTMLInputElement>('input').element.disabled).toBe(supported === false)
+    wrapper.unmount()
   })
 
   it('disables text generation protocol when only embeddings requests are accepted', async () => {

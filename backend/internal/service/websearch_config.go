@@ -26,7 +26,7 @@ type WebSearchEmulationConfig struct {
 
 // WebSearchProviderConfig describes a single search provider.
 type WebSearchProviderConfig struct {
-	Type             string `json:"type"`                    // Brave, Tavily or Exa
+	Type             string `json:"type"`                    // Brave, Tavily, Exa or SearchApi
 	APIKey           string `json:"api_key,omitempty"`       // secret — omitted in API responses
 	APIKeyConfigured bool   `json:"api_key_configured"`      // read-only mask
 	QuotaLimit       *int64 `json:"quota_limit"`             // nil = unlimited, >0 = limited
@@ -40,8 +40,9 @@ type WebSearchProviderConfig struct {
 
 const maxWebSearchProviders = 10
 
-// Older nodes route unrecognized providers through Brave. Keep Exa credentials
+// Older nodes route unrecognized providers through Brave. Keep newer credentials
 // in a separate setting that those nodes do not read.
+const settingKeyWebSearchSearchAPI = "web_search_emulation_searchapi"
 const settingKeyWebSearchExa = "web_search_emulation_exa"
 
 type webSearchExaSetting struct {
@@ -50,9 +51,10 @@ type webSearchExaSetting struct {
 }
 
 var validProviderTypes = map[string]bool{
-	websearch.ProviderTypeBrave:  true,
-	websearch.ProviderTypeTavily: true,
-	websearch.ProviderTypeExa:    true,
+	websearch.ProviderTypeBrave:     true,
+	websearch.ProviderTypeTavily:    true,
+	websearch.ProviderTypeExa:       true,
+	websearch.ProviderTypeSearchAPI: true,
 }
 
 func validateWebSearchConfig(cfg *WebSearchEmulationConfig) error {
@@ -186,6 +188,20 @@ func (s *SettingService) SaveWebSearchEmulationConfig(ctx context.Context, cfg *
 
 func marshalWebSearchSettings(cfg *WebSearchEmulationConfig) (map[string]string, error) {
 	legacy := *cfg
+	searchAPI := ""
+	for index, provider := range cfg.Providers {
+		if provider.Type != websearch.ProviderTypeSearchAPI {
+			continue
+		}
+		body, err := json.Marshal(webSearchExaSetting{Provider: provider, Position: index})
+		if err != nil {
+			return nil, err
+		}
+		searchAPI = string(body)
+		legacy.Providers = slices.Delete(slices.Clone(cfg.Providers), index, index+1)
+		break
+	}
+	cfg = &legacy
 	exa := ""
 	for index, provider := range cfg.Providers {
 		if provider.Type != websearch.ProviderTypeExa {
@@ -206,28 +222,38 @@ func marshalWebSearchSettings(cfg *WebSearchEmulationConfig) (map[string]string,
 	return map[string]string{
 		SettingKeyWebSearchEmulationConfig: string(body),
 		settingKeyWebSearchExa:             exa,
+		settingKeyWebSearchSearchAPI:       searchAPI,
 	}, nil
 }
 
 func webSearchConfigFromSettings(settings map[string]string) (*WebSearchEmulationConfig, error) {
 	cfg := parseWebSearchConfigJSON(settings[SettingKeyWebSearchEmulationConfig])
-	raw := settings[settingKeyWebSearchExa]
+	// Exa indexes the legacy list. Insert SearchApi last at its final position.
+	if err := insertWebSearchProvider(cfg, settings[settingKeyWebSearchExa], websearch.ProviderTypeExa); err != nil {
+		return nil, err
+	}
+	if err := insertWebSearchProvider(cfg, settings[settingKeyWebSearchSearchAPI], websearch.ProviderTypeSearchAPI); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+func insertWebSearchProvider(cfg *WebSearchEmulationConfig, raw, kind string) error {
 	if raw == "" {
-		return cfg, nil
+		return nil
 	}
 	var exa webSearchExaSetting
 	if err := json.Unmarshal([]byte(raw), &exa); err != nil {
-		return nil, fmt.Errorf("websearch: decode Exa configuration: %w", err)
+		return fmt.Errorf("websearch: decode provider configuration: %w", err)
 	}
-	if exa.Provider.Type != websearch.ProviderTypeExa {
-		return nil, errors.New("websearch: invalid Exa configuration")
+	if exa.Provider.Type != kind {
+		return errors.New("websearch: invalid provider configuration")
 	}
 	cfg.Providers = slices.DeleteFunc(cfg.Providers, func(provider WebSearchProviderConfig) bool {
-		return provider.Type == websearch.ProviderTypeExa
+		return provider.Type == kind
 	})
 	position := min(max(exa.Position, 0), len(cfg.Providers))
 	cfg.Providers = slices.Insert(cfg.Providers, position, exa.Provider)
-	return cfg, nil
+	return nil
 }
 
 // mergeExistingAPIKeys preserves API keys from the current config when incoming value is empty.
@@ -264,7 +290,7 @@ func (s *SettingService) mergeExistingAPIKeys(ctx context.Context, cfg *WebSearc
 }
 
 func (s *SettingService) getWebSearchEmulationConfigRaw(ctx context.Context) (*WebSearchEmulationConfig, error) {
-	settings, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyWebSearchEmulationConfig, settingKeyWebSearchExa})
+	settings, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyWebSearchEmulationConfig, settingKeyWebSearchExa, settingKeyWebSearchSearchAPI})
 	if err != nil {
 		return nil, err
 	}

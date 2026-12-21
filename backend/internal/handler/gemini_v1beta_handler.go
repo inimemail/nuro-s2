@@ -241,7 +241,8 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 // GeminiV1BetaModels proxies Gemini native REST endpoints like:
 // POST /v1beta/models/{model}:generateContent
 // POST /v1beta/models/{model}:streamGenerateContent?alt=sse
-func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
+func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) { h.geminiV1BetaRequest(c, false) }
+func (h *GatewayHandler) geminiV1BetaRequest(c *gin.Context, interactions bool) {
 	apiKey, ok := middleware.GetAPIKeyFromContext(c)
 	if !ok || apiKey == nil {
 		googleError(c, http.StatusUnauthorized, "Invalid API key")
@@ -262,25 +263,34 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 检查平台：优先使用强制平台（/antigravity 路由，中间件已设置 request.Context），否则要求 gemini 分组
 	if !middleware.HasForcePlatform(c) {
-		if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformGemini {
+		if apiKey.Group == nil || (apiKey.Group.Platform != service.PlatformGemini && !(interactions && apiKey.Group.Platform == service.PlatformComposite)) {
 			googleError(c, http.StatusBadRequest, "API key group platform is not gemini")
 			return
 		}
 	}
 
-	modelName, action, err := parseGeminiModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
-	if err != nil {
-		googleError(c, http.StatusNotFound, err.Error())
-		return
-	}
-	if !service.IsSafeGeminiModelPathSegment(modelName) {
-		googleError(c, http.StatusBadRequest, "Invalid model in URL")
-		return
-	}
+	var modelName, action string
+	var err error
+	var stream bool
+	if !interactions {
+		modelName, action, err = parseGeminiModelAction(strings.TrimPrefix(c.Param("modelAction"), "/"))
+		if err != nil {
+			googleError(c, http.StatusNotFound, err.Error())
+			return
+		}
+		if !service.IsSafeGeminiModelPathSegment(modelName) {
+			googleError(c, http.StatusBadRequest, "Invalid model in URL")
+			return
+		}
 
-	stream := action == "streamGenerateContent"
-	reqLog = reqLog.With(zap.String("model", modelName), zap.String("action", action), zap.Bool("stream", stream))
+		if action == "interactions" {
+			googleError(c, 404, "Unsupported action")
+			return
+		}
+		stream = action == "streamGenerateContent"
+		reqLog = reqLog.With(zap.String("model", modelName), zap.String("action", action), zap.Bool("stream", stream))
 
+	}
 	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
 		if maxErr, ok := extractMaxBytesError(err); ok {
@@ -295,6 +305,36 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Request body is empty")
 		return
 	}
+	var previous string
+	if interactions {
+		if apiKey.Group == nil || apiKey.GroupID == nil {
+			googleError(c, 403, "Missing interaction group")
+			return
+		}
+		action = "interactions"
+		modelName, stream, previous, err = decodeInteractionRequest(body)
+		if err != nil {
+			googleError(c, 400, "Invalid interaction request")
+			return
+		}
+		if apiKey.Group.Platform == service.PlatformComposite {
+			resolver := service.DefaultCompositeRouteResolver()
+			if resolver == nil || apiKey.GroupID == nil {
+				googleError(c, 400, "Missing Gemini route")
+				return
+			}
+			route, e := resolver.Resolve(c.Request.Context(), *apiKey.GroupID, modelName, service.CompositeRouteEndpointGemini)
+			if e != nil || route.Source != service.CompositeRouteSourceExplicit || route.TargetPlatform != service.PlatformGemini {
+				googleError(c, 400, "Missing Gemini route")
+				return
+			}
+			ctx := service.WithGeminiInteractionRoute(c.Request.Context())
+			if route.UpstreamModel != "" {
+				ctx = service.WithResolvedUpstreamModel(ctx, route.UpstreamModel)
+			}
+			c.Request = c.Request.WithContext(ctx)
+		}
+	}
 	c.Request = c.Request.WithContext(service.WithGeminiThinkingVariantRequest(c.Request.Context(), body))
 
 	setOpsRequestContext(c, modelName, stream)
@@ -306,12 +346,22 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
-	if action != "countTokens" && geminiImageGenerationRejected(c, apiKey, body, modelName, channelMapping.MappedModel) {
+	publicModel := modelName
+	if interactions {
+		if mapped, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && mapped != "" {
+			modelName = mapped
+		}
+	}
+	channelMapping, restricted := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
+	if interactions && restricted {
+		googleError(c, 403, "Model is not available")
+		return
+	}
+	if action != "countTokens" && geminiImageGenerationRejected(c, apiKey, body, publicModel, modelName, channelMapping.MappedModel) {
 		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
 		return
 	}
-	reqModel := modelName // 保存映射前的原始模型名
+	reqModel := publicModel // 保存映射前的原始模型名
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
 	}
@@ -415,21 +465,27 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 3) select account (sticky session based on request body)
 	// 优先使用 Gemini CLI 的会话标识（privileged-user-id + tmp 目录哈希）
-	sessionHash := extractGeminiCLISessionHash(c, body)
-	if sessionHash == "" {
-		// Fallback: 使用通用的会话哈希生成逻辑（适用于其他客户端）
-		parsedReq, _ := service.ParseGatewayRequest(body, domain.PlatformGemini)
-		if parsedReq != nil {
-			parsedReq.SessionContext = &service.SessionContext{
-				ClientIP:  ip.GetClientIP(c),
-				UserAgent: c.GetHeader("User-Agent"),
-				APIKeyID:  apiKey.ID,
+	sessionHash := ""
+	if !interactions {
+		sessionHash = extractGeminiCLISessionHash(c, body)
+		if sessionHash == "" {
+			// Fallback: 使用通用的会话哈希生成逻辑（适用于其他客户端）
+			parsedReq, _ := service.ParseGatewayRequest(body, domain.PlatformGemini)
+			if parsedReq != nil {
+				parsedReq.SessionContext = &service.SessionContext{
+					ClientIP:  ip.GetClientIP(c),
+					UserAgent: c.GetHeader("User-Agent"),
+					APIKeyID:  apiKey.ID,
+				}
 			}
+			sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
 		}
-		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
 	}
 	sessionKey := sessionHash
-	if cacheBinding != nil {
+	if previous != "" {
+		sessionKey = interactionSessionKey(apiKey, reqModel, modelName, previous)
+	}
+	if cacheBinding != nil && previous == "" {
 		sessionHash = ""
 		sessionKey = ""
 	}
@@ -457,7 +513,15 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	var geminiPrefixHash string
 	var geminiSessionUUID string
 	var matchedDigestChain string
-	useDigestFallback := cacheBinding == nil && sessionBoundAccountID == 0
+	if previous != "" && sessionBoundAccountID == 0 {
+		googleError(c, 400, "Unknown or expired interaction")
+		return
+	}
+	if previous != "" && cacheBinding != nil && cacheBinding.AccountID != sessionBoundAccountID {
+		writeCacheManagementError(c, service.ErrGeminiCacheConflict)
+		return
+	}
+	useDigestFallback := !interactions && cacheBinding == nil && sessionBoundAccountID == 0
 
 	if useDigestFallback {
 		// 解析 Gemini 请求体
@@ -531,7 +595,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	for {
 		retryAccountID := fs.pendingSameAccountRetryID()
 		var selection *service.AccountSelectionResult
-		if cacheBinding != nil {
+		if previous != "" {
+			selection, err = h.gatewayService.SelectRequiredAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionBoundAccountID, sessionKey, modelName, fs.FailedAccountIDs)
+		} else if cacheBinding != nil {
 			selection, err = h.gatewayService.SelectRequiredAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, cacheBinding.AccountID, "", modelName, nil)
 		} else if retryAccountID > 0 {
 			selection, err = h.gatewayService.SelectRequiredAccountWithLoadAwareness(
@@ -573,6 +639,17 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if interactions && !service.IsGeminiInteractionsSupportedAccount(account) {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			if _, seen := fs.FailedAccountIDs[account.ID]; seen || previous != "" {
+				googleError(c, 503, "No compatible interaction account")
+				return
+			}
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		if cacheBinding != nil && (!service.IsExplicitCacheAccount(account) || account.GetMappedModel(modelName) != cacheBinding.UpstreamModel) {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -699,7 +776,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		writerSizeBeforeForward := c.Writer.Size()
 		markSameAccountAttemptStart(fs.SameAccountRetryStart, account, time.Now())
-		if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
+		if interactions {
+			result, err = h.geminiCompatService.ForwardInteractions(requestCtx, c, account, modelName, stream, body)
+		} else if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 			result, err = h.antigravityGatewayService.ForwardGemini(requestCtx, c, account, modelName, action, stream, body, hasBoundSession)
 		} else {
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, body)
@@ -711,7 +790,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if err != nil && !settleForwardError {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
-				if cacheBinding != nil {
+				if cacheBinding != nil || previous != "" {
 					h.handleGeminiFailoverExhausted(c, failoverErr)
 					return
 				}
@@ -747,6 +826,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		switch {
 		case successfulOutcome:
+			if interactions {
+				if id := c.GetString(service.GeminiInteractionIDKey); id != "" {
+					_ = h.gatewayService.BindStickySession(c.Request.Context(), apiKey.GroupID, interactionSessionKey(apiKey, reqModel, modelName, id), account.ID)
+				}
+			}
 			h.reportAccountScheduleResult(account, true, result.FirstTokenMs)
 			healthFirst := apiKey.Group != nil && service.IsAdaptiveHealthSchedulingStrategy(apiKey.Group.AccountSchedulingStrategy)
 			if sessionKey != "" && (healthFirst || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
@@ -787,7 +871,15 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		inboundEndpoint := GetInboundEndpoint(c)
 		upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 		quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
+		compositeInteraction := interactions && apiKey.Group.Platform == service.PlatformComposite
+		if compositeInteraction && channelMapping.MappedModel != reqModel {
+			// A public route alias can be rewritten even without a channel rule.
+			channelMapping.Mapped = true
+		}
 		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+			if compositeInteraction {
+				ctx = service.WithGeminiInteractionRoute(ctx)
+			}
 			if err := h.gatewayService.RecordUsageWithLongContext(ctx, &service.RecordUsageLongContextInput{
 				Result:                result,
 				QuotaPlatform:         quotaPlatform,

@@ -40,7 +40,7 @@ func (a *Account) supportsOpenAIImageAccountSize(ctx context.Context) bool {
 	valid := false
 	for _, value := range configured {
 		value = strings.ToUpper(strings.TrimSpace(value))
-		if slices.Contains([]string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K}, value) {
+		if slices.Contains([]string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K}, value) {
 			valid = true
 			if value == tier {
 				return true

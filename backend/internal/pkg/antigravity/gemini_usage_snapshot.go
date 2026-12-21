@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagetokens"
 	"github.com/tidwall/gjson"
@@ -17,19 +18,19 @@ func (previous *GeminiUsageSnapshot) Observe(usage gjson.Result) (ClaudeUsage, b
 	if !usage.IsObject() {
 		return ClaudeUsage{}, false
 	}
-	prompt, hasPrompt := geminiUsageCount(usage.Get("promptTokenCount"))
-	cand, hasCandidates := geminiUsageCount(usage.Get("candidatesTokenCount"))
-	cached, hasCache := geminiUsageCount(usage.Get("cachedContentTokenCount"))
-	thoughts, hasThoughts := geminiUsageCount(usage.Get("thoughtsTokenCount"))
+	prompt, hasPrompt := geminiUsageCount(geminiUsageField(usage, "promptTokenCount", "prompt_token_count", "total_input_tokens", "totalInputTokens"))
+	cand, hasCandidates := geminiUsageCount(geminiUsageField(usage, "candidatesTokenCount", "candidates_token_count", "total_output_tokens", "totalOutputTokens"))
+	cached, hasCache := geminiUsageCount(geminiUsageField(usage, "cachedContentTokenCount", "cached_content_token_count", "total_cached_tokens", "totalCachedTokens"))
+	thoughts, hasThoughts := geminiUsageCount(geminiUsageField(usage, "thoughtsTokenCount", "thoughts_token_count", "total_thought_tokens", "totalThoughtTokens"))
 
 	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
 	imageTokens := 0
 	hasImage := false
-	candidateDetails := usage.Get("candidatesTokensDetails")
+	candidateDetails := geminiUsageField(usage, "candidatesTokensDetails", "candidates_tokens_details", "output_tokens_by_modality", "outputTokensByModality")
 	if candidateDetails.Exists() {
 		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
-			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens, hasImage = geminiUsageCount(detail.Get("tokenCount"))
+			if strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+				imageTokens, hasImage = geminiUsageCount(geminiUsageField(detail, "tokenCount", "token_count", "tokens"))
 				return !hasImage
 			}
 			return true
@@ -94,4 +95,13 @@ func geminiUsageCount(value gjson.Result) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func geminiUsageField(obj gjson.Result, keys ...string) gjson.Result {
+	for _, key := range keys {
+		if v := obj.Get(key); v.Exists() && v.Type != gjson.Null {
+			return v
+		}
+	}
+	return gjson.Result{}
 }

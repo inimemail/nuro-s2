@@ -12,6 +12,7 @@ type Model struct {
 // DefaultModels is the curated Gemini model list used by the admin UI "test account" flow.
 var DefaultModels = []Model{
 	{ID: "gemini-3.1-flash-image", Type: "model", DisplayName: "Gemini 3.1 Flash Image"},
+	{ID: "gemini-nano-banana-3", Type: "model", DisplayName: "Gemini Nano Banana 3", CreatedAt: ""},
 	{ID: "gemini-3.1-flash-image-preview", Type: "model", DisplayName: "Gemini 3.1 Flash Image Preview"},
 	{ID: "gemini-3.1-flash-lite-image", Type: "model", DisplayName: "Gemini 3.1 Flash Lite Image"},
 	{ID: "gemini-3-pro-image", Type: "model", DisplayName: "Gemini 3 Pro Image"},

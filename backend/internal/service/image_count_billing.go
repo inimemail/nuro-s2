@@ -21,7 +21,12 @@ const geminiImageObservationLimit = 1024
 type geminiImageObservation struct {
 	seen     map[[32]byte]struct{}
 	overflow bool
+	// SVG and raster previews only represent the same output within a candidate.
+	candidates map[[32]byte]geminiCandidateImages
+	total      int
 }
+
+type geminiCandidateImages struct{ svg, raster int }
 
 // Retain only bounded fingerprints, never provider images. Occurrences within
 // one candidate distinguish repeated images in a snapshot; repeated snapshots
@@ -51,24 +56,32 @@ func observeGeminiImageCount(c *gin.Context, body []byte) {
 			}
 			var occurrences map[[32]byte]int
 			for _, part := range candidate.Get("content.parts").Array() {
+				if part.Get("thought").Bool() {
+					continue
+				}
 				for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
 					data := part.Get(key)
 					mime := data.Get("mimeType").String()
 					if mime == "" {
 						mime = data.Get("mime_type").String()
 					}
-					content := data.Get("data").String()
-					if content == "" {
-						content = data.Get("fileUri").String()
-					}
-					if content == "" {
-						content = data.Get("file_uri").String()
-					}
-					if !strings.HasPrefix(strings.ToLower(mime), "image/") || content == "" {
+					mime = geminiImageMediaType(mime)
+					if !strings.HasPrefix(mime, "image/") || mime == "image/" {
 						continue
 					}
+					value := data.Get("data")
+					if key == "fileData" || key == "file_data" {
+						value = data.Get("fileUri")
+						if !value.Exists() {
+							value = data.Get("file_uri")
+						}
+					}
+					if value.Type != gjson.String || strings.TrimSpace(value.Str) == "" {
+						continue
+					}
+					content := value.Str
 					if state == nil {
-						state = &geminiImageObservation{seen: make(map[[32]byte]struct{})}
+						state = &geminiImageObservation{seen: make(map[[32]byte]struct{}), candidates: make(map[[32]byte]geminiCandidateImages)}
 						c.Set(geminiImageObservationKey, state)
 					}
 					if occurrences == nil {
@@ -84,6 +97,16 @@ func observeGeminiImageCount(c *gin.Context, body []byte) {
 							return
 						}
 						state.seen[identity] = struct{}{}
+						key := sha256.Sum256([]byte(candidateID))
+						counts := state.candidates[key]
+						before := max(counts.svg, counts.raster)
+						if mime == "image/svg+xml" {
+							counts.svg++
+						} else {
+							counts.raster++
+						}
+						state.total += max(counts.svg, counts.raster) - before
+						state.candidates[key] = counts
 					}
 					break
 				}
@@ -92,6 +115,6 @@ func observeGeminiImageCount(c *gin.Context, body []byte) {
 	}
 	observe(gjson.ParseBytes(body))
 	if state != nil && !state.overflow {
-		c.Set(geminiObservedImageCountKey, len(state.seen))
+		c.Set(geminiObservedImageCountKey, state.total)
 	}
 }

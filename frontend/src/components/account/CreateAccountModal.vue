@@ -1391,7 +1391,9 @@
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0">{{
-                  t('admin.accounts.supportsAllModels')
+                  t(form.platform === 'typesafe' || form.platform === 'ollama_cloud'
+                    ? 'admin.accounts.emptyModelList'
+                    : 'admin.accounts.supportsAllModels')
                 }}</span>
               </p>
             </div>
@@ -4137,6 +4139,7 @@
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
           <SeedanceControl v-model="seedanceEnabled" class="mt-4" />
+          <VideoRelayControl v-model="videoRelayEnabled" :disabled="videoRelayBlocked" />
         </div>
       </div>
 
@@ -4611,6 +4614,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import VertexAuthFields from './VertexAuthFields.vue'
 import GeminiCacheCapabilityFields from './GeminiCacheCapabilityFields.vue'
+import VideoRelayControl from './VideoRelayControl.vue'
 import SeedanceControl from './SeedanceControl.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -5352,6 +5356,8 @@ const openAIResponsesArgumentsObjectCompatEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 const openAIImageInputModels = ref('')
+const videoRelayEnabled = ref(false)
+const videoRelayBlocked = computed(() => !/^https?:\/\/[^/]+/i.test(apiKeyBaseUrl.value.trim()) || !openAIEndpointCapabilities.value.includes('chat_completions') || imagePoolModeEnabled.value)
 const seedanceEnabled = ref(false)
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -5846,7 +5852,7 @@ watch(
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
         .catch(() => { tlsFingerprintProfiles.value = [] })
       // Modal opened - fill related models
-      allowedModels.value = getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
+      allowedModels.value = form.platform === 'typesafe' ? ['jev-latest'] : getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'
@@ -5925,6 +5931,7 @@ watch(
             ? 'https://api.typesafe.ai'
           : 'https://api.anthropic.com')
     // Clear model-related settings
+    videoRelayEnabled.value = false
     allowedModels.value = newPlatform === 'typesafe' ? ['jev-latest'] : []
     if (newPlatform === 'typesafe') modelRestrictionMode.value = 'whitelist'
     modelMappings.value = []
@@ -6150,7 +6157,7 @@ watch(
   [modelRestrictionMode, () => form.platform],
   ([newMode]) => {
     if (newMode === 'whitelist') {
-      allowedModels.value = getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
+      allowedModels.value = form.platform === 'typesafe' ? ['jev-latest'] : getAdditionalProvider(form.platform) && form.platform !== 'ollama_cloud' ? [] : [...getModelsByPlatform(form.platform)]
     }
   }
 )
@@ -6627,6 +6634,7 @@ const resetForm = () => {
   resetOpenAIAPIKeyFirstTokenTimeoutStages()
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAllowClaudeCodeEnabled.value = false
+  videoRelayEnabled.value = false
   codexVideoReadBridgeMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicKiroEnabled.value = false
@@ -6688,7 +6696,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
 
   const extra: Record<string, unknown> = { ...(base || {}) }
   delete extra.codex_video_read_bridge_enabled
-  if (isOpenAIOAuthCreate.value && codexVideoReadBridgeMode.value !== 'inherit') {
+  if (isOpenAIAPIKeyCreate.value && videoRelayEnabled.value && !videoRelayBlocked.value) {
+    extra.codex_video_read_bridge = true
+  } else if (isOpenAIOAuthCreate.value && codexVideoReadBridgeMode.value !== 'inherit') {
     extra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled'
   } else {
     delete extra.codex_video_read_bridge
@@ -7562,10 +7572,14 @@ const handleSubmit = async () => {
 
   form.credentials = credentials
   let extra = buildCNProviderExtra(buildAnthropicExtra(buildOpenAIExtra()))
-  if (form.platform === 'ollama_cloud' && allowedModels.value.length === 0 && modelMappings.value.length === 0) {
+  if (form.platform === 'ollama_cloud' && modelRestrictionMode.value === 'whitelist' && !credentials.model_mapping) {
     extra = { ...extra, allowed_models: [] }
   }
 
+  if (form.platform === 'typesafe' && modelRestrictionMode.value === 'whitelist') {
+    extra = { ...extra, allowed_models: [...allowedModels.value] }
+    delete credentials.model_mapping
+  }
   await doCreateAccount({
     ...form,
     group_ids: form.group_ids,

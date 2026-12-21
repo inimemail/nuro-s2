@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // strictChatCompatibility is scoped to the selected destination, not model names.
@@ -44,6 +45,7 @@ func strictChatCompatibility(account *Account, targetURL string) (roles, reasoni
 // numbers. Non-target destinations and unchanged requests return the input bytes.
 func normalizeStrictChatRequest(account *Account, targetURL string, body []byte) ([]byte, error) {
 	roles, reasoning := strictChatCompatibility(account, targetURL)
+	deepSeek := reasoning
 	// Only a selected OpenCode DeepSeek destination gets developer-role conversion.
 	// Keep its native reasoning payload untouched.
 	if account != nil && account.Type == AccountTypeAPIKey && !account.IsGrok() {
@@ -52,7 +54,11 @@ func normalizeStrictChatRequest(account *Account, targetURL string, body []byte)
 		model := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "model").String()))
 		if (account.IsOpenCodeGo() || official) && isDeepSeekModel(model) {
 			roles, reasoning = true, false
+			deepSeek = true
 		}
+	}
+	if deepSeek {
+		body = clampDeepSeekChatTemperature(body)
 	}
 	if !roles && !reasoning {
 		return body, nil
@@ -160,4 +166,24 @@ func validateNewModelChatReasoningTools(model, effort string, hasTools bool) err
 		return fmt.Errorf("model %s requires the Responses or native Messages endpoint for tools with reasoning", model)
 	}
 	return nil
+}
+
+func clampDeepSeekChatTemperature(body []byte) []byte {
+	t := gjson.GetBytes(body, "temperature")
+	if t.Type != gjson.Number {
+		return body
+	}
+	v := t.Float()
+	clamped := v
+	if v < 0 {
+		clamped = 0
+	} else if v > 1.99 {
+		clamped = 1.99
+	}
+	if v != clamped {
+		if patched, err := sjson.SetBytes(body, "temperature", clamped); err == nil {
+			return patched
+		}
+	}
+	return body
 }

@@ -50,6 +50,15 @@
           </select>
         </div>
         <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">{{ t('admin.accounts.openai.relayServiceTierBulk') }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <label for="bulk-video-relay" class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('admin.accounts.openai.videoRelay') }}</label>
+          <select id="bulk-video-relay" v-model="videoRelayChange" class="input w-auto max-w-full">
+            <option value="unchanged">{{ t('admin.accounts.openai.relayServiceTierUnchanged') }}</option>
+            <option value="enabled">{{ t('common.enabled') }}</option>
+            <option value="disabled">{{ t('common.disabled') }}</option>
+          </select>
+        </div>
+        <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-400">{{ t('admin.accounts.openai.videoRelayHint') }}</p>
       </div>
 
       <!-- OpenAI passthrough -->
@@ -2131,6 +2140,7 @@ interface ModelMapping {
 // State - field enable flags
 const enableBaseUrl = ref(false)
 const seedanceChange = ref<'unchanged' | 'enabled' | 'disabled'>('unchanged')
+const videoRelayChange = ref<'unchanged' | 'enabled' | 'disabled'>('unchanged')
 const relayServiceTierChange = ref<'unchanged' | 'enabled' | 'disabled'>('unchanged')
 const enableModelRestriction = ref(false)
 const enableCustomErrorCodes = ref(false)
@@ -2516,6 +2526,9 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     return updates.extra as Record<string, unknown>
   }
 
+  if (allOpenAIAPIKey.value && !targetIncludesShadow.value && videoRelayChange.value !== 'unchanged') {
+    ensureExtra().codex_video_read_bridge = videoRelayChange.value === 'enabled'
+  }
   if (allOpenAIAPIKey.value && !targetIncludesShadow.value && relayServiceTierChange.value !== 'unchanged') {
     ensureExtra()[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = relayServiceTierChange.value === 'enabled'
   }
@@ -2958,6 +2971,7 @@ const handleSubmit = async () => {
     enableOpenAICompactModelMapping.value ||
     enableAnthropicAPIKeyAuthScheme.value ||
     enableCodexImageGenerationBridge.value ||
+    (allOpenAIAPIKey.value && !targetIncludesShadow.value && videoRelayChange.value !== 'unchanged') ||
     (allOpenAIAPIKey.value && !targetIncludesShadow.value && relayServiceTierChange.value !== 'unchanged') ||
     enableZhipuTeam.value ||
     enableRpmLimit.value ||
@@ -3087,6 +3101,7 @@ watch(
       enableStatus.value = false
       enableGroups.value = false
       enableOpenAIPassthrough.value = false
+      videoRelayChange.value = 'unchanged'
       relayServiceTierChange.value = 'unchanged'
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false

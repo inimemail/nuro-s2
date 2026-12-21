@@ -160,6 +160,12 @@ func (s *ModelPlazaService) build(ctx context.Context) ([]ModelPlazaGroup, error
 			}
 			for j := range models {
 				model := &models[j]
+				if channel.RestrictModels && !channelPriced[j] {
+					continue
+				}
+				if g := groupEntities[groupID]; g.CustomModelsListEnabled() && !groupModelAllowed(g.ModelsListConfig.Models, model.Name) {
+					continue
+				}
 				if model.Platform != group.Platform {
 					continue
 				}
@@ -211,7 +217,7 @@ func modelPlazaImageDisplayPricing(pricing *ChannelModelPricing, group *Group, c
 	if channelPriced {
 		return pricing
 	}
-	if group.ImagePrice1K == nil && group.ImagePrice2K == nil && group.ImagePrice4K == nil {
+	if group.ImagePrice1K == nil && group.ImagePrice2K == nil && group.ImagePrice4K == nil && group.ImagePrice8K == nil {
 		return pricing
 	}
 	channelTierPrice := func(label string) *float64 {
@@ -229,6 +235,7 @@ func modelPlazaImageDisplayPricing(pricing *ChannelModelPricing, group *Group, c
 		{label: "1K", price: group.ImagePrice1K},
 		{label: "2K", price: group.ImagePrice2K},
 		{label: "4K", price: group.ImagePrice4K},
+		{label: "8K", price: group.ImagePrice8K},
 	}
 	clone := cloneChannelModelPricing(pricing)
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))

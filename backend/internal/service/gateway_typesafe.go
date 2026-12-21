@@ -16,7 +16,7 @@ import (
 // ForwardSystemOne forwards a native TypeSafe System One request without
 // passing through any Anthropic/OpenAI request transformation.
 func (s *GatewayService) ForwardSystemOne(ctx context.Context, account *Account, body []byte) (*ForwardResult, []byte, int, error) {
-	if s == nil || s.httpUpstream == nil || account == nil || !account.IsTypeSafe() {
+	if s == nil || s.httpUpstream == nil || account == nil || !IsSystemOnePlatform(account.Platform) {
 		return nil, nil, 0, errors.New("typesafe account is unavailable")
 	}
 	if account.Type != AccountTypeAPIKey {
@@ -26,18 +26,26 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, account *Account,
 	if key == "" {
 		return nil, nil, http.StatusUnauthorized, errors.New("typesafe API key is missing")
 	}
-	upstreamModel := account.GetMappedModel(typesafe.JevLatestModel)
-	if upstreamModel == "" {
-		upstreamModel = typesafe.JevLatestModel
+	model, err := typesafe.ValidateSystemOneRequest(body)
+	if resolved, ok := ResolvedUpstreamModelFromContext(ctx); ok && resolved != "" {
+		model = resolved
 	}
-	if upstreamModel != typesafe.JevLatestModel {
+	if err != nil || !account.SupportsSystemOne(model) {
+		return nil, nil, 400, errors.New("unsupported System One model")
+	}
+	upstreamModel := account.GetMappedModel(model)
+	if upstreamModel != "" {
 		mapped, err := sjson.SetBytes(body, "model", upstreamModel)
 		if err != nil {
 			return nil, nil, http.StatusBadRequest, errors.New("could not map System One model")
 		}
 		body = mapped
 	}
-	req, err := typesafe.NewSystemOneRequest(ctx, account.GetTypeSafeBaseURL(), key, body)
+	base := account.GetTypeSafeBaseURL()
+	if account.Platform == PlatformOllamaCloud {
+		base = account.GetOpenAIBaseURL()
+	}
+	req, err := typesafe.NewSystemOneRequest(ctx, base, key, body)
 	if err != nil {
 		return nil, nil, http.StatusBadGateway, err
 	}
@@ -67,7 +75,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, account *Account,
 	if err != nil {
 		return nil, nil, http.StatusBadGateway, err
 	}
-	result := &ForwardResult{Model: typesafe.JevLatestModel, UpstreamModel: upstreamModel, UpstreamResponseModel: strings.TrimSpace(decoded.Model), Duration: time.Since(started), Usage: ClaudeUsage{InputTokens: decoded.Usage.InputTokens, OutputTokens: decoded.Usage.OutputTokens}}
+	result := &ForwardResult{Model: model, UpstreamModel: upstreamModel, UpstreamResponseModel: strings.TrimSpace(decoded.Model), Duration: time.Since(started), Usage: ClaudeUsage{InputTokens: decoded.Usage.InputTokens, OutputTokens: decoded.Usage.OutputTokens}}
 	return result, decoded.Body, resp.StatusCode, nil
 }
 

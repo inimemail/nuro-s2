@@ -230,6 +230,8 @@ func TierIDToPlanType(tierID string) string {
 	switch strings.ToLower(strings.TrimSpace(tierID)) {
 	case "free-tier":
 		return "Free"
+	case "g1-plus-tier":
+		return "Plus"
 	case "g1-pro-tier":
 		return "Pro"
 	case "g1-ultra-tier":
@@ -255,6 +257,8 @@ func paidPlanFromTierID(tierID string) string {
 	switch {
 	case strings.HasPrefix(id, "g1-ultra-"):
 		return "Ultra"
+	case strings.HasPrefix(id, "g1-plus-"):
+		return "Plus"
 	case strings.HasPrefix(id, "g1-pro-"):
 		return "Pro"
 	default:
@@ -265,7 +269,7 @@ func paidPlanFromTierID(tierID string) string {
 // IsPaidPlanType 判断账号记录的 plan_type 是否为付费套餐，兼容旧记录里直接保存的档位 ID。
 func IsPaidPlanType(planType string) bool {
 	switch strings.ToLower(strings.TrimSpace(planType)) {
-	case "pro", "ultra":
+	case "plus", "pro", "ultra":
 		return true
 	}
 	return paidPlanFromTierID(planType) != ""

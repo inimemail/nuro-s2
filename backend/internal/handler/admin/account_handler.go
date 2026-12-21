@@ -2515,7 +2515,11 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 	}
 
 	if account.IsTypeSafe() {
-		response.Success(c, []openai.Model{{ID: "jev-latest", Object: "model", Type: "model", DisplayName: "jev-latest"}})
+		models := make([]openai.Model, 0)
+		for _, id := range account.SystemOneModels() {
+			models = append(models, openai.Model{ID: id, Object: "model", Type: "model", DisplayName: id})
+		}
+		response.Success(c, models)
 		return
 	}
 

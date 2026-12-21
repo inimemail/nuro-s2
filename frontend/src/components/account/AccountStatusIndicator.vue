@@ -65,7 +65,7 @@
         class="invisible absolute left-0 top-full z-[100] mt-1.5 min-w-[200px] max-w-[300px] rounded-lg bg-gray-800 px-3 py-2 text-xs text-white opacity-0 shadow-xl transition-all duration-200 group-hover/error:visible group-hover/error:opacity-100 dark:bg-gray-900"
       >
         <div class="whitespace-pre-wrap break-words leading-relaxed text-gray-300">
-          {{ account.error_message }}
+          {{ account.error_message === 'openai_oauth_token_revoked' ? t('admin.accounts.status.oauthRevoked') : account.error_message }}
         </div>
         <!-- 上方小三角 -->
         <div

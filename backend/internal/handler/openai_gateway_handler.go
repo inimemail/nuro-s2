@@ -71,6 +71,7 @@ type OpenAIGatewayHandler struct {
 	requestBodyBudget        *pkghttputil.BodyBudget
 	imageStorageSettings     *service.ImageStorageSettingService
 	imageTaskStore           *openAIImageTaskStore
+	imageTaskStoreOnce       sync.Once
 	imageTaskWorkerStop      chan struct{}
 	imageTaskWorkerDone      chan struct{}
 	imageTaskWorkerWG        sync.WaitGroup
@@ -367,7 +368,6 @@ func NewOpenAIGatewayHandler(
 		imageLimiter:             &imageConcurrencyLimiter{},
 		imageTaskRepo:            imageTaskRepo,
 		requestBodyBudget:        bodyBudget,
-		imageTaskStore:           newOpenAIImageTaskStore(defaultOpenAIImageTaskRetention),
 		imageTaskWorkerStop:      make(chan struct{}),
 		imageTaskWorkerDone:      make(chan struct{}),
 		openAIEdgeLeases:         make(map[string]*openAIEdgeLease),
@@ -397,6 +397,7 @@ func (h *OpenAIGatewayHandler) currentImageResultUploader() (*service.ImageResul
 // Responses handles OpenAI Responses API endpoint
 // POST /openai/v1/responses
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
+	defer finishRefusalAudit(c)
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
@@ -539,7 +540,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
-	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && decision.Blocked {
+	videoDecision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body)
+	if decision := videoDecision; decision != nil && decision.Blocked {
 		h.errorResponse(c, contentModerationStatus(decision), contentModerationErrorCode(decision), decision.Message)
 		return
 	}
@@ -914,6 +916,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		account := selection.Account
 		if videoRead {
 			enabled := h.gatewayService.IsCodexVideoReadBridgeEnabled(requestCtx, account, apiKey)
+			if account.Type == service.AccountTypeAPIKey && !service.VideoRelayReviewAllowed(videoDecision) {
+				enabled = false
+			}
 			var unsupported bool
 			if enabled {
 				videoSparkModel, unsupported = h.gatewayService.CodexVideoReadModelUnsupported(requestCtx, apiKey.GroupID, account, routingModel)
@@ -998,6 +1003,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			forwardCtx := sharedRaceResponseHeaderContext(requestCtx, sameAccountRetryStartedAt)
 			if videoRead {
 				forwardCtx = video.forwardContext(forwardCtx)
+				if account.Type == service.AccountTypeAPIKey {
+					forwardCtx = service.WithVideoRelayAdmission(forwardCtx, videoDecision)
+				}
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, forwardBody)
 		}()
@@ -1118,7 +1126,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					continue
 				}
-				if !videoNeutral && !healthProbe && service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
+				if !videoNeutral && !healthProbe && !service.OpenAIParameterFailure(c) && service.GetOpsCyberPolicy(c) == nil && !service.IsGPT63RequestError(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResultForRequest(account, routingModel, false, nil)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1160,7 +1168,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			var neutralOutcome bool
 			successfulOutcome, neutralOutcome = classifyOpenAIResponsesForwardResultWithError(result, err)
-			if !successfulOutcome && (videoNeutral || service.GetOpsCyberPolicy(c) != nil) {
+			if !successfulOutcome && (videoNeutral || service.OpenAIParameterFailure(c) || service.GetOpsCyberPolicy(c) != nil) {
 				neutralOutcome = true
 			}
 			if !successfulOutcome {
@@ -1468,6 +1476,7 @@ func (h *OpenAIGatewayHandler) logOpenAIRemoteCompactOutcome(c *gin.Context, sta
 // Messages handles Anthropic Messages API requests routed to OpenAI platform.
 // POST /v1/messages (when group platform is OpenAI)
 func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
+	defer finishRefusalAudit(c)
 	streamStarted := false
 	defer h.recoverAnthropicMessagesPanic(c, &streamStarted)
 

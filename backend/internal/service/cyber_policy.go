@@ -236,6 +236,7 @@ func requestContextFromGin(c *gin.Context) context.Context {
 func (s *OpenAIGatewayService) handleOpenAICyberPolicyEvent(c *gin.Context, account *Account, passthrough bool, upstreamRequestID string, payload []byte, requestBody []byte) CyberPolicyDecision {
 	decision := DetectOpenAICyberPolicy(payload)
 	if !decision.Matched {
+		observeUpstreamRefusal(c, account, "", payload)
 		return decision
 	}
 	if decision.AnchorType == "" || decision.AnchorHash == "" {
@@ -256,10 +257,7 @@ func markOpenAICyberPolicyOps(c *gin.Context, account *Account, passthrough bool
 	if c == nil || !decision.Matched {
 		return
 	}
-	msg := strings.TrimSpace(decision.Message)
-	if msg == "" {
-		msg = "upstream cyber_policy blocked this request"
-	}
+	msg := "upstream cyber_policy blocked this request"
 	setOpsUpstreamError(c, statusCode, msg, "")
 	event := OpsUpstreamErrorEvent{
 		Platform:                  PlatformOpenAI,
@@ -278,15 +276,12 @@ func markOpenAICyberPolicyOps(c *gin.Context, account *Account, passthrough bool
 		event.AccountID = account.ID
 		event.AccountName = account.Name
 	}
-	if len(payload) > 0 {
-		event.UpstreamResponseBody = truncateString(string(payload), 2048)
-	}
 	appendOpsUpstreamError(c, event)
 
 	usage, _ := extractOpenAIUsageFromJSONBytes(payload)
 	MarkOpsCyberPolicy(c, CyberPolicyMark{
-		Message:        msg,
-		Body:           truncateString(string(payload), 2048),
+		Message: msg,
+
 		UpstreamStatus: statusCode,
 		UpstreamInTok:  usage.InputTokens,
 		UpstreamOutTok: usage.OutputTokens,

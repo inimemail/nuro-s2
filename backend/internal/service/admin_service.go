@@ -233,6 +233,7 @@ type CreateGroupInput struct {
 	ImagePrice1K                 *float64
 	ImagePrice2K                 *float64
 	ImagePrice4K                 *float64
+	ImagePrice8K                 *float64
 	VideoRateIndependent         bool
 	VideoRateMultiplier          *float64
 	VideoPrice480P               *float64
@@ -312,6 +313,7 @@ type UpdateGroupInput struct {
 	ImagePrice1K                 *float64
 	ImagePrice2K                 *float64
 	ImagePrice4K                 *float64
+	ImagePrice8K                 *float64
 	VideoRateIndependent         *bool
 	VideoRateMultiplier          *float64
 	VideoPrice480P               *float64
@@ -2220,6 +2222,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	imagePrice1K := normalizePrice(input.ImagePrice1K)
 	imagePrice2K := normalizePrice(input.ImagePrice2K)
 	imagePrice4K := normalizePrice(input.ImagePrice4K)
+	imagePrice8K := normalizePrice(input.ImagePrice8K)
 	videoPrice480P := normalizePrice(input.VideoPrice480P)
 	videoPrice720P := normalizePrice(input.VideoPrice720P)
 	videoPrice1080P := normalizePrice(input.VideoPrice1080P)
@@ -2368,6 +2371,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		ImagePrice1K:                         imagePrice1K,
 		ImagePrice2K:                         imagePrice2K,
 		ImagePrice4K:                         imagePrice4K,
+		ImagePrice8K:                         imagePrice8K,
 		BatchImageDiscountMultiplier:         batchImageDiscountMultiplier,
 		BatchImageHoldMultiplier:             batchImageHoldMultiplier,
 		VideoRateIndependent:                 input.VideoRateIndependent,
@@ -2705,6 +2709,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ImagePrice4K != nil {
 		group.ImagePrice4K = normalizePrice(input.ImagePrice4K)
+	}
+	if input.ImagePrice8K != nil {
+		group.ImagePrice8K = normalizePrice(input.ImagePrice8K)
 	}
 	if input.BatchImageDiscountMultiplier != nil {
 		if *input.BatchImageDiscountMultiplier < 0 {
@@ -3843,6 +3850,18 @@ func validateOpenAIAPIKeyFirstTokenTimeoutTarget(account *Account, effectiveType
 }
 
 func validateVideoOverride(account *Account, extra map[string]any) error {
+	if account != nil && account.Type == AccountTypeAPIKey {
+		nested, _ := extra[PlatformOpenAI].(map[string]any)
+		if nested[CodexVideoReadBridgeExtraKey] == true || nested[CodexVideoReadBridgeLegacyExtraKey] == true || extra[CodexVideoReadBridgeLegacyExtraKey] == true {
+			return infraerrors.BadRequest("INVALID_VIDEO_READ_CONFIG", "Use the API key video relay switch")
+		}
+		if raw := extra[CodexVideoReadBridgeExtraKey]; raw != nil {
+			if enabled, ok := raw.(bool); !ok || (enabled && (!account.HasVideoRelayKey() || !account.SupportsVideoRelay())) {
+				return infraerrors.BadRequest("INVALID_VIDEO_READ_CONFIG", "Video relay requires an independent OpenAI API key with Responses and a relay URL")
+			}
+		}
+		return nil
+	}
 	if nested, ok := extra[PlatformOpenAI].(map[string]any); ok {
 		for _, k := range []string{CodexVideoReadBridgeExtraKey, CodexVideoReadBridgeLegacyExtraKey} {
 			if v, exists := nested[k]; exists && v != nil {

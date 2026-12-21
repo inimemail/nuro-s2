@@ -2449,3 +2449,19 @@ func TestChannelPricingNormalizesClaudeDotsAndHyphens(t *testing.T) {
 	require.Equal(t, "gpt-5.6", normalizeChannelPricingModelName(" GPT-5.6 "))
 	require.Nil(t, lookupPricingAcrossPlatforms(cache, 7, PlatformOpenAI, "claude-sonnet-4.6"))
 }
+
+func TestUpgrade031ChannelProjection(t *testing.T) {
+	ch := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{10}, RestrictModels: true, ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"visible-*"}}}}
+	s := &OpenAIGatewayService{channelService: newTestChannelService(makeStandardRepo(ch, map[int64]string{10: PlatformOpenAI}))}
+	a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	original := []byte(`{"models":[{"slug":"hidden"}]}`)
+	filtered, err := s.filterChannelManifest(t.Context(), &Group{ID: 10}, a, original)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"models":[]}`, string(filtered))
+	other, err := s.filterChannelManifest(t.Context(), &Group{ID: 11}, a, original)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"models":[{"slug":"hidden"}]}`, string(other))
+	manifest := &CodexModelsManifest{Body: filtered, ETag: CodexModelsManifestETag(filtered)}
+	require.False(t, codexModelsManifestForClient(manifest, CodexModelsManifestETag(original)).NotModified)
+	require.True(t, codexModelsManifestForClient(manifest, manifest.ETag).NotModified)
+}

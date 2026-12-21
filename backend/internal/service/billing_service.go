@@ -695,6 +695,14 @@ func (s *BillingService) initFallbackPricing() {
 	}
 
 	// ---- 智谱 GLM（Z.AI）----
+	for _, id := range []string{"jev-latest", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0", "jev-preview"} {
+		s.fallbackPrices[id] = &ModelPricing{InputPricePerToken: 0.042e-6}
+	}
+	for _, id := range []string{"clef", "clef-2"} {
+		s.fallbackPrices[id] = &ModelPricing{InputPricePerToken: 0.24e-6}
+	}
+	s.fallbackPrices["glm-5.4"] = &ModelPricing{InputPricePerToken: 1.4e-6, OutputPricePerToken: 4.4e-6, CacheReadPricePerToken: 0.26e-6}
+	s.fallbackPrices["glm-5.3-flashx"] = &ModelPricing{InputPricePerToken: 0.37e-6, OutputPricePerToken: 1.25e-6, CacheReadPricePerToken: 0.075e-6}
 	s.fallbackPrices["glm-5.1"] = &ModelPricing{
 		InputPricePerToken:     1.4e-6,
 		OutputPricePerToken:    4.4e-6,
@@ -925,6 +933,9 @@ func (s *BillingService) initFallbackPricing() {
 
 // getFallbackPricing 根据模型系列获取回退价格
 func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
+	if isGeminiNanoBanana3Model(model) {
+		return &ModelPricing{InputPricePerToken: 1.5e-6, OutputPricePerToken: 7.5e-6, ImageOutputPricePerToken: 30e-6}
+	}
 	if requiresCodexDirectImages(strings.ToLower(model)) {
 		return &ModelPricing{InputPricePerToken: 5e-6, CacheReadPricePerToken: 1.25e-6, ImageInputPricePerToken: 8e-6, ImageCacheReadPricePerToken: 2e-6, ImageCacheReadPriceExplicit: true, ImageOutputPricePerToken: 30e-6}
 	}
@@ -1023,6 +1034,18 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// new/unknown IDs must come from the remote catalog or fail closed.
 
 	// 国产 LLM 兜底匹配：长 key 优先，未知 alias 不回退以避免误计价。
+	if strings.HasPrefix(modelLower, "jev-") {
+		return s.fallbackPrices["jev-latest"]
+	}
+	if name, _, _ := strings.Cut(modelLower, ":"); name == "clef" || name == "clef-2" {
+		return s.fallbackPrices[name]
+	}
+	if strings.Contains(modelLower, "glm-5.4") {
+		return s.fallbackPrices["glm-5.4"]
+	}
+	if strings.Contains(modelLower, "glm-5.3-flashx") || strings.Contains(modelLower, "glm-5.3flashx") {
+		return s.fallbackPrices["glm-5.3-flashx"]
+	}
 	if strings.Contains(modelLower, "glm-5.2") {
 		return s.fallbackPrices["glm-5.2"]
 	}
@@ -2071,6 +2094,7 @@ type ImagePriceConfig struct {
 	Price1K *float64 // 1K 尺寸价格（nil 表示使用默认值）
 	Price2K *float64 // 2K 尺寸价格（nil 表示使用默认值）
 	Price4K *float64 // 4K 尺寸价格（nil 表示使用默认值）
+	Price8K *float64 // 8K 尺寸价格（nil 表示使用默认值）
 }
 
 type VideoPriceConfig struct {
@@ -2273,6 +2297,10 @@ func (s *BillingService) getImageUnitPrice(model string, imageSize string, group
 			if groupConfig.Price4K != nil {
 				return *groupConfig.Price4K
 			}
+		case "8K":
+			if groupConfig.Price8K != nil {
+				return *groupConfig.Price8K
+			}
 		}
 	}
 
@@ -2305,6 +2333,9 @@ func (s *BillingService) getVideoUnitPrice(model string, resolution string, grou
 
 // getDefaultImagePrice 获取 LiteLLM 默认图片价格
 func (s *BillingService) getDefaultImagePrice(model string, imageSize string) float64 {
+	if price, ok := getDefaultGeminiNanoBanana3ImagePrice(model, imageSize); ok {
+		return price
+	}
 	if price, ok := getDefaultGrokImagineImagePrice(model, imageSize); ok {
 		return price
 	}
@@ -2327,6 +2358,9 @@ func (s *BillingService) getDefaultImagePrice(model string, imageSize string) fl
 	// 2K 尺寸 1.5 倍，4K 尺寸翻倍
 	if imageSize == "2K" {
 		return basePrice * 1.5
+	}
+	if imageSize == "8K" {
+		return basePrice * 4
 	}
 	if imageSize == "4K" {
 		return basePrice * 2
@@ -2360,7 +2394,7 @@ func getGrokImagineImageTierPrice(imageSize string, price1K float64, price2K flo
 	switch NormalizeImageBillingTierOrDefault(imageSize) {
 	case ImageBillingSize1K:
 		return price1K
-	case ImageBillingSize2K, ImageBillingSize4K:
+	case ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K:
 		return price2K
 	default:
 		return price2K
@@ -2392,5 +2426,28 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 		}
 	default:
 		return 0, false
+	}
+}
+
+func isGeminiNanoBanana3Model(model string) bool {
+	normalized := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
+	return normalized == "gemini-nano-banana-3" || strings.HasPrefix(normalized, "gemini-nano-banana-3-")
+}
+
+func getDefaultGeminiNanoBanana3ImagePrice(model string, imageSize string) (float64, bool) {
+	if !isGeminiNanoBanana3Model(model) {
+		return 0, false
+	}
+	switch NormalizeImageBillingTierOrDefault(imageSize) {
+	case ImageBillingSize1K:
+		return 0.0336, true
+	case ImageBillingSize2K:
+		return 0.0504, true
+	case ImageBillingSize4K:
+		return 0.1130, true
+	case ImageBillingSize8K:
+		return 0.3402, true
+	default:
+		return 0.0504, true
 	}
 }

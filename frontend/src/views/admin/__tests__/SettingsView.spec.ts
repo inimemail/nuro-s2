@@ -650,6 +650,19 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(paymentLinks).toHaveLength(0);
   });
 
+  it("omits untouched security settings when another tab saves", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const payload = updateSettings.mock.calls[0][0];
+    for (const key of ["totp_enabled", "passkey_enabled", "session_binding_enabled"]) {
+      expect(payload).not.toHaveProperty(key);
+    }
+  });
+
   it("does not submit legacy visible payment method settings", async () => {
     const wrapper = mountView();
 
@@ -1029,8 +1042,13 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(provider).toBeDefined();
     provider?.element.parentElement?.parentElement?.click();
     await flushPromises();
+    expect(wrapper.getComponent({ name: "ProxySelector" }).props("modelValue")).toBeNull();
     const keyInput = wrapper.get('input[placeholder="••••••••"]');
     await keyInput.setValue("new-fixture-key");
+    await provider?.setValue("searchapi");
+    expect((keyInput.element as HTMLInputElement).value).toBe("");
+    expect(keyInput.attributes("placeholder")).not.toBe("••••••••");
+    await keyInput.setValue("searchapi-fixture-key");
     await provider?.setValue("exa");
     expect((keyInput.element as HTMLInputElement).value).toBe("");
     expect(keyInput.attributes("placeholder")).not.toBe("••••••••");

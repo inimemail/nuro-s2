@@ -124,3 +124,19 @@ func TestConvertResponsesInputToAnthropic_DeveloperRole(t *testing.T) {
 		assert.Equal(t, "Main instruction.\n\nExtra context.", systemText)
 	})
 }
+
+func TestUpgrade031InstructionOrder(t *testing.T) {
+	req := &ResponsesRequest{Model: "claude-sonnet-4", Instructions: "first", Input: json.RawMessage(`[{"role":"system","content":"initial"},{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"developer","content":"later"},{"role":"user","content":"three"}]`)}
+	got, err := ResponsesToAnthropicRequest(req)
+	require.NoError(t, err)
+	require.Contains(t, string(got.System), "initial")
+	require.NotContains(t, string(got.System), "later")
+	require.Len(t, got.Messages, 3)
+	require.Equal(t, "assistant", got.Messages[1].Role)
+	require.Equal(t, "user", got.Messages[2].Role)
+	require.Contains(t, string(got.Messages[2].Content), "system-reminder")
+	require.Contains(t, string(got.Messages[2].Content), "later")
+	legacy, err := GeminiResponsesToAnthropicRequest(req)
+	require.NoError(t, err)
+	require.Contains(t, string(legacy.System), "later")
+}

@@ -15,7 +15,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 25 // v25: group-scoped loaded RPM override, including nil
+const apiKeyAuthSnapshotVersion = 26 // v26: group 8K price, including explicit zero
 
 var errAPIKeyAuthGroupPricingVersionChanged = errors.New("API key auth group pricing version changed")
 
@@ -513,6 +513,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ImagePrice1K:                      apiKey.Group.ImagePrice1K,
 			ImagePrice2K:                      apiKey.Group.ImagePrice2K,
 			ImagePrice4K:                      apiKey.Group.ImagePrice4K,
+			ImagePrice8K:                      apiKey.Group.ImagePrice8K,
 			BatchImageDiscountMultiplier:      apiKey.Group.BatchImageDiscountMultiplier,
 			BatchImageHoldMultiplier:          apiKey.Group.BatchImageHoldMultiplier,
 			VideoRateIndependent:              apiKey.Group.VideoRateIndependent,
@@ -634,6 +635,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ImagePrice1K:                         snapshot.Group.ImagePrice1K,
 			ImagePrice2K:                         snapshot.Group.ImagePrice2K,
 			ImagePrice4K:                         snapshot.Group.ImagePrice4K,
+			ImagePrice8K:                         snapshot.Group.ImagePrice8K,
 			BatchImageDiscountMultiplier:         snapshot.Group.BatchImageDiscountMultiplier,
 			BatchImageHoldMultiplier:             snapshot.Group.BatchImageHoldMultiplier,
 			VideoRateIndependent:                 snapshot.Group.VideoRateIndependent,

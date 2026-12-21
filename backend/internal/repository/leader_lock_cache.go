@@ -34,3 +34,11 @@ func (c *leaderLockCache) ReleaseLeaderLock(ctx context.Context, key, owner stri
 	}
 	return leaderLockReleaseScript.Run(ctx, c.rdb, []string{leaderLockKeyPrefix + key}, owner).Err()
 }
+
+func (c *leaderLockCache) OwnsLeaderLock(ctx context.Context, key, owner string) bool {
+	if c == nil || c.rdb == nil {
+		return false
+	}
+	held, err := c.rdb.Get(ctx, leaderLockKeyPrefix+key).Result()
+	return err == nil && held == owner
+}

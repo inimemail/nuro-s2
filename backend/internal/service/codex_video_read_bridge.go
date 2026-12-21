@@ -104,7 +104,7 @@ func (s *OpenAIGatewayService) videoGroupDefault(ctx context.Context, groupID *i
 // channel and global settings are consulted.
 func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabled(ctx context.Context, account *Account, apiKey *APIKey) bool {
 	if account != nil {
-		if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+		if videoToolUnavailable(account) || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
 			return false
 		}
 		if override := account.CodexVideoReadBridgeOverride(); override != nil {
@@ -119,7 +119,7 @@ func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabled(ctx context.Context
 	return err == nil && enabled
 }
 
-// VideoAdmission checks only for the existence of a direct OAuth opt-in. Never
+// VideoAdmission checks for eligible OAuth or explicitly enabled API key accounts. Never
 // materialize all account credentials to authorize a file upload. Selection,
 // health, model compatibility and leases remain owned by the scheduler.
 func (s *OpenAIGatewayService) VideoAdmission(ctx context.Context, key *APIKey) (bool, error) {
@@ -255,6 +255,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		)
 	}
 
+	if account.Type == AccountTypeAPIKey {
+		return s.forwardOpenAIAPIKeyVideoRead(ctx, c, account, body, clientModel, billingModel, upstreamModel, startTime)
+	}
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
 		return nil, err
@@ -700,6 +703,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		// Ensure Content-Type is explicitly application/json after copying filtered
 		// upstream headers (which may carry text/event-stream from Codex SSE).
 		c.Writer.Header().Set("Content-Type", "application/json")
+		rememberVideoCapability(videoCapabilityKey(account), true)
 		c.Data(http.StatusOK, "application/json", finalPayload)
 	}
 

@@ -28,6 +28,7 @@ func TestGatewayPostRoutesHavePromptAuditCoverageOrExplicitNoPromptReason(t *tes
 	// These handlers either register the collector through the common
 	// moderation helper or capture their structured prompt before submission.
 	audited := map[string][]string{
+		"/interactions":             {"gemini_v1beta_handler.go"},
 		"/messages":                 {"gateway_handler.go", "openai_gateway_handler.go"},
 		"/responses":                {"gateway_handler_responses.go", "openai_gateway_handler.go"},
 		"/responses/*subpath":       {"gateway_handler_responses.go", "openai_gateway_handler.go"},

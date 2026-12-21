@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -77,11 +78,27 @@ func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) erro
 	return err
 }
 
-func (r *scheduledTestPlanRepository) UpdateAfterRun(ctx context.Context, id int64, lastRunAt time.Time, nextRunAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, `
-		UPDATE scheduled_test_plans SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1
-	`, id, lastRunAt, nextRunAt)
-	return err
+func (r *scheduledTestPlanRepository) UpdateAfterRun(ctx context.Context, plan *service.ScheduledTestPlan, result *service.ScheduledTestResult, lastRunAt time.Time, nextRunAt time.Time) (bool, error) {
+	// Publish the result only for the plan revision that was actually run.
+	// Concurrent edits, a second completion or a disabled plan produce zero rows.
+	res, err := r.db.ExecContext(ctx, `
+        WITH completed AS (
+            UPDATE scheduled_test_plans
+            SET last_run_at = $2, next_run_at = $3, updated_at = NOW()
+            WHERE id = $1 AND enabled AND updated_at = $4 AND next_run_at = $5
+            RETURNING id
+        )
+        INSERT INTO scheduled_test_results
+            (plan_id, status, response_text, error_message, latency_ms, started_at, finished_at)
+        SELECT id, $6, $7, $8, $9, $10, $11 FROM completed
+    `, plan.ID, lastRunAt, nextRunAt, plan.UpdatedAt, plan.NextRunAt, result.Status,
+		strings.ReplaceAll(result.ResponseText, "\x00", ""), strings.ReplaceAll(result.ErrorMessage, "\x00", ""),
+		result.LatencyMs, result.StartedAt, result.FinishedAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // --- Result Repository ---
@@ -143,7 +160,7 @@ func (r *scheduledTestResultRepository) PruneOldResults(ctx context.Context, pla
 		DELETE FROM scheduled_test_results
 		WHERE id IN (
 			SELECT id FROM (
-				SELECT id, ROW_NUMBER() OVER (PARTITION BY plan_id ORDER BY created_at DESC) AS rn
+				SELECT id, ROW_NUMBER() OVER (PARTITION BY plan_id ORDER BY created_at DESC, id DESC) AS rn
 				FROM scheduled_test_results
 				WHERE plan_id = $1
 			) ranked

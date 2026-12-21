@@ -219,6 +219,7 @@ type CreateGroupRequest struct {
 	ImagePrice1K                    *float64                      `json:"image_price_1k"`
 	ImagePrice2K                    *float64                      `json:"image_price_2k"`
 	ImagePrice4K                    *float64                      `json:"image_price_4k"`
+	ImagePrice8K                    *float64                      `json:"image_price_8k"`
 	VideoRateIndependent            bool                          `json:"video_rate_independent"`
 	VideoRateMultiplier             *float64                      `json:"video_rate_multiplier"`
 	VideoPrice480P                  *float64                      `json:"video_price_480p"`
@@ -296,6 +297,7 @@ type UpdateGroupRequest struct {
 	ImagePrice1K                    *float64                      `json:"image_price_1k"`
 	ImagePrice2K                    *float64                      `json:"image_price_2k"`
 	ImagePrice4K                    *float64                      `json:"image_price_4k"`
+	ImagePrice8K                    *float64                      `json:"image_price_8k"`
 	VideoRateIndependent            *bool                         `json:"video_rate_independent"`
 	VideoRateMultiplier             *float64                      `json:"video_rate_multiplier"`
 	VideoPrice480P                  *float64                      `json:"video_price_480p"`
@@ -480,6 +482,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		ImagePrice1K:                         req.ImagePrice1K,
 		ImagePrice2K:                         req.ImagePrice2K,
 		ImagePrice4K:                         req.ImagePrice4K,
+		ImagePrice8K:                         req.ImagePrice8K,
 		VideoRateIndependent:                 req.VideoRateIndependent,
 		VideoRateMultiplier:                  req.VideoRateMultiplier,
 		VideoPrice480P:                       req.VideoPrice480P,
@@ -572,6 +575,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		ImagePrice1K:                         req.ImagePrice1K,
 		ImagePrice2K:                         req.ImagePrice2K,
 		ImagePrice4K:                         req.ImagePrice4K,
+		ImagePrice8K:                         req.ImagePrice8K,
 		VideoRateIndependent:                 req.VideoRateIndependent,
 		VideoRateMultiplier:                  req.VideoRateMultiplier,
 		VideoPrice480P:                       req.VideoPrice480P,

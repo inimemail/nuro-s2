@@ -147,7 +147,8 @@ func TestModelPlazaImagePricingAppliesGroupOverridesOnlyToFallbackPricing(t *tes
 	group := &Group{ImagePrice2K: &group2K}
 
 	got := modelPlazaImageDisplayPricing(pricing, group, false)
-	require.Len(t, got.Intervals, 3)
+	require.Len(t, got.Intervals, 4)
+	require.InDelta(t, 0.08, *got.Intervals[3].PerRequestPrice, 1e-12)
 	require.InDelta(t, 0.08, *got.Intervals[0].PerRequestPrice, 1e-12)
 	require.InDelta(t, 0.12, *got.Intervals[1].PerRequestPrice, 1e-12)
 	require.InDelta(t, 0.08, *got.Intervals[2].PerRequestPrice, 1e-12)

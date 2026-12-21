@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"github.com/google/uuid"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alitto/pond/v2"
@@ -44,6 +47,8 @@ type monitorRunnerSvc interface {
 // ChannelMonitorService.RunDailyMaintenance（复用 leader lock + heartbeat），
 // 不在 runner 职责内。
 type ChannelMonitorRunner struct {
+	lock           LeaderLockCache
+	skipped        atomic.Uint64
 	svc            monitorRunnerSvc
 	settingService *SettingService
 
@@ -241,7 +246,20 @@ func (r *ChannelMonitorRunner) fire(ctx context.Context, task *scheduledMonitor)
 		return
 	}
 	if _, ok := r.pool.TrySubmit(func() {
-		r.runOne(task.id, task.name)
+		defer r.releaseInFlight(task.id)
+		if ctx.Err() != nil {
+			return
+		}
+		if r.lock != nil {
+			release, ok := r.claimMonitor(ctx, task, time.Now())
+			if !ok {
+				r.skipped.Add(1)
+				slog.Debug("channel_monitor: skip duplicate or unavailable claim", "monitor_id", task.id)
+				return
+			}
+			defer release()
+		}
+		r.runOne(task.id, task.name, task.interval)
 	}); !ok {
 		// 池满：丢弃本次检测，但必须释放已占用的 inFlight 槽，否则该 monitor 会被永久卡住。
 		r.releaseInFlight(task.id)
@@ -271,11 +289,9 @@ func (r *ChannelMonitorRunner) releaseInFlight(id int64) {
 
 // runOne 执行单个监控的检测。所有错误只记日志，不熔断。
 // 任务结束时（含 panic recover）必须释放 in-flight 槽。
-func (r *ChannelMonitorRunner) runOne(id int64, name string) {
+func (r *ChannelMonitorRunner) runOne(id int64, name string, interval time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), monitorRequestTimeout+monitorPingTimeout+monitorRunOneBuffer)
 	defer cancel()
-
-	defer r.releaseInFlight(id)
 
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -284,8 +300,31 @@ func (r *ChannelMonitorRunner) runOne(id int64, name string) {
 		}
 	}()
 
+	ctx = context.WithValue(ctx, scheduledMonitorIntervalKey{}, interval)
 	if _, err := r.svc.RunCheck(ctx, id); err != nil {
 		slog.Warn("channel_monitor: run check failed",
 			"monitor_id", id, "name", name, "error", err)
 	}
 }
+
+func (r *ChannelMonitorRunner) claimMonitor(parent context.Context, t *scheduledMonitor, now time.Time) (func(), bool) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	if t.interval <= 0 {
+		return nil, false
+	}
+	owner := uuid.NewString()
+	release, ok := tryAcquireFixedLeaderLock(ctx, r.lock, nil, fmt.Sprintf("monitor:active:%d", t.id), owner, monitorRequestTimeout+monitorPingTimeout+monitorRunOneBuffer+time.Minute)
+	if !ok {
+		return nil, false
+	}
+	key := fmt.Sprintf("monitor:period:%d:%d:%d", t.id, t.interval, now.UnixNano()/int64(t.interval))
+	claimed, err := r.lock.TryAcquireLeaderLock(ctx, key, owner, 2*t.interval)
+	if err != nil || !claimed {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
+type scheduledMonitorIntervalKey struct{}

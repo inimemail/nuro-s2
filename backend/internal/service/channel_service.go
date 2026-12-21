@@ -520,7 +520,8 @@ func (s *ChannelService) lookupGroupChannel(ctx context.Context, groupID int64) 
 	}
 	platform := cache.groupPlatform[groupID]
 	if platform == PlatformComposite {
-		if target, _ := ResolvedTargetPlatformFromContext(ctx); target == PlatformOllamaCloud {
+		if target, _ := ResolvedTargetPlatformFromContext(ctx); IsSystemOnePlatform(target) ||
+			(target == PlatformGemini && ctx.Value(geminiInteractionRouteKey{}) == true) {
 			platform = target
 		}
 		if exact, _ := ctx.Value(ollamaCloudPricingKey{}).(bool); exact {

@@ -74,6 +74,10 @@ func runContentModeration(c *gin.Context, reqLog *zap.Logger, svc *service.Conte
 		}
 		return nil
 	}
+	if decision != nil && decision.SafetyAuditQueueLimit > 0 {
+		input.Body = nil
+		c.Set("moderation.audit_completion", func() { svc.RecordUpstreamRefusal(c, input, decision.SafetyAuditQueueLimit) })
+	}
 	if reqLog != nil && decision != nil {
 		reqLog.Info("content_moderation.gateway_check_done",
 			zap.String("request_id", input.RequestID),
@@ -184,4 +188,12 @@ func contentModerationRequestID(ctx context.Context) string {
 		return strings.TrimSpace(requestID)
 	}
 	return ""
+}
+
+func finishRefusalAudit(c *gin.Context) {
+	if v, ok := c.Get("moderation.audit_completion"); ok {
+		if f, ok := v.(func()); ok {
+			f()
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 
@@ -98,6 +99,10 @@ func (a *Account) IsHeaderOverrideEnabled() bool {
 // 结果带热路径缓存（同 GetModelMapping 先例）：同一 credentials 映射在
 // 一次请求 / 一条 WS 会话内的多次调用只做一次解析与校验。
 func (a *Account) GetHeaderOverrides() map[string]string {
+	return maps.Clone(a.readHeaderOverrides(false))
+}
+
+func (a *Account) readHeaderOverrides(prepare bool) map[string]string {
 	if !a.IsHeaderOverrideEnabled() {
 		return nil
 	}
@@ -125,6 +130,9 @@ func (a *Account) GetHeaderOverrides() map[string]string {
 	}
 
 	overrides := resolveHeaderOverrides(stringMappingFromRaw(rawMapping))
+	if !prepare {
+		return overrides
+	}
 	if !rawSigReady {
 		rawSig = modelMappingSignature(rawMapping)
 	}
@@ -161,7 +169,7 @@ func resolveHeaderOverrides(raw map[string]string) map[string]string {
 // HeaderOverrideValue 返回指定 header（小写名）的生效覆写值。
 // 供转发链路在 header 写入前感知覆写结果（如 anthropic-beta 需要参与 body 净化）。
 func (a *Account) HeaderOverrideValue(lowerName string) (string, bool) {
-	value, ok := a.GetHeaderOverrides()[lowerName]
+	value, ok := a.readHeaderOverrides(false)[lowerName]
 	return value, ok
 }
 
@@ -177,7 +185,7 @@ func (a *Account) ApplyHeaderOverrides(h http.Header) {
 	// provider identity last keeps Zhipu team credentials consistent across
 	// Chat, Responses, Messages, Edge, health probes, and model discovery.
 	defer a.ApplyCNProviderHeaders(h)
-	overrides := a.GetHeaderOverrides()
+	overrides := a.readHeaderOverrides(false)
 	if len(overrides) == 0 {
 		return
 	}

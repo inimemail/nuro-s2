@@ -350,9 +350,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	imageCount := 0
 	imageInputSize := s.extractImageInputSize(claudeBody)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	if isImageGenerationModel(originalModel) && !failedOutcome && !neutralOutcome && !clientDisconnect {
+	if (isImageGenerationModel(originalModel) || isGeminiNanoBanana3Model(originalModel) || isGeminiNanoBanana3Model(mappedModel)) && !failedOutcome && !neutralOutcome && !clientDisconnect {
 		imageCount = c.GetInt(geminiObservedImageCountKey)
-		if imageCount == 0 {
+		if imageCount == 0 && !isGeminiNanoBanana3Model(originalModel) && !isGeminiNanoBanana3Model(mappedModel) {
 			imageCount = 1
 		}
 	}
@@ -367,6 +367,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		FirstTokenMs:     firstTokenMs,
 		ReasoningEffort:  reasoningEffort,
 		ImageCount:       imageCount,
+		SearchCount:      geminiNanoSearchCount(c, mappedModel),
 		ImageSize:        imageSize,
 		ImageInputSize:   imageInputSize,
 		ClientDisconnect: clientDisconnect,

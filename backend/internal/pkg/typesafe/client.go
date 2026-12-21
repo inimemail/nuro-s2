@@ -34,7 +34,7 @@ type SystemOneResponse struct {
 }
 
 func NewSystemOneRequest(ctx context.Context, baseURL, key string, body []byte) (*http.Request, error) {
-	endpoint, err := url.JoinPath(strings.TrimRight(baseURL, "/"), SystemOnePath)
+	endpoint, err := url.JoinPath(strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1"), SystemOnePath)
 	if err != nil {
 		return nil, errors.New("typesafe invalid endpoint")
 	}

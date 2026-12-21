@@ -149,8 +149,8 @@ func anthropicToResponses(req *AnthropicRequest, replayToolThinking bool, minOut
 	}
 
 	// Convert tool_choice
-	if len(req.ToolChoice) > 0 {
-		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice)
+	if len(req.ToolChoice) > 0 && (len(req.Tools) == 0 || len(out.Tools) > 0) {
+		tc, err := convertAnthropicToolChoiceToResponses(req.ToolChoice, req.Tools)
 		if err != nil {
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
@@ -166,7 +166,7 @@ func anthropicToResponses(req *AnthropicRequest, replayToolThinking bool, minOut
 //	{"type":"any"}             → "required"
 //	{"type":"none"}            → "none"
 //	{"type":"tool","name":"X"} → {"type":"function","name":"X"}
-func convertAnthropicToolChoiceToResponses(raw json.RawMessage) (json.RawMessage, error) {
+func convertAnthropicToolChoiceToResponses(raw json.RawMessage, tools []AnthropicTool) (json.RawMessage, error) {
 	var tc struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
@@ -183,6 +183,11 @@ func convertAnthropicToolChoiceToResponses(raw json.RawMessage) (json.RawMessage
 	case "none":
 		return json.Marshal("none")
 	case "tool":
+		for _, tool := range tools {
+			if tool.Name == tc.Name && unsupportedAnthropicServerTool(tool.Type) {
+				return nil, nil
+			}
+		}
 		return json.Marshal(map[string]any{
 			"type": "function",
 			"name": tc.Name,
@@ -553,6 +558,9 @@ func convertAnthropicToolsToResponses(tools []AnthropicTool) []ResponsesTool {
 			out = append(out, ResponsesTool{Type: "web_search"})
 			continue
 		}
+		if unsupportedAnthropicServerTool(t.Type) {
+			continue
+		}
 		out = append(out, ResponsesTool{
 			Type:        "function",
 			Name:        t.Name,
@@ -607,4 +615,15 @@ func normalizeToolParameters(schema json.RawMessage) json.RawMessage {
 		return schema
 	}
 	return out
+}
+
+func unsupportedAnthropicServerTool(toolType string) bool {
+	switch toolType {
+	case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+		"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+		"advisor_20260301",
+		"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
+		return true
+	}
+	return false
 }

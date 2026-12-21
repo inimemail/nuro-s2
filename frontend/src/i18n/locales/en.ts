@@ -2610,6 +2610,7 @@ export default {
         videoMultiplier: 'Video multiplier',
         modeHint: 'By default, media billing uses the current effective group multiplier. Independent mode uses separate image/video multipliers. Video prices are per second.',
         finalPricePreview: 'Final price preview',
+        inherit: 'Default price',
         notConfigured: 'Not configured'
       },
       webSearchPricing: {
@@ -3215,6 +3216,9 @@ export default {
       action: {
         block: 'Blocked',
         keywordBlock: 'Keyword Blocked',
+        cyberPolicy: 'Cyber policy refusal',
+        claudeSafeguard: 'Claude safeguard refusal',
+        safetyRefusal: 'Upstream safety refusal',
         imageSafety: 'Image safety rejection',
         error: 'Error',
       },
@@ -3705,6 +3709,7 @@ export default {
         creditsExhausted: 'Credits Exhausted',
         creditsExhaustedUntil: 'AI Credits exhausted, expected recovery at {time}',
         overloadedUntil: 'Overloaded until {time}',
+        oauthRevoked: 'Authorization revoked. Reauthorize to resume scheduling.',
         viewTempUnschedDetails: 'View temp unschedulable details'
       },
       columns: {
@@ -4279,6 +4284,10 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted bridge on',
         codexImageToolBadgeDisabled: 'No hosted injection',
         codexImageToolBadgeBlock: 'Client image tools stripped',
+        videoRelay: 'Video relay',
+        videoRelayHint: 'Requires Files upload, video input on Responses and Files deletion. No inherited setting. Frame review uses OAuth only.',
+        videoRelayDisabled: 'Set a relay URL and enable chat. Image pools and accounts that failed the Responses capability check are unavailable.',
+        videoProbe: 'Check video tool',
         codexVideoReadBridge: 'Codex video_read bridge',
         codexVideoReadBridgeDesc: 'Controls temporary MP4 staging and server-side video_read for direct OpenAI OAuth accounts. Responses must be non-streaming. Account policy takes precedence over channel and global settings.',
         codexVideoReadBridgeInherit: 'Follow channel / global',
@@ -4337,6 +4346,7 @@ export default {
       mapRequestModels:
         'Map request models to actual models. Left is the requested model, right is the actual model sent to API.',
       selectedModels: 'Selected {count} model(s)',
+      emptyModelList: '(no models selected, this account will receive no requests)',
       supportsAllModels: '(supports all models)',
       requestModel: 'Request model',
       actualModel: 'Actual model',

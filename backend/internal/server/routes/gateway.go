@@ -272,7 +272,7 @@ func RegisterGatewayRoutes(
 	{
 		// /v1/messages: auto-route based on group platform
 		gateway.POST("/systemone", func(c *gin.Context) {
-			if getGroupPlatform(c) != service.PlatformTypeSafe {
+			if platform := getGroupPlatform(c); !service.IsSystemOnePlatform(platform) && platform != service.PlatformComposite {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
 				c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"type": "not_found_error", "message": "System One API is not supported for this platform"}})
 				return
@@ -421,6 +421,7 @@ func RegisterGatewayRoutes(
 		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
 		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
+		gemini.POST("/interactions", h.Gateway.GeminiV1BetaInteractions)
 		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
 	}
 

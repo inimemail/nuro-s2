@@ -223,13 +223,20 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	}
 
 	var messages []AnthropicMessage
-
+	seenOutput := false
+	nativeAnthropic := len(thinkingOptions) == 0 || !thinkingOptions[0].InlinePDF
 	for _, item := range items {
+		if nativeAnthropic && (item.Role == "assistant" || item.Type == "function_call" || item.Type == "reasoning") {
+			seenOutput = true
+		}
 		switch {
 		case item.Role == "system" || item.Role == "developer":
 			// System/developer prompts → Anthropic system field.
 			text := extractTextFromContent(item.Content)
-			if text != "" {
+			if text != "" && seenOutput {
+				content, _ := json.Marshal("<system-reminder>\n" + text + "\n</system-reminder>")
+				messages = append(messages, AnthropicMessage{Role: "user", Content: content})
+			} else if text != "" {
 				systemParts = append(systemParts, text)
 			}
 

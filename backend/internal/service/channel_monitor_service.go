@@ -519,6 +519,11 @@ func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*Chec
 	if err != nil {
 		return nil, err
 	}
+	// Read the current config once, after acquiring the period lease. MarkChecked
+	// also advances UpdatedAt, so that timestamp is not a configuration version.
+	if interval, scheduled := ctx.Value(scheduledMonitorIntervalKey{}).(time.Duration); scheduled && (!m.Enabled || interval != time.Duration(m.IntervalSeconds)*time.Second) {
+		return nil, nil
+	}
 	checkMode := defaultCheckMode(m.CheckMode)
 	if checkMode != MonitorCheckModeQuota && m.APIKeyDecryptFailed {
 		return nil, ErrChannelMonitorAPIKeyDecryptFailed

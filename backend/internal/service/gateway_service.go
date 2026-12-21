@@ -7689,8 +7689,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
 	type scanEvent struct {
-		line string
-		err  error
+		lines    []string
+		partial  bool
+		received time.Time
+		err      error
 	}
 	events := make(chan scanEvent, 16)
 	done := make(chan struct{})
@@ -7703,15 +7705,52 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 	}
 	var lastReadAt int64
+	var assembling atomic.Bool
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		var frame []string
+		var received time.Time
+		size := 0
 		for scanner.Scan() {
-			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
+			now := time.Now()
+			atomic.StoreInt64(&lastReadAt, now.UnixNano())
+			line := scanner.Text()
+			if line != "" {
+				assembling.Store(true)
+				size += len(line) + 1
+				if size > maxLineSize || len(frame) >= 4096 {
+					sendEvent(scanEvent{err: bufio.ErrTooLong})
+					return
+				}
+				if received.IsZero() && strings.HasPrefix(line, "data:") {
+					received = now
+				}
+				// Preserve usage and disconnect detection when a valid message_start
+				// arrives before a stalled delimiter. Error events always wait for the frame.
+				if frame == nil {
+					if raw, ok := extractAnthropicSSEDataLine(line); ok && gjson.Get(raw, "type").String() == "message_start" && gjson.Valid(raw) && !gjson.Get(raw, "error").Exists() {
+						if !sendEvent(scanEvent{lines: []string{line}, received: received, partial: true}) {
+							return
+						}
+						frame = []string{}
+						continue
+					}
+				}
+				frame = append(frame, line)
+				continue
+			}
+			assembling.Store(false)
+			if frame != nil && !sendEvent(scanEvent{lines: frame, received: received}) {
 				return
 			}
+			frame = nil
+			size = 0
+			received = time.Time{}
+		}
+		if len(frame) > 0 && scanner.Err() == nil {
+			sendEvent(scanEvent{lines: frame, received: received})
 		}
 		if err := scanner.Err(); err != nil {
 			_ = sendEvent(scanEvent{err: err})
@@ -7765,7 +7804,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		select {
 		case ev, ok := <-events:
 			if !ok {
-				if !clientDisconnected {
+				if !clientDisconnected && w.Written() {
 					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
 					flusher.Flush()
 				}
@@ -7797,74 +7836,103 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
 			}
 
-			if raw, ok := extractAnthropicSSEDataLine(ev.line); ok {
-				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(raw))
+			lines, data, refused := anthropicPassthroughFrame(ev.lines)
+			if len(lines) == 0 && !w.Written() && !inPartialEvent {
+				continue
 			}
-			linesToWrite, upstreamError := sanitizeAnthropicUpstreamSSELine(ev.line, &errorEvent)
-			line := ev.line
-			if !upstreamError {
-				line = linesToWrite[0]
-			}
-			if !upstreamError {
-				if data, ok := extractAnthropicSSEDataLine(line); ok {
-					trimmed := strings.TrimSpace(data)
-					if anthropicStreamEventIsTerminal("", trimmed) {
-						sawTerminalEvent = true
-					}
-					if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
-						ms := int(time.Since(startTime).Milliseconds())
-						firstTokenMs = &ms
-					}
-					s.parseSSEUsagePassthrough(data, usage)
-				} else {
-					trimmed := strings.TrimSpace(line)
-					if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-						sawTerminalEvent = true
-					}
+			if refused {
+				payload := []byte(data)
+				observeUpstreamRefusal(c, account, model, payload)
+				s.parseSSEUsagePassthrough(data, usage)
+				status := anthropicPassthroughRetryStatus(payload)
+				if status != 0 && s.shouldFailoverUpstreamError(status) && ctx.Err() == nil && !clientDisconnected &&
+					firstTokenMs == nil && !w.Written() && !IsResponseCommitted(c) && *usage == (ClaudeUsage{}) {
+					failed := &http.Response{StatusCode: status, Header: resp.Header, Body: io.NopCloser(bytes.NewReader(payload))}
+					s.handleFailoverSideEffects(ctx, failed, account, model)
+					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, Passthrough: true, Kind: "failover", UpstreamStatusCode: status, Message: safeUpstreamErrorMessage})
+					return nil, newGatewayUpstreamFailoverError(account, status, payload, model)
 				}
+				lines = []string{"event: error", `data: {"type":"error","error":{"type":"upstream_error","message":"Upstream request failed"}}`}
 			}
-
-			if !clientDisconnected {
-				if kiroSSE != nil && !upstreamError {
-					linesToWrite = kiroSSE.normalizeLine(line)
+			if !ev.partial {
+				lines = append(lines, "")
+			}
+			for _, frameLine := range lines {
+				if raw, ok := extractAnthropicSSEDataLine(frameLine); ok {
+					if strings.Contains(raw, "stop_reason") {
+						observeUpstreamRefusal(c, account, model, []byte(raw))
+					}
+					upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(raw))
 				}
-				for i, value := range linesToWrite {
-					if raw, ok := extractAnthropicSSEDataLine(value); ok {
-						restored := restoreCompositeAnthropicResponseModel(ctx, []byte(raw), true)
-						if string(restored) != raw {
-							linesToWrite[i] = "data: " + string(restored)
+				linesToWrite, upstreamError := sanitizeAnthropicUpstreamSSELine(frameLine, &errorEvent)
+				line := frameLine
+				if !upstreamError {
+					line = linesToWrite[0]
+				}
+				if !upstreamError {
+					if data, ok := extractAnthropicSSEDataLine(line); ok {
+						trimmed := strings.TrimSpace(data)
+						if anthropicStreamEventIsTerminal("", trimmed) {
+							sawTerminalEvent = true
+						}
+						if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
+							ms := int(ev.received.Sub(startTime).Milliseconds())
+							if ms < 0 {
+								ms = 0
+							}
+							firstTokenMs = &ms
+						}
+						s.parseSSEUsagePassthrough(data, usage)
+					} else {
+						trimmed := strings.TrimSpace(line)
+						if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
+							sawTerminalEvent = true
 						}
 					}
 				}
-				for _, lineToWrite := range linesToWrite {
-					restored := string(reverseToolNamesIfPresent(c, []byte(lineToWrite)))
-					if _, err := io.WriteString(w, restored); err != nil {
-						clientDisconnected = true
-						logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-						break
+
+				if !clientDisconnected {
+					if kiroSSE != nil && !upstreamError {
+						linesToWrite = kiroSSE.normalizeLine(line)
 					}
-					if _, err := io.WriteString(w, "\n"); err != nil {
-						clientDisconnected = true
-						logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-						break
+					for i, value := range linesToWrite {
+						if raw, ok := extractAnthropicSSEDataLine(value); ok {
+							restored := restoreCompositeAnthropicResponseModel(ctx, []byte(raw), true)
+							if string(restored) != raw {
+								linesToWrite[i] = "data: " + string(restored)
+							}
+						}
 					}
-					if lineToWrite == "" {
-						// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-						flusher.Flush()
-						lastDataAt = time.Now()
-						resetKeepaliveTimer()
-						inPartialEvent = false
-					} else {
-						inPartialEvent = true
+					for _, lineToWrite := range linesToWrite {
+						restored := string(reverseToolNamesIfPresent(c, []byte(lineToWrite)))
+						if _, err := io.WriteString(w, restored); err != nil {
+							clientDisconnected = true
+							logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+							break
+						}
+						if _, err := io.WriteString(w, "\n"); err != nil {
+							clientDisconnected = true
+							logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+							break
+						}
+						if lineToWrite == "" {
+							// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
+							flusher.Flush()
+							lastDataAt = time.Now()
+							resetKeepaliveTimer()
+							inPartialEvent = false
+						} else {
+							inPartialEvent = true
+						}
 					}
 				}
-			}
-			if upstreamError {
-				MarkResponseCommitted(c)
-				flusher.Flush()
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, errors.New(safeUpstreamErrorMessage)
-			}
+				if upstreamError {
+					MarkResponseCommitted(c)
+					flusher.Flush()
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, errors.New(safeUpstreamErrorMessage)
+				}
 
+			}
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
@@ -7883,7 +7951,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if clientDisconnected {
 				continue
 			}
-			if inPartialEvent {
+			if inPartialEvent || assembling.Load() {
 				resetKeepaliveTimer()
 				continue
 			}
@@ -9609,13 +9677,18 @@ func isCountTokensUnsupported404(statusCode int, body []byte) bool {
 
 func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel ...string) (*ForwardResult, error) {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	modelForAudit := ""
+	if len(requestedModel) > 0 {
+		modelForAudit = requestedModel[0]
+	}
+	observeUpstreamRefusal(c, account, modelForAudit, body)
 	if account != nil && account.IsAnthropicKiroEnabled() {
 		body = sanitizeAnthropicKiroErrorPayload(body)
 	}
 
 	// 调试日志：打印上游错误响应
 	logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (non-retryable): Account=%d(%s) Status=%d RequestID=%s Body=%s",
-		account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(body), 1000))
+		account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), safeUpstreamErrorMessage)
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -11522,18 +11595,34 @@ func (s *GatewayService) calculateRecordUsageCost(
 
 	// 图片生成计费
 	if result.ImageCount > 0 {
+		if result.Usage.ImageOutputTokens == 0 && isGeminiNanoBanana3Model(result.UpstreamModel) {
+			logger.LegacyPrintf("service.gateway", "[Gemini] image output token details unavailable, observed images=%d", result.ImageCount)
+		}
 		cost := s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier, opts.VertexPriceMultiplier)
+		if cost.BillingMode == string(BillingModeToken) {
+			cost.ActualCost = cost.TotalCost * multiplier
+			applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+		}
+		if result.SearchCount > 0 {
+			var price *float64
+			if apiKey != nil && apiKey.Group != nil {
+				price = apiKey.Group.SearchPricePer1K
+			}
+			cost = addUsageSurcharge(cost, s.calculateNativeSearchSurcharge(result, price, multiplier))
+		}
 		return addUsageSurcharge(cost, s.billingService.CalculateAudioCostFromUsage(result.AudioUsage, audioPriceConfigFromAPIKey(apiKey), multiplier))
 	}
 
 	// Token 计费，Voice/Search 作为附加费叠加，不覆盖已有 token 成本。
+	// Without generated images keep the existing token rate, even when
+	// the provider reports image details for a partial response.
 	cost := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, opts)
 	if result.SearchCount > 0 {
 		var searchPrice *float64
 		if apiKey != nil && apiKey.Group != nil {
 			searchPrice = apiKey.Group.SearchPricePer1K
 		}
-		cost = addUsageSurcharge(cost, s.billingService.CalculateSearchCost(result.SearchCount, searchPrice, multiplier))
+		cost = addUsageSurcharge(cost, s.calculateNativeSearchSurcharge(result, searchPrice, multiplier))
 	}
 	return addUsageSurcharge(cost, s.billingService.CalculateAudioCostFromUsage(result.AudioUsage, audioPriceConfigFromAPIKey(apiKey), multiplier))
 }
@@ -11561,13 +11650,22 @@ func (s *GatewayService) calculateImageCost(
 	multiplier float64,
 	regionMultipliers ...float64,
 ) *CostBreakdown {
+	tokens := UsageTokens{
+		InputTokens:           result.Usage.InputTokens,
+		OutputTokens:          result.Usage.OutputTokens,
+		CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
+		CacheReadTokens:       result.Usage.CacheReadInputTokens,
+		CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
+		CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
+		ImageOutputTokens:     result.Usage.ImageOutputTokens,
+	}
 	sizeTier := NormalizeImageBillingTierOrDefault(result.ImageSize)
 	resolved := s.resolveChannelPricing(ctx, billingModel, apiKey)
 	if resolved != nil && resolved.Source == PricingSourceGroup {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			RequestCount: result.ImageCount, SizeTier: sizeTier,
+			Tokens: tokens, RequestCount: result.ImageCount, SizeTier: sizeTier,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
@@ -11575,11 +11673,6 @@ func (s *GatewayService) calculateImageCost(
 		}
 	}
 	if resolved != nil && resolved.Source == PricingSourceChannel {
-		tokens := UsageTokens{
-			InputTokens:       result.Usage.InputTokens,
-			OutputTokens:      result.Usage.OutputTokens,
-			ImageOutputTokens: result.Usage.ImageOutputTokens,
-		}
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx:            ctx,
@@ -11606,6 +11699,7 @@ func (s *GatewayService) calculateImageCost(
 			Price1K: apiKey.Group.ImagePrice1K,
 			Price2K: apiKey.Group.ImagePrice2K,
 			Price4K: apiKey.Group.ImagePrice4K,
+			Price8K: apiKey.Group.ImagePrice8K,
 		}
 	}
 	cost := s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
@@ -11618,6 +11712,8 @@ func (s *GatewayService) calculateImageCost(
 			explicit = groupConfig.Price2K != nil
 		case ImageBillingSize4K:
 			explicit = groupConfig.Price4K != nil
+		case ImageBillingSize8K:
+			explicit = groupConfig.Price8K != nil
 		}
 	}
 	if !explicit && len(regionMultipliers) > 0 {
@@ -11758,7 +11854,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		CreatedAt:             time.Now(),
 	}
 	if result.ImageCount > 0 {
-		usageLog.RateMultiplier = imageMultiplier
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	}
 	if cost != nil {
 		usageLog.InputCost = cost.InputCost
@@ -12627,6 +12723,13 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	hasAnyMapping := false
 
 	for _, acc := range accounts {
+		if acc.IsTypeSafe() {
+			for _, id := range acc.SystemOneModels() {
+				modelSet[id] = struct{}{}
+			}
+			hasAnyMapping = true
+			continue
+		}
 		if IsAdditionalAPIKeyProvider(acc.Platform) {
 			for _, model := range acc.AdditionalProviderModelIDs() {
 				modelSet[model] = struct{}{}
@@ -12791,9 +12894,27 @@ func (s *GatewayService) GetCompositeCatalogModels(ctx context.Context, groupID 
 	if err != nil {
 		return nil
 	}
+	// Use one route snapshot for public names and their capability checks.
+	var routes []CompositeModelRoute
+	if resolver := DefaultCompositeRouteResolver(); resolver != nil {
+		routes, err = resolver.List(ctx, *groupID)
+		if err != nil {
+			return []string{}
+		}
+	}
 	seen := make(map[string]bool)
 	for _, account := range accounts {
-		if !includeSystemOne && account.Platform == PlatformTypeSafe {
+		if account.Platform == PlatformTypeSafe {
+			if includeSystemOne {
+				for _, id := range account.SystemOneModels() {
+					// Composite System One has no implicit model detector.
+					// Exact aliases are added below. A prefix may expose a
+					// concrete model name only if it actually routes there.
+					if route, ok := matchCompositeRoute(routes, id, CompositeRouteEndpointSystemOne); ok && route.TargetPlatform == PlatformTypeSafe && route.Endpoint == CompositeRouteEndpointSystemOne {
+						seen[id] = true
+					}
+				}
+			}
 			continue
 		}
 		if IsAdditionalAPIKeyProvider(account.Platform) {
@@ -12818,15 +12939,8 @@ func (s *GatewayService) GetCompositeCatalogModels(ctx context.Context, groupID 
 	for model := range seen {
 		models = append(models, model)
 	}
-	if resolver := DefaultCompositeRouteResolver(); resolver != nil {
-		if catalog, routeErr := resolver.CatalogModels(ctx, *groupID, models, endpoint, includeSystemOne); routeErr == nil {
-			return catalog
-		} else if !includeSystemOne {
-			return nil
-		}
-	}
-	sort.Strings(models)
-	return models
+	models = compositeCatalogModels(routes, models, endpoint, includeSystemOne)
+	return s.filterCompositeListing(ctx, *groupID, endpoint, models, accounts, routes)
 }
 
 func compositeDefaultModelIDs(platform string) []string {
@@ -13001,4 +13115,84 @@ func (s *GatewayService) debugLogGatewaySnapshot(tag string, headers http.Header
 
 	// 写入文件（调试用，并发写入可能交错但不影响可读性）
 	_, _ = f.WriteString(buf.String())
+}
+
+// Inspect a bounded SSE event before writing its event name. A comment cannot
+// commit a new response and a split error cannot leak a partially written body.
+func anthropicPassthroughFrame(lines []string) ([]string, string, bool) {
+	var data []string
+	var name string
+	invalid := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, ":") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "event:") {
+			name = strings.TrimSpace(trimmed[6:])
+			if _, bad := sanitizeAnthropicUpstreamSSELine(line, new(bool)); bad {
+				invalid = true
+			}
+			continue
+		}
+		if part, ok := extractAnthropicSSEDataLine(line); ok {
+			data = append(data, part)
+		} else {
+			invalid = true
+		}
+	}
+	raw := strings.Join(data, "\n")
+	if invalid || strings.EqualFold(name, "error") {
+		return []string{"event: error"}, raw, true
+	}
+	if len(data) == 0 && name == "" {
+		return nil, "", false
+	}
+	if len(data) <= 1 {
+		if gjson.Get(raw, "type").String() == "error" || gjson.Get(raw, "error").IsObject() {
+			return lines, raw, true
+		}
+		return lines, raw, false
+	}
+	if !gjson.Valid(raw) || gjson.Get(raw, "type").String() == "error" || gjson.Get(raw, "error").IsObject() {
+		return lines, raw, true
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, []byte(raw)) != nil {
+		return lines, raw, true
+	}
+	out := []string{}
+	if name != "" {
+		out = append(out, "event: "+name)
+	}
+	return append(out, "data: "+compact.String()), raw, false
+}
+
+func anthropicPassthroughRetryStatus(payload []byte) int {
+	if !gjson.ValidBytes(payload) || gjson.GetBytes(payload, "type").String() != "error" {
+		return 0
+	}
+	var status int
+	switch gjson.GetBytes(payload, "error.type").String() {
+	case "overloaded_error":
+		status = 529
+	case "rate_limit_error":
+		status = 429
+	default:
+		return 0
+	}
+	for _, path := range []string{"status", "status_code", "error.status", "error.status_code"} {
+		if v := gjson.GetBytes(payload, path); v.Exists() && v.String() != strconv.Itoa(status) {
+			return 0
+		}
+	}
+	return status
+}
+
+func (s *GatewayService) calculateNativeSearchSurcharge(result *ForwardResult, override *float64, multiplier float64) *CostBreakdown {
+	if override == nil && isGeminiNanoBanana3Model(result.UpstreamModel) {
+		perThousand := 14.0
+		override = &perThousand
+	}
+	return s.billingService.CalculateSearchCost(result.SearchCount, override, multiplier)
 }

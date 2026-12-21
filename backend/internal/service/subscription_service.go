@@ -1123,14 +1123,24 @@ func (s *SubscriptionService) GetSubscriptionProgress(ctx context.Context, subsc
 		return nil, ErrSubscriptionNotFound
 	}
 
+	return s.ProgressForSubscription(ctx, sub)
+}
+
+func (s *SubscriptionService) ProgressForSubscription(ctx context.Context, sub *UserSubscription) (*SubscriptionProgress, error) {
+	if sub == nil {
+		return nil, ErrSubscriptionNotFound
+	}
 	group := sub.Group
 	if group == nil {
+		var err error
 		group, err = s.groupRepo.GetByID(ctx, sub.GroupID)
 		if err != nil {
 			return nil, err
 		}
+		if group == nil {
+			return nil, ErrGroupNotFound
+		}
 	}
-
 	return s.calculateProgress(sub, group), nil
 }
 

@@ -170,6 +170,7 @@ func (c *schedulerCache) GetSnapshot(ctx context.Context, bucket service.Schedul
 		if err != nil {
 			return nil, false, err
 		}
+		discardLegacyRelayGrant(account)
 		if err := applySchedulerLastUsed(account, values[i+1]); err != nil {
 			return nil, false, err
 		}
@@ -592,6 +593,22 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:                            filterSchedulerCredentials(account.Credentials),
 		Extra:                                  filterSchedulerExtra(account.Extra),
 	}
+	if account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeAPIKey {
+		delete(metadata.Extra, service.CodexVideoReadBridgeExtraKey)
+		if enabled, _ := account.Extra[service.CodexVideoReadBridgeExtraKey].(bool); enabled && account.HasVideoRelayKey() {
+			if metadata.Extra == nil {
+				metadata.Extra = map[string]any{}
+			}
+			metadata.Extra[service.CodexVideoReadBridgeExtraKey] = true
+			metadata.Extra[service.VideoRelaySnapshotKey] = true
+		}
+	}
+	if service.IsSystemOnePlatform(account.Platform) && account.Extra["allowed_models"] != nil {
+		if metadata.Extra == nil {
+			metadata.Extra = map[string]any{}
+		}
+		metadata.Extra["allowed_models"] = account.Extra["allowed_models"]
+	}
 	if account.IsGrokOAuth() {
 		if tier := service.ResolvedGrokAccountSubscriptionTier(&account); tier != "" {
 			if metadata.Credentials == nil {
@@ -866,4 +883,14 @@ func cloneFloat64Ptr(value *float64) *float64 {
 	}
 	cloned := *value
 	return &cloned
+}
+
+// Older compact snapshots also contain api_key and may have folded a
+// nested OAuth override into the canonical key. Never accept that as opt-in.
+func discardLegacyRelayGrant(a *service.Account) {
+	if a != nil && a.Platform == service.PlatformOpenAI && a.Type == service.AccountTypeAPIKey {
+		if marked, _ := a.Extra[service.VideoRelaySnapshotKey].(bool); !marked {
+			delete(a.Extra, service.CodexVideoReadBridgeExtraKey)
+		}
+	}
 }

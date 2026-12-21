@@ -43,6 +43,7 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 		collector.collectLastResponsesInput(gjson.GetBytes(body, "input"), &parts, &images)
 	case ContentModerationProtocolGemini:
 		collector.collectLastGeminiContent(gjson.GetBytes(body, "contents"), &parts, &images)
+		collector.collectInteractionInput(gjson.GetBytes(body, "input"), &parts, &images)
 	case ContentModerationProtocolOpenAIImages:
 		collector.addModerationText(&parts, gjson.GetBytes(body, "prompt").String())
 		collector.collectContentValue(gjson.GetBytes(body, "images"), &parts, &images)
@@ -342,4 +343,46 @@ func (collector moderationTextCollector) addModerationText(parts *[]string, text
 
 func normalizeContentModerationText(text string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+}
+
+// Interactions accepts either a flat list of parts or a conversation.
+// Keep the same current-user boundary as native Gemini and ignore prior turns.
+func (collector moderationTextCollector) collectInteractionInput(input gjson.Result, parts, images *[]string) {
+	if !input.Exists() {
+		return
+	}
+	if input.IsArray() {
+		hasTurns := false
+		var last gjson.Result
+		input.ForEach(func(_, item gjson.Result) bool {
+			last = item
+			hasTurns = hasTurns || strings.TrimSpace(item.Get("role").String()) != ""
+			return true
+		})
+		if hasTurns {
+			input = last
+		}
+	}
+	if role := strings.TrimSpace(input.Get("role").String()); role != "" && !strings.EqualFold(role, "user") {
+		return
+	}
+	if p := input.Get("parts"); p.IsArray() {
+		input = p
+	} else if content := input.Get("content"); content.Exists() {
+		input = content
+	}
+	collect := func(item gjson.Result) {
+		collector.collectContentValue(item, parts, images)
+		if item.IsObject() {
+			addGeminiModerationImage(images, item)
+			if strings.EqualFold(item.Get("type").String(), "image") {
+				addModerationImage(images, item.Get("uri").String())
+			}
+		}
+	}
+	if !input.IsArray() {
+		collect(input)
+		return
+	}
+	input.ForEach(func(_, item gjson.Result) bool { collect(item); return true })
 }

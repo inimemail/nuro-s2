@@ -1351,3 +1351,77 @@ func truncate(s string) string {
 	}
 	return s
 }
+
+const maxToolsListPages = 8
+
+func (r Remote) ProbeVideoTool(ctx context.Context) (bool, error) {
+	if err := r.checkReady(); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	probe := func(init bool) (bool, error) {
+		session := &mcpSession{remote: r, protocol: mcpProtocolVersion, headerTimeout: r.effectiveHeaderTimeout(), idleReadTimout: r.effectiveIdleReadTimeout()}
+		defer session.close(ctx)
+		if init {
+			if err := session.initialize(ctx); err != nil {
+				return false, err
+			}
+		}
+		return session.listHasVideoViewTool(ctx)
+	}
+	found, err := probe(false)
+	if err != nil && ctx.Err() == nil && (strings.Contains(err.Error(), "MCP error") || strings.Contains(err.Error(), "status 400:") || strings.Contains(err.Error(), "status 409:") || strings.Contains(err.Error(), "status 428:")) {
+		return probe(true)
+	}
+	return found, err
+}
+func (s *mcpSession) listHasVideoViewTool(ctx context.Context) (bool, error) {
+	cursor := ""
+	seenCursors := make(map[string]struct{}, maxToolsListPages)
+	for page := 0; page < maxToolsListPages; page++ {
+		reqID := strconv.Itoa(100 + page)
+		listDoc := ojson.NewDocString(`{"jsonrpc":"2.0","method":"tools/list","params":{}}`)
+		if err := listDoc.Set("id", 100+page); err != nil {
+			return false, err
+		}
+		if cursor != "" {
+			if err := listDoc.Set("params.cursor", cursor); err != nil {
+				return false, err
+			}
+		}
+		result, err := s.request(ctx, listDoc.Bytes(), reqID)
+		if err != nil {
+			return false, err
+		}
+		parsed := ojson.ParseBytes(result)
+		tools := parsed.Get("tools")
+		if !parsed.IsObject() || !tools.IsArray() {
+			if s.workingLease != nil {
+				s.workingLease.ClearReadBytes()
+			}
+			return false, errors.New("openaivideo: MCP tools/list response missing tools array")
+		}
+		for _, tool := range tools.Array() {
+			if tool.IsObject() && strings.TrimSpace(tool.Get("name").String()) == videoViewTool {
+				if s.workingLease != nil {
+					s.workingLease.ClearReadBytes()
+				}
+				return true, nil
+			}
+		}
+		nextCursor := strings.TrimSpace(parsed.Get("nextCursor").String())
+		if s.workingLease != nil {
+			s.workingLease.ClearReadBytes()
+		}
+		if nextCursor == "" {
+			return false, nil
+		}
+		if _, dup := seenCursors[nextCursor]; dup {
+			return false, errors.New("repeated tools cursor")
+		}
+		seenCursors[nextCursor] = struct{}{}
+		cursor = nextCursor
+	}
+	return false, errors.New("tool list incomplete")
+}

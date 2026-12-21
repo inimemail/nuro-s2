@@ -76,3 +76,26 @@ func isOpenAIAPIVersionSegment(segment string) bool {
 func isASCIIDigit(b byte) bool {
 	return b >= '0' && b <= '9'
 }
+
+func buildOpenAIFilesURL(base string) string {
+	normalized := strings.TrimSpace(base)
+	if parsed, err := url.Parse(normalized); err == nil {
+		path := strings.TrimRight(parsed.Path, "/")
+		if strings.HasSuffix(path, "/responses") {
+			parsed.Path = strings.TrimSuffix(path, "/responses")
+			parsed.RawPath = ""
+			normalized = parsed.String()
+		}
+	}
+	return buildOpenAIEndpointURL(normalized, "/v1/files")
+}
+
+// splitRelayEndpoint keeps the raw query after any appended path segments.
+// A fragment is local to the caller and never belongs in an HTTP request.
+func splitRelayEndpoint(raw string) (base, query string) {
+	raw, _, _ = strings.Cut(raw, "#")
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		return raw[:i], raw[i:]
+	}
+	return raw, ""
+}

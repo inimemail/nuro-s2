@@ -73,3 +73,27 @@ func TestCompositeRouteResolverRejectsDisabledAndUpdateKeyConflicts(t *testing.T
 		t.Fatalf("expected update route key conflict, got %v", err)
 	}
 }
+
+func TestUpgrade031SystemOneRouteScope(t *testing.T) {
+	repo := &compositeRouteRepoStub{}
+	r := &CompositeRouteResolver{repo: repo}
+	for _, platform := range []string{PlatformTypeSafe, PlatformOllamaCloud} {
+		row, err := r.CreateRoute(t.Context(), 1, CompositeRouteInput{PublicModel: "public", TargetPlatform: platform, Endpoint: "systemone", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo.routes = []CompositeModelRoute{*row}
+		for _, ep := range []string{"systemone", "messages", "responses", "any"} {
+			d, e := r.Resolve(t.Context(), 1, "public", ep)
+			if e != nil || d.Matched != (ep == "systemone") {
+				t.Fatalf("unexpected route for %s: %+v %v", ep, d, e)
+			}
+		}
+		repo.routes = nil
+	}
+	for _, in := range []CompositeRouteInput{{PublicModel: "unsafe", TargetPlatform: PlatformTypeSafe, Endpoint: "any"}, {PublicModel: "other", TargetPlatform: PlatformOpenAI, Endpoint: "systemone"}} {
+		if _, err := r.CreateRoute(t.Context(), 1, in); err == nil {
+			t.Fatal("accepted incompatible endpoint")
+		}
+	}
+}

@@ -361,17 +361,19 @@ func (in ContentModerationInput) Hash() string {
 }
 
 type ContentModerationDecision struct {
-	Allowed               bool               `json:"allowed"`
-	Blocked               bool               `json:"blocked"`
-	Flagged               bool               `json:"flagged"`
-	Message               string             `json:"message"`
-	StatusCode            int                `json:"status_code"`
-	InputHash             string             `json:"input_hash,omitempty"`
-	HighestCategory       string             `json:"highest_category"`
-	HighestScore          float64            `json:"highest_score"`
-	CategoryScores        map[string]float64 `json:"category_scores"`
-	Action                string             `json:"action"`
-	ImageSafetyQueueLimit int                `json:"-"`
+	SafetyAuditQueueLimit    int                `json:"-"`
+	VideoFrameReviewRequired bool               `json:"-"`
+	Allowed                  bool               `json:"allowed"`
+	Blocked                  bool               `json:"blocked"`
+	Flagged                  bool               `json:"flagged"`
+	Message                  string             `json:"message"`
+	StatusCode               int                `json:"status_code"`
+	InputHash                string             `json:"input_hash,omitempty"`
+	HighestCategory          string             `json:"highest_category"`
+	HighestScore             float64            `json:"highest_score"`
+	CategoryScores           map[string]float64 `json:"category_scores"`
+	Action                   string             `json:"action"`
+	ImageSafetyQueueLimit    int                `json:"-"`
 }
 
 type ContentModerationLog struct {
@@ -532,6 +534,7 @@ type contentModerationTask struct {
 	recordHash       bool
 	applySideEffects bool
 	imageSafetyCode  string
+	refusalAction    string
 	enqueuedAt       time.Time
 }
 
@@ -847,6 +850,7 @@ func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestCo
 func (s *ContentModerationService) Check(ctx context.Context, input ContentModerationCheckInput) (decision *ContentModerationDecision, decisionErr error) {
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	if s == nil || s.settingRepo == nil || s.repo == nil {
+		allow.VideoFrameReviewRequired = true
 		slog.Info("content_moderation.skip_unavailable",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
@@ -855,7 +859,11 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"protocol", input.Protocol)
 		return allow, nil
 	}
-	if !s.isRiskControlEnabled(ctx) {
+	enabled, settingErr := s.settingRepo.GetValue(ctx, SettingKeyRiskControlEnabled)
+	if settingErr != nil || enabled != "true" {
+		if settingErr != nil {
+			allow.VideoFrameReviewRequired = true
+		}
 		slog.Info("content_moderation.skip_feature_disabled",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
@@ -866,6 +874,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 	}
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
+		allow.VideoFrameReviewRequired = true
 		slog.Warn("content_moderation.skip_config_load_failed",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
@@ -940,6 +949,18 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"model_filter_type", cfg.ModelFilter.Type,
 			"configured_models", cfg.ModelFilter.Models)
 		return allow, nil
+	}
+	defer func() {
+		if decision != nil && decisionErr == nil && decision.Allowed {
+			decision.SafetyAuditQueueLimit = cfg.QueueSize
+		}
+	}()
+	if input.Protocol == ContentModerationProtocolOpenAIResponses {
+		defer func() {
+			if decision != nil {
+				decision.VideoFrameReviewRequired = true
+			}
+		}()
 	}
 	if input.Protocol == ContentModerationProtocolOpenAIImages {
 		defer func() {
@@ -1337,10 +1358,15 @@ func (s *ContentModerationService) worker(id int) {
 					slog.Error("content_moderation.worker_panic", "worker_id", id, "recover", r)
 				}
 			}()
-			if task.imageSafetyCode != "" {
+			if task.imageSafetyCode != "" || task.refusalAction != "" {
 				if cfg.Enabled && cfg.Mode != ContentModerationModeOff && cfg.includesGroup(task.input.GroupID) &&
 					cfg.includesModel(task.input.Model) && s.isRiskControlEnabled(ctx) {
-					log := s.buildLog(task.input, cfg, ContentModerationActionImageSafety, false, task.imageSafetyCode, 0, nil, "", nil, nil, "")
+					action, category := ContentModerationActionImageSafety, task.imageSafetyCode
+					if task.refusalAction != "" {
+						action = task.refusalAction
+						category = action
+					}
+					log := s.buildLog(task.input, cfg, action, false, category, 0, nil, "", nil, nil, "")
 					s.persistContentModerationLog(ctx, cfg, log, "", false, false)
 					s.asyncProcessed.Add(1)
 				}

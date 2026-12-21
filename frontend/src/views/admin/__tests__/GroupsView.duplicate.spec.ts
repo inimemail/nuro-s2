@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AdminGroup } from '@/types'
 import GroupsView from '@/views/admin/GroupsView.vue'
 
-const { listGroups, duplicateGroup, getUsageSummary, getCapacitySummary, getLiveCapability, showSuccess, showError } = vi.hoisted(() => ({
+const { getCompositeRoutes, listGroups, duplicateGroup, getUsageSummary, getCapacitySummary, getLiveCapability, showSuccess, showError } = vi.hoisted(() => ({
+  getCompositeRoutes: vi.fn(),
   listGroups: vi.fn(),
   duplicateGroup: vi.fn(),
   getUsageSummary: vi.fn(),
@@ -18,6 +19,7 @@ const { listGroups, duplicateGroup, getUsageSummary, getCapacitySummary, getLive
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     groups: {
+      getCompositeRoutes,
       list: listGroups,
       duplicate: duplicateGroup,
       getUsageSummary,
@@ -114,6 +116,28 @@ describe('GroupsView duplicate action', () => {
   })
 
   afterEach(() => vi.restoreAllMocks())
+
+  it.each([true, false])('ignores a stale composite route response (success %s) when switching groups', async (success) => {
+    let finish!: () => void
+    getCompositeRoutes.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => success ? resolve([{ enabled: true, endpoint: 'images', target_platform: 'openai' }]) : reject(new Error('offline'))
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      handleEdit(group: AdminGroup): Promise<void>
+      editForm: Partial<AdminGroup>
+      editCompositeImageCapability: boolean
+    }
+    const earlier = vm.handleEdit({ ...sourceGroup, id: 69, platform: 'composite', image_price_8k: 9, account_scheduling_strategy: 'health_first' })
+    await vm.handleEdit({ ...sourceGroup, image_price_8k: 0, account_scheduling_strategy: 'strict_priority' })
+    finish()
+    await earlier
+    expect(vm.editForm.image_price_8k).toBe(0)
+    expect(vm.editForm.account_scheduling_strategy).toBe('strict_priority')
+    expect(vm.editCompositeImageCapability).toBe(false)
+    wrapper.unmount()
+  })
 
   it('duplicates the selected group and refreshes the list', async () => {
     const wrapper = mountView()

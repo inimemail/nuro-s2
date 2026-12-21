@@ -5528,6 +5528,7 @@
                           { value: 'brave', label: 'Brave Search' },
                           { value: 'tavily', label: 'Tavily' },
                           { value: 'exa', label: 'Exa' },
+                          { value: 'searchapi', label: 'SearchApi · Google' },
                         ]"
                         class="w-36 max-w-full"
                         @update:model-value="changeWebSearchProviderType(provider, pIdx, $event)"
@@ -5782,8 +5783,9 @@
                           t("admin.settings.webSearchEmulation.proxy")
                         }}</label>
                         <ProxySelector
-                          v-model="provider.proxy_id"
+                          :model-value="provider.proxy_id ?? null"
                           :proxies="webSearchProxies"
+                          @update:model-value="provider.proxy_id = $event"
                         />
                       </div>
                       <button
@@ -9537,7 +9539,7 @@ function changeWebSearchProviderType(
   idx: number,
   value: unknown,
 ) {
-  if (value === provider.type || (value !== "brave" && value !== "tavily" && value !== "exa")) return;
+  if (value === provider.type || (value !== "brave" && value !== "tavily" && value !== "exa" && value !== "searchapi")) return;
   const saved = savedWebSearchConfig.value?.providers.find((entry) => entry.type === value);
   provider.type = value;
   provider.api_key = "";
@@ -10263,6 +10265,12 @@ function removeCodexWhitelistRow(index: number): void {
   codexWhitelistRows.value.splice(index, 1);
 }
 
+const securityKeys = ["totp_enabled", "passkey_enabled", "session_binding_enabled"] as const;
+const securityBaseline: Partial<Record<(typeof securityKeys)[number], boolean>> = {};
+function rememberSecuritySettings() {
+  for (const key of securityKeys) securityBaseline[key] = form[key];
+}
+
 async function loadSettings() {
   loading.value = true;
   loadFailed.value = false;
@@ -10276,6 +10284,7 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    rememberSecuritySettings();
     form.non_openai_pool = normalizeNonOpenAIPoolForm(settings.non_openai_pool);
     loadClaudeOAuthSystemPromptBlocks(
       String(settings.claude_oauth_system_prompt_blocks || ""),
@@ -10642,10 +10651,10 @@ async function saveSettings() {
       promo_code_enabled: form.promo_code_enabled,
       invitation_code_enabled: form.invitation_code_enabled,
       password_reset_enabled: form.password_reset_enabled,
-      totp_enabled: form.totp_enabled,
-      passkey_enabled: form.passkey_enabled,
+      ...(securityBaseline.totp_enabled !== form.totp_enabled ? { totp_enabled: form.totp_enabled } : {}),
+      ...(securityBaseline.passkey_enabled !== form.passkey_enabled ? { passkey_enabled: form.passkey_enabled } : {}),
       audit_log_retention_days: Number.isFinite(form.audit_log_retention_days) ? form.audit_log_retention_days : 180,
-      session_binding_enabled: form.session_binding_enabled,
+      ...(securityBaseline.session_binding_enabled !== form.session_binding_enabled ? { session_binding_enabled: form.session_binding_enabled } : {}),
       login_agreement_enabled: form.login_agreement_enabled,
       login_agreement_mode: form.login_agreement_mode,
       login_agreement_updated_at: form.login_agreement_updated_at,
@@ -10977,8 +10986,15 @@ async function saveSettings() {
     payload.default_platform_quotas = sanitizePlatformQuotasMap(form.default_platform_quotas);
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
 
+    const submittedSecurity = { totp_enabled: form.totp_enabled, passkey_enabled: form.passkey_enabled, session_binding_enabled: form.session_binding_enabled };
     const updated = await adminAPI.settings.updateSettings(payload);
+    for (const key of securityKeys) {
+      const saved = updated[key] ?? submittedSecurity[key];
+      securityBaseline[key] = saved;
+      if (form[key] === submittedSecurity[key]) form[key] = saved;
+    }
     for (const [key, value] of Object.entries(updated)) {
+      if (securityKeys.some((securityKey) => securityKey === key)) continue;
       if (key === "openai_fast_policy_settings") continue;
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;

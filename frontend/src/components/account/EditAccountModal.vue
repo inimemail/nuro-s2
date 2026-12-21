@@ -311,7 +311,9 @@
               <p class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
-                  t('admin.accounts.supportsAllModels')
+                  t(account?.platform === 'typesafe' || account?.platform === 'ollama_cloud'
+                    ? 'admin.accounts.emptyModelList'
+                    : 'admin.accounts.supportsAllModels')
                 }}</span>
               </p>
             </div>
@@ -2381,7 +2383,7 @@
           <label class="input-label mb-0">{{ t('admin.accounts.proxy') }}</label>
           <ProxyAdBanner />
         </div>
-        <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
+        <ProxySelector :model-value="form.proxy_id ?? null" :proxies="proxies" @update:model-value="form.proxy_id = $event" />
       </div>
 
       <UpstreamRequestIdHeaderField v-model="upstreamRequestIdHeader" :platform="account.platform" :type="account.type" />
@@ -3073,6 +3075,7 @@
           </div>
           <p class="input-hint">{{ t('admin.accounts.openai.endpointCapabilitiesDesc') }}</p>
           <SeedanceControl v-model="seedanceEnabled" class="mt-4" />
+          <VideoRelayControl v-model="videoRelayEnabled" :disabled="videoRelayBlocked" />
         </div>
       </div>
 
@@ -4038,6 +4041,7 @@ import { supportsAccountQuota } from '@/utils/accountQuota'
 import type { UpstreamModelMetadata } from '@/api/admin/accounts'
 import VertexAuthFields from './VertexAuthFields.vue'
 import GeminiCacheCapabilityFields from './GeminiCacheCapabilityFields.vue'
+import VideoRelayControl from './VideoRelayControl.vue'
 import SeedanceControl from './SeedanceControl.vue'
 import GrokModelDiagnostics from './GrokModelDiagnostics.vue'
 import { isSeedanceEnabled } from '@/utils/seedance'
@@ -4680,6 +4684,9 @@ const openAIResponsesArgumentsObjectCompatEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 const openAIImageInputModels = ref('')
+const videoRelayEnabled = ref(false)
+const videoRelayBlocked = computed(() => props.account?.extra?.openai_responses_supported === false ||
+  !/^https?:\/\/[^/]+/i.test(editBaseUrl.value.trim()) || !openAIEndpointCapabilities.value.includes('chat_completions') || imagePoolModeEnabled.value)
 const seedanceEnabled = ref(false)
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -4973,31 +4980,27 @@ const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
 )
 
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
+const normalizeOpenAIEndpointCapabilities = (values: unknown[]) => {
+  const enabled = new Set(
+    values.filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim().toLowerCase())
+  )
   const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : allowed
+  return allowed.filter((value) => enabled.has(value))
 }
 
 const readOpenAIEndpointCapabilities = (credentials?: Record<string, unknown>): OpenAIEndpointCapability[] => {
   seedanceEnabled.value = isSeedanceEnabled(credentials)
   const raw = credentials?.openai_capabilities
-  if (Array.isArray(raw)) {
+  // Match the gateway. Only missing or null capabilities inherit both endpoints.
+  if (raw == null) return ['chat_completions', 'embeddings']
+  if (Array.isArray(raw)) return normalizeOpenAIEndpointCapabilities(raw)
+  if (typeof raw === 'object') {
     return normalizeOpenAIEndpointCapabilities(
-      raw.filter((value): value is OpenAIEndpointCapability =>
-        value === 'chat_completions' || value === 'embeddings'
-      )
+      Object.entries(raw).filter(([, enabled]) => enabled === true).map(([key]) => key)
     )
   }
-  if (raw !== null && typeof raw === 'object') {
-    const capabilityMap = raw as Record<string, unknown>
-    return normalizeOpenAIEndpointCapabilities(
-      openAIEndpointCapabilityOptions.value
-        .map((option) => option.value)
-        .filter((value) => capabilityMap[value] === true)
-    )
-  }
-  return ['chat_completions', 'embeddings']
+  return []
 }
 
 const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, event?: Event) => {
@@ -6123,6 +6126,10 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     poolSoftCooldownErrorThreshold.value = normalizePoolSoftCooldownErrorThreshold(
       Number(credentials.pool_soft_cooldown_error_threshold ?? DEFAULT_POOL_SOFT_COOLDOWN_ERROR_THRESHOLD)
     )
+    videoRelayEnabled.value = newAccount.platform === 'openai' && extra?.codex_video_read_bridge === true
+    if (newAccount.platform === 'typesafe' && !allowedModels.value.length && !modelMappings.value.length) {
+      allowedModels.value = Array.isArray(extra?.allowed_models) ? extra.allowed_models.filter((id): id is string => typeof id === 'string') : ['jev-latest']
+    }
     imagePoolModeEnabled.value = credentials.image_pool_mode === true
     loadCacheBoostAndIsolationFromCredentials(credentials)
     syncingAccountState.value = true
@@ -7168,11 +7175,14 @@ const handleSubmit = async () => {
           const inheritedModels = ollamaModelsWithoutMapping(props.account)
           inheritedOllamaModels = !hadMapping && modelMappings.value.length === 0 &&
             JSON.stringify([...allowedModels.value].sort()) === JSON.stringify(inheritedModels.sort())
-          if (!modelMapping && !inheritedOllamaModels && allowedModels.value.length === 0 && modelMappings.value.length === 0) {
+          if (!modelMapping && !inheritedOllamaModels) {
             updatePayload.extra = { ...props.account.extra, allowed_models: [] }
           }
         }
-        if (modelMapping && !inheritedOllamaModels) {
+        if (props.account.platform === 'typesafe' && !buildModelMappingObject('mapping', [], modelMappings.value)) {
+          updatePayload.extra = { ...props.account.extra, allowed_models: [...allowedModels.value] }
+          delete newCredentials.model_mapping
+        } else if (modelMapping && !inheritedOllamaModels) {
           newCredentials.model_mapping = modelMapping
         } else {
           delete newCredentials.model_mapping
@@ -7956,6 +7966,8 @@ const handleSubmit = async () => {
       if (props.account.type === 'oauth' && !isSparkShadowAccount.value) {
         if (codexVideoReadBridgeMode.value === 'inherit') delete newExtra.codex_video_read_bridge
         else newExtra.codex_video_read_bridge = codexVideoReadBridgeMode.value === 'enabled'
+      } else if (props.account.type === 'apikey' && !isSparkShadowAccount.value && videoRelayEnabled.value && !videoRelayBlocked.value) {
+        newExtra.codex_video_read_bridge = true
       } else {
         delete newExtra.codex_video_read_bridge
       }

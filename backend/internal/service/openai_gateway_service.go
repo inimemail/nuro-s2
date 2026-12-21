@@ -4443,7 +4443,7 @@ func (s *OpenAIGatewayService) doOpenAIWhamRequest(ctx context.Context, account 
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
 	beginUpstreamResponseModelObservation(c).resetServiceTiers()
 	if openaivideo.HasAttachedFile(ctx) {
-		if account == nil || account.Platform != PlatformOpenAI || !account.IsOpenAIOAuthLike() {
+		if account == nil || account.Platform != PlatformOpenAI || (!account.IsOpenAIOAuthLike() && !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead)) {
 			return nil, openaivideo.ErrUnsupported
 		}
 		workingLease, err := s.VideoStore().AcquireWorkingLease()
@@ -8058,14 +8058,19 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					sawCyberPolicyEvent = true
 					cyberPolicyMatched = true
 				}
-				if !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
+				parameterFailure := !cyberPolicyMatched && isOpenAIStreamDeterministicClientError(dataBytes, failedMessage)
+				if parameterFailure && markOpenAIParameterFailure(c, clientDisconnected || openAIStreamClientOutputStarted(c, clientOutputStarted)) {
+					sawFailedEvent = true
+					return false, errors.New(openAIUpstreamClientErrorFallbackMessage)
+				}
+				if !parameterFailure && !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
 					serviceFailureRecorded = true
 					if !clientDisconnected && openAIStreamClientOutputStarted(c, clientOutputStarted) {
 						s.applyCommittedOpenAIStreamRule(ctx, account, mappedModel, dataBytes, failedMessage)
 					}
 					s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureUpstreamError, false, false, nil)
 				}
-				if !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+				if !parameterFailure && !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 					if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
 						s.recordOpenAIStreamUpstreamError(c, account, true, upstreamRequestID, "http_error", dataBytes, failedMessage)
 						MarkResponseCommitted(c)
@@ -8394,7 +8399,9 @@ passthroughScanDone:
 		return resultWithUsage(), fmt.Errorf("stream read error: %w", err)
 	}
 	if sawFailedEvent && !sawCyberPolicyEvent {
-		s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+		if !OpenAIParameterFailure(c) {
+			s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+		}
 		return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 	}
 	if !clientDisconnected && terminalEventType == "" && ctx.Err() == nil {
@@ -8451,7 +8458,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		usageValue, _ := extractOpenAIUsageFromJSONBytes(body)
 		upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 		s.handleOpenAICyberPolicyEvent(c, account, true, upstreamRequestID, body, nil)
-		writeSafeOpenAINonStreamingFailedResponse(c, resp, body, s.responseHeaderFilter)
+		if GetOpsCyberPolicy(c) != nil || !isOpenAIStreamDeterministicClientError(body, extractOpenAISSEErrorMessage(body)) || !markOpenAIParameterFailure(c, false) {
+			writeSafeOpenAINonStreamingFailedResponse(c, resp, body, s.responseHeaderFilter)
+		}
 		usage := &usageValue
 		return &openaiNonStreamingResultPassthrough{
 			OpenAIUsage: usage, usage: usage,
@@ -8654,12 +8663,14 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(ctx context.Context, r
 		}
 		upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 		s.handleOpenAICyberPolicyEvent(c, account, true, upstreamRequestID, terminalPayload, nil)
-		writeSafeOpenAINonStreamingFailedResponse(c, resp, terminalPayload, s.responseHeaderFilter)
+		if GetOpsCyberPolicy(c) != nil || !isOpenAIStreamDeterministicClientError(terminalPayload, extractOpenAISSEErrorMessage(terminalPayload)) || !markOpenAIParameterFailure(c, false) {
+			writeSafeOpenAINonStreamingFailedResponse(c, resp, terminalPayload, s.responseHeaderFilter)
+		}
 		return &openaiNonStreamingResultPassthrough{
 			OpenAIUsage: usage, usage: usage,
 			responseID: extractOpenAIResponseIDFromJSONBytes(terminalPayload), terminalEventType: terminalType,
 			imageCount: countOpenAIImageOutputsFromSSEBody(bodyText), imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		}, fmt.Errorf("upstream response failed: %s", msg)
+		}, errors.New("upstream response failed")
 	}
 	searchCount := 0
 	if account != nil && account.IsGrok() {
@@ -9781,7 +9792,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
 		}
 		if sawFailedEvent && !sawCyberPolicyEvent {
-			s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+			if !OpenAIParameterFailure(c) {
+				s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+			}
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 		}
 		if !clientDisconnected {
@@ -9819,7 +9832,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			return resultWithUsage(), nil, true
 		}
 		if sawFailedEvent && !sawCyberPolicyEvent {
-			s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+			if !OpenAIParameterFailure(c) {
+				s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureNone, openAIStreamClientOutputStarted(c, clientOutputStarted), true, nil)
+			}
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage), true
 		}
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
@@ -9938,14 +9953,20 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 					sawCyberPolicyEvent = true
 					cyberPolicyMatched = true
 				}
-				if !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
+				parameterFailure := !cyberPolicyMatched && isOpenAIStreamDeterministicClientError(dataBytes, failedMessage)
+				if parameterFailure && markOpenAIParameterFailure(c, clientDisconnected || openAIStreamClientOutputStarted(c, clientOutputStarted)) {
+					sawFailedEvent = true
+					streamFailoverErr = errors.New(openAIUpstreamClientErrorFallbackMessage)
+					return
+				}
+				if !parameterFailure && !cyberPolicyMatched && !serviceFailureRecorded && OpenAIStreamFailureCountsForAccount(dataBytes, failedMessage) {
 					serviceFailureRecorded = true
 					if !clientDisconnected && openAIStreamClientOutputStarted(c, clientOutputStarted) {
 						s.applyCommittedOpenAIStreamRule(ctx, account, mappedModel, dataBytes, failedMessage)
 					}
 					s.recordOpenAIProxyStreamOutcome(account, OpenAIStreamFailureUpstreamError, false, false, nil)
 				}
-				if !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+				if !parameterFailure && !cyberPolicyMatched && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 					if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
 						sawFailedEvent = true
 						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
@@ -10737,7 +10758,9 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		usageValue, _ := extractOpenAIUsageFromJSONBytes(body)
 		upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 		s.handleOpenAICyberPolicyEvent(c, account, false, upstreamRequestID, body, nil)
-		writeSafeOpenAINonStreamingFailedResponse(c, resp, body, s.responseHeaderFilter)
+		if GetOpsCyberPolicy(c) != nil || !isOpenAIStreamDeterministicClientError(body, extractOpenAISSEErrorMessage(body)) || !markOpenAIParameterFailure(c, false) {
+			writeSafeOpenAINonStreamingFailedResponse(c, resp, body, s.responseHeaderFilter)
+		}
 		usage := &usageValue
 		return &openaiNonStreamingResult{
 			OpenAIUsage: usage, usage: usage,
@@ -10898,12 +10921,14 @@ func (s *OpenAIGatewayService) handleSSEToJSON(ctx context.Context, resp *http.R
 			usage = s.parseSSEUsageFromBody(bodyText)
 		}
 		s.handleOpenAICyberPolicyEvent(c, account, false, upstreamRequestID, terminalPayload, nil)
-		writeSafeOpenAINonStreamingFailedResponse(c, resp, terminalPayload, s.responseHeaderFilter)
+		if GetOpsCyberPolicy(c) != nil || !isOpenAIStreamDeterministicClientError(terminalPayload, extractOpenAISSEErrorMessage(terminalPayload)) || !markOpenAIParameterFailure(c, false) {
+			writeSafeOpenAINonStreamingFailedResponse(c, resp, terminalPayload, s.responseHeaderFilter)
+		}
 		return &openaiNonStreamingResult{
 			OpenAIUsage: usage, usage: usage,
 			responseID: extractOpenAIResponseIDFromJSONBytes(terminalPayload), terminalEventType: terminalType,
 			imageCount: countOpenAIImageOutputsFromSSEBody(bodyText), imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		}, fmt.Errorf("upstream response failed: %s", msg)
+		}, errors.New("upstream response failed")
 	}
 	searchCount := 0
 	if account != nil && account.IsGrok() {
@@ -12257,7 +12282,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	} else if result.VideoCount > 0 {
 		usageLog.RateMultiplier = videoMultiplier
 	} else if result.ImageCount > 0 {
-		usageLog.RateMultiplier = imageMultiplier
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	} else {
 		usageLog.RateMultiplier = multiplier
 	}
@@ -12524,6 +12549,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		if baseErr != nil {
 			return nil, baseErr
 		}
+		if result.ImageCount > 0 {
+			applyIndependentImageTokenRate(apiKey, baseCost, multiplier, imageMultiplier)
+		}
 		return addUsageSurcharge(addUsageSurcharge(baseCost, searchCost), s.billingService.CalculateAudioCostFromUsage(result.AudioUsage, audioPriceConfigFromAPIKey(apiKey), multiplier)), nil
 	}
 	if result != nil && result.AudioUsage != nil && result.Usage.InputTokens == 0 && result.Usage.OutputTokens == 0 {
@@ -12578,6 +12606,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 			longContextBillingEnabled,
 		)
 		if err == nil {
+			// Vision input and video frames alone are not image generation.
+			if result != nil && result.ImageCount > 0 {
+				applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+			}
 			return cost, nil
 		}
 		lastErr = err
@@ -12799,6 +12831,7 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 			Price1K: apiKey.Group.ImagePrice1K,
 			Price2K: apiKey.Group.ImagePrice2K,
 			Price4K: apiKey.Group.ImagePrice4K,
+			Price8K: apiKey.Group.ImagePrice8K,
 		}
 	}
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)

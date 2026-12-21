@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 type Account struct {
@@ -948,7 +949,9 @@ func stringMappingFromRaw(raw any) map[string]string {
 	}
 }
 
-func (a *Account) GetModelMapping() map[string]string {
+func (a *Account) GetModelMapping() map[string]string { return maps.Clone(a.readModelMapping(false)) }
+
+func (a *Account) readModelMapping(prepare bool) map[string]string {
 	// In-memory/imported Grok credentials can use a typed map before JSON
 	// persistence. Keep the same whitelist and mapping semantics as DB data.
 	if a.IsGrok() {
@@ -975,6 +978,9 @@ func (a *Account) GetModelMapping() map[string]string {
 	}
 
 	mapping := a.resolveModelMapping(rawMapping)
+	if !prepare {
+		return mapping
+	}
 	if !rawSigReady {
 		rawSig = modelMappingSignature(rawMapping)
 	}
@@ -1210,7 +1216,10 @@ func resolveRequestedModelInMapping(mapping map[string]string, requestedModel st
 // IsModelSupported 检查模型是否在 model_mapping 中（支持通配符）
 // 如果未配置 mapping，返回 true（允许所有模型）
 func (a *Account) IsModelSupported(requestedModel string) bool {
-	if a.Platform == PlatformOllamaCloud && len(a.GetModelMapping()) == 0 {
+	if a.IsTypeSafe() && len(a.readModelMapping(false)) == 0 {
+		return slices.Contains(a.SystemOneModels(), requestedModel)
+	}
+	if a.Platform == PlatformOllamaCloud && len(a.readModelMapping(false)) == 0 {
 		return slices.Contains(ollamaCloudAllowedModels(a), requestedModel)
 	}
 	if a.Platform == domain.PlatformGrok {
@@ -1222,7 +1231,7 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 			return true
 		}
 	}
-	mapping := a.GetModelMapping()
+	mapping := a.readModelMapping(false)
 	if len(mapping) == 0 {
 		if a.IsOpenAIOAuthLike() && !a.IsOpenAIPassthroughEnabled() {
 			return isOpenAIOAuthServableModel(requestedModel)
@@ -1246,7 +1255,7 @@ func (a *Account) GetMappedModel(requestedModel string) string {
 // ResolveMappedModel 获取映射后的模型名，并返回是否命中了账号级映射。
 // matched=true 表示命中了精确映射或通配符映射，即使映射结果与原模型名相同。
 func (a *Account) ResolveMappedModel(requestedModel string) (mappedModel string, matched bool) {
-	mapping := a.GetModelMapping()
+	mapping := a.readModelMapping(false)
 	if len(mapping) == 0 {
 		return requestedModel, false
 	}
@@ -2730,6 +2739,14 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 			a.Type == AccountTypeOAuth &&
 			!a.IsOpenAIAgentIdentity()
 	case OpenAIEndpointCapabilityCodexVideoRead:
+		if a.Type == AccountTypeAPIKey {
+			enabled, _ := a.Extra[CodexVideoReadBridgeExtraKey].(bool)
+			// Legacy compact snapshots canonicalized OAuth aliases. Only trust a new
+			// snapshot marked at publication, or a fully hydrated credential.
+			marked, _ := a.Extra[VideoRelaySnapshotKey].(bool)
+			_, hasKey := a.Credentials["api_key"]
+			return enabled && (a.HasVideoRelayKey() || (marked && !hasKey)) && a.SupportsVideoRelay()
+		}
 		return a.Platform == PlatformOpenAI && a.Type == AccountTypeOAuth && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !credentialFlagTruthy(a.Credentials["image_pool_mode"]) && strings.TrimSpace(a.GetCredential("base_url")) == ""
 	case OpenAIEndpointCapabilityResponses:
 		if !a.IsOpenAI() {
@@ -4444,4 +4461,51 @@ func webSearchEmulationPlatformEnabled(platform string) bool {
 		return true
 	}
 	return false
+}
+
+func IsSystemOnePlatform(platform string) bool {
+	return platform == PlatformTypeSafe || platform == PlatformOllamaCloud
+}
+func (a *Account) SystemOneModels() []string {
+	if a == nil || !IsSystemOnePlatform(a.Platform) || a.Type != AccountTypeAPIKey {
+		return nil
+	}
+	if mapping := a.readModelMapping(false); len(mapping) > 0 {
+		ids := make([]string, 0, len(mapping))
+		for id := range mapping {
+			if !strings.ContainsAny(id, "*?") {
+				ids = append(ids, id)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if a.Extra["allowed_models"] != nil {
+		return ollamaCloudAllowedModels(a)
+	}
+	if a.IsTypeSafe() {
+		return []string{"jev-latest"}
+	}
+	return nil
+}
+func (a *Account) SupportsSystemOne(model string) bool {
+	return slices.Contains(a.SystemOneModels(), model)
+}
+
+const VideoRelaySnapshotKey = "_video_relay_snapshot_v1"
+
+// HasVideoRelayKey checks the full credential before publishing a compact grant
+// and again before sending a video to a relay.
+func (a *Account) HasVideoRelayKey() bool {
+	key, _ := a.Credentials["api_key"].(string)
+	return strings.TrimSpace(key) != ""
+}
+
+func (a *Account) SupportsVideoRelay() bool {
+	if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsShadow() || strings.EqualFold(strings.TrimSpace(a.GetCredential("auth_mode")), OpenAIAuthModeAgentIdentity) || credentialFlagTruthy(a.Credentials["image_pool_mode"]) {
+		return false
+	}
+	base := strings.TrimSpace(a.GetCredential("base_url"))
+	_, err := urlvalidator.ValidateURLFormat(base, true)
+	return err == nil && a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses)
 }

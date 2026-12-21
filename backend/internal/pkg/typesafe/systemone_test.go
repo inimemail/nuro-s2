@@ -23,7 +23,10 @@ func TestValidateSystemOneRequest(t *testing.T) {
 	_, err = ValidateSystemOneRequest([]byte(`{"model":"jev-latest","state":"hi","questions":{"q":{"type":"noul"}},"Model":"jev-latest"}`))
 	require.Error(t, err)
 
-	_, err = ValidateSystemOneRequest([]byte(`{"model":"other","state":"hi","questions":{"q":{"type":"noul"}}}`))
+	model, err = ValidateSystemOneRequest([]byte(`{"model":"other","state":"hi","questions":{"q":{"type":"noul"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, "other", model)
+	_, err = ValidateSystemOneRequest([]byte(`{"model":"","state":"hi","questions":{"q":{"type":"noul"}}}`))
 	require.Error(t, err)
 	_, err = ValidateSystemOneRequest([]byte(`{"model":"jev-latest","state":"hi","questions":{"q":{"type":"choice","criteria":{"yes":"ok","yes":"duplicate"}}}}`))
 	require.Error(t, err)

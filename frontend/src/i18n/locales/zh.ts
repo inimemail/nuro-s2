@@ -2692,6 +2692,7 @@ export default {
         videoMultiplier: '视频独立倍率',
         modeHint: '默认关闭独立倍率时，媒体费用使用当前分组有效倍率；开启独立倍率后，图片/视频分别使用自己的独立倍率。视频价格按秒计费。',
         finalPricePreview: '最终价格预览',
+        inherit: '继承默认价',
         notConfigured: '未配置'
       },
       webSearchPricing: {
@@ -3291,6 +3292,9 @@ export default {
       action: {
         block: '拦截',
         keywordBlock: '关键词拦截',
+        cyberPolicy: '网络安全策略拒绝',
+        claudeSafeguard: 'Claude 安全防护拒绝',
+        safetyRefusal: '上游安全拒绝',
         imageSafety: '图片安全拒绝',
         error: '异常',
       },
@@ -3987,6 +3991,7 @@ export default {
         creditsExhausted: '积分已用尽',
         creditsExhaustedUntil: 'AI Credits 已用尽，预计 {time} 恢复',
         overloadedUntil: '负载过重，重置时间：{time}',
+        oauthRevoked: '授权已撤销，请重新授权后恢复调度',
         viewTempUnschedDetails: '查看临时不可调度详情'
       },
       tempUnschedulable: {
@@ -4254,7 +4259,7 @@ export default {
         flattenNamespacesDesc: '仅适用于 OAuth。为需要旧格式的客户端转换 Responses 工具命名空间。',
         imageSizeTiers: '生图尺寸档位',
         imageSizeTiersAtLeastOne: '至少保留一个档位',
-        imageSizeTiersDesc: '为明确指定尺寸的 /images 请求选择本账号可以处理的档位。三档全选时不限。',
+        imageSizeTiersDesc: '为明确指定尺寸的 /images 请求选择本账号可以处理的档位。四档全选时不限。',
         imagesUrlToB64Json: '生图结果回填 Base64',
         imagesUrlToB64JsonDesc: '上游仅返回图片 URL 时，由网关下载并填充 b64_json。',
         passthroughModelFilter: '透传模型筛选',
@@ -4424,6 +4429,10 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted 桥接已开启',
         codexImageToolBadgeDisabled: '不注入 Hosted 工具',
         codexImageToolBadgeBlock: '客户端图片工具已移除',
+        videoRelay: '视频理解中继',
+        videoRelayHint: '需支持文件上传、Responses 视频理解及文件删除。不会继承全局设置，需要本地帧审核时仅使用 OAuth。',
+        videoRelayDisabled: '请配置中继地址并开启对话能力。图片池或已探测为不支持 Responses 的账号不可用。',
+        videoProbe: '检测视频理解能力',
         codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
         codexVideoReadBridgeDesc: '控制直连 OpenAI OAuth 账号的临时 MP4 暂存与服务端视频读取，仅支持非流式 Responses。账号策略优先于渠道和全局设置。',
         codexVideoReadBridgeInherit: '跟随渠道 / 全局',
@@ -4481,6 +4490,7 @@ export default {
       selectAllowedModels: '选择允许的模型。留空则支持所有模型。',
       mapRequestModels: '将请求模型映射到实际模型。左边是请求的模型，右边是发送到 API 的实际模型。',
       selectedModels: '已选择 {count} 个模型',
+      emptyModelList: '（未选择模型，账号将不接收请求）',
       supportsAllModels: '（支持所有模型）',
       requestModel: '请求模型',
       actualModel: '实际模型',

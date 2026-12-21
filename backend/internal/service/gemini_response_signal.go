@@ -355,6 +355,9 @@ func (s *GeminiMessagesCompatService) markGeminiResponseSignal(c *gin.Context, a
 // attempt. Clear only the marker owned by this observer, preserving other errors.
 func resetGeminiResponseSignal(c *gin.Context) {
 	if c != nil {
+		if c.GetInt(geminiNanoQueriesKey) > 0 {
+			c.Set(geminiNanoQueriesKey, 0)
+		}
 		if _, observed := c.Get(geminiImageObservationKey); observed {
 			c.Set(geminiObservedImageCountKey, 0)
 			c.Set(geminiImageObservationKey, nil)
@@ -380,6 +383,7 @@ func resetGeminiResponseSignal(c *gin.Context) {
 // the existing safe-response guard and never reach the success path.
 func (s *GeminiMessagesCompatService) observeGeminiPayload(c *gin.Context, body []byte, stream bool) {
 	observeGeminiImageCount(c, body)
+	observeGeminiQueries(c, body)
 	if sig, ok := detectGeminiResponseSignalInBody(body); ok {
 		s.markGeminiResponseSignal(c, nil, sig, stream, "")
 	} else if !stream && isGeminiEmptyResponseBody(body) {
@@ -392,6 +396,7 @@ func (s *GeminiMessagesCompatService) observeGeminiPayload(c *gin.Context, body 
 // that the entire upstream stream lacked a response.
 func (s *GeminiMessagesCompatService) observeGeminiCollectedPayload(c *gin.Context, body []byte) {
 	observeGeminiImageCount(c, body)
+	observeGeminiQueries(c, body)
 	if body == nil {
 		s.markGeminiEmptyResponse(c, nil, false, "")
 	} else if sig, ok := detectGeminiResponseSignalInBody(body); ok {
@@ -439,4 +444,52 @@ func (s *GeminiMessagesCompatService) finalizeGeminiSSESignal(c *gin.Context, ac
 	if isGeminiEmptyResponseBody(body) {
 		s.markGeminiEmptyResponse(c, account, stream, upstreamRequestID)
 	}
+}
+
+const geminiNanoQueriesKey = "gemini.nano.search.queries"
+
+// Grounding metadata is cumulative. Count only reported queries, never requested tools.
+func observeGeminiQueries(c *gin.Context, body []byte) {
+	if c == nil || (!bytes.Contains(body, []byte("webSearchQueries")) && !bytes.Contains(body, []byte("web_search_queries"))) {
+		return
+	}
+	// Buffered native responses may be arrays of cumulative snapshots.
+	// Code Assist wraps each snapshot in response, just like image parts.
+	root := gjson.ParseBytes(body)
+	if root.IsArray() {
+		root.ForEach(func(_, item gjson.Result) bool {
+			observeGeminiQuerySnapshot(c, item)
+			return true
+		})
+		return
+	}
+	observeGeminiQuerySnapshot(c, root)
+}
+
+func observeGeminiQuerySnapshot(c *gin.Context, root gjson.Result) {
+	if response := root.Get("response"); response.IsObject() {
+		root = response
+	}
+	for _, path := range []string{"candidates.0.groundingMetadata.webSearchQueries", "candidates.0.grounding_metadata.web_search_queries", "interaction.grounding_metadata.web_search_queries", "grounding_metadata.web_search_queries", "interaction.groundingMetadata.webSearchQueries", "groundingMetadata.webSearchQueries"} {
+		queries := root.Get(path)
+		if !queries.IsArray() {
+			continue
+		}
+		n := 0
+		queries.ForEach(func(_, q gjson.Result) bool {
+			if q.Type == gjson.String && strings.TrimSpace(q.Str) != "" {
+				n++
+			}
+			return n <= 1024
+		})
+		if n <= 1024 && n > c.GetInt(geminiNanoQueriesKey) {
+			c.Set(geminiNanoQueriesKey, n)
+		}
+	}
+}
+func geminiNanoSearchCount(c *gin.Context, model string) int {
+	if c != nil && isGeminiNanoBanana3Model(model) {
+		return c.GetInt(geminiNanoQueriesKey)
+	}
+	return 0
 }

@@ -36,8 +36,10 @@ type Manager struct {
 	configs []ProviderConfig
 	redis   *redis.Client
 
-	clientMu    sync.Mutex
-	clientCache map[string]*http.Client
+	clientMu      sync.Mutex
+	clientCache   map[string]*http.Client
+	clientRecency map[string]uint64
+	clientTick    uint64
 }
 
 // Timeout constants for proxy and search operations.
@@ -260,7 +262,7 @@ func mergeWeightedResults(withQuota, withoutQuota []weighted, capacity int) []Pr
 
 func (m *Manager) isProviderAvailable(cfg ProviderConfig) bool {
 	switch cfg.Type {
-	case braveProviderName, tavilyProviderName, ProviderTypeExa:
+	case braveProviderName, tavilyProviderName, ProviderTypeExa, ProviderTypeSearchAPI:
 	default:
 		return false
 	}
@@ -435,20 +437,41 @@ func (m *Manager) executeSearch(ctx context.Context, cfg ProviderConfig, req Sea
 // --- HTTP client cache ---
 
 func (m *Manager) getOrCreateHTTPClient(proxyURL string) (*http.Client, error) {
+	var evicted *http.Client
 	m.clientMu.Lock()
-	defer m.clientMu.Unlock()
-
-	if c, ok := m.clientCache[proxyURL]; ok {
-		return c, nil
+	defer func() {
+		m.clientMu.Unlock()
+		if evicted != nil {
+			evicted.CloseIdleConnections()
+		}
+	}()
+	if m.clientRecency == nil {
+		m.clientRecency = make(map[string]uint64)
 	}
-	if len(m.clientCache) >= maxCachedClients {
-		m.clientCache = make(map[string]*http.Client)
+	m.clientTick++
+	if c, ok := m.clientCache[proxyURL]; ok {
+		m.clientRecency[proxyURL] = m.clientTick
+		return c, nil
 	}
 	c, err := newHTTPClient(proxyURL)
 	if err != nil {
 		return nil, err
 	}
+	if len(m.clientCache) >= maxCachedClients {
+		var oldest string
+		age := m.clientTick
+		for k := range m.clientCache {
+			if m.clientRecency[k] < age {
+				age = m.clientRecency[k]
+				oldest = k
+			}
+		}
+		evicted = m.clientCache[oldest]
+		delete(m.clientCache, oldest)
+		delete(m.clientRecency, oldest)
+	}
 	m.clientCache[proxyURL] = c
+	m.clientRecency[proxyURL] = m.clientTick
 	return c, nil
 }
 
@@ -515,6 +538,8 @@ func (m *Manager) buildProvider(cfg ProviderConfig, client *http.Client) Provide
 		return NewBraveProvider(cfg.APIKey, client)
 	case tavilyProviderName:
 		return NewTavilyProvider(cfg.APIKey, client)
+	case ProviderTypeSearchAPI:
+		return NewSearchAPIProvider(cfg.APIKey, client)
 	case ProviderTypeExa:
 		return NewExaProvider(cfg.APIKey, client)
 	default:

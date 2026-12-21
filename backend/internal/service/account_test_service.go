@@ -219,6 +219,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	c.Set("account_test_platform", account.Platform)
 	c.Set("account_test_type", account.Type)
 
+	if mode == "video_read" {
+		return s.testVideoTool(c, account)
+	}
 	// Route to platform-specific test method
 	if account.IsTypeSafe() {
 		return s.testTypeSafeAccountConnection(c, account, modelID, prompt)
@@ -316,8 +319,8 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	if strings.TrimSpace(modelID) == "" {
 		modelID = typesafe.JevLatestModel
 	}
-	if modelID != typesafe.JevLatestModel {
-		return s.sendErrorAndEnd(c, "TypeSafe only supports jev-latest")
+	if !account.SupportsSystemOne(modelID) {
+		return s.sendErrorAndEnd(c, "Unsupported System One model")
 	}
 	key := account.GetTypeSafeAPIKey()
 	if key == "" {
@@ -328,7 +331,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 		state = "hi"
 	}
 	payload := map[string]any{
-		"model":     typesafe.JevLatestModel,
+		"model":     modelID,
 		"state":     state,
 		"questions": map[string]any{"test": map[string]any{"type": "noul", "instructions": "Respond to the test request."}},
 	}
@@ -346,7 +349,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: validated})
-	if mapped := account.GetMappedModel(typesafe.JevLatestModel); mapped != "" && mapped != typesafe.JevLatestModel {
+	if mapped := account.GetMappedModel(modelID); mapped != "" && mapped != modelID {
 		body, err = sjson.SetBytes(body, "model", mapped)
 		if err != nil {
 			return s.sendErrorAndEnd(c, "Failed to map TypeSafe model")
@@ -540,6 +543,20 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	applyOpenCodeUpstreamUserAgent(account, req.URL.String(), req.Header)
 	account.ApplyHeaderOverrides(req.Header)
+	if header := req.Header.Get("anthropic-beta"); header != "" {
+		policy := (&GatewayService{settingService: s.settingService}).evaluateBetaPolicy(ctx, header, account, testModelID)
+		if policy.blockErr != nil {
+			return s.sendErrorAndEnd(c, "Beta header rejected by policy")
+		}
+		if len(policy.filterSet) > 0 {
+			tokens := filterBetaTokens(strings.Split(header, ","), policy.filterSet)
+			if len(tokens) == 0 {
+				req.Header.Del("anthropic-beta")
+			} else {
+				req.Header.Set("anthropic-beta", strings.Join(tokens, ","))
+			}
+		}
+	}
 
 	// Get proxy URL
 	proxyURL := ""

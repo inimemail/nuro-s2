@@ -32,7 +32,7 @@ export interface BatchImageSubmitRequest {
   task_name?: string
   parent_batch_id?: string
   provider?: '' | 'gemini_api' | 'vertex' | string
-  image_size?: '1K' | '2K' | '4K' | string
+  image_size?: '1K' | '2K' | '4K' | '8K' | string
   response_mime_type?: string
   aspect_ratio?: string
   items: BatchImageSubmitItem[]

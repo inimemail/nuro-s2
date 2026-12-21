@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
-	"strings"
 )
 
 type openAIImageTaskRepository struct {
@@ -158,12 +158,14 @@ func (r *openAIImageTaskRepository) List(ctx context.Context, ownerID string, id
 	return items, missing, nil
 }
 
-const openAIImageTaskClaimQuery = `
-		WITH next AS (
+const expiredImageTasks = `WITH expired AS (
+ UPDATE openai_image_tasks SET status='error',status_code=504,error_message='Execution outcome unknown. Check usage before retrying.',finished_at=NOW(),updated_at=NOW(),locked_until=NULL,locked_by=''
+ WHERE id IN (SELECT id FROM openai_image_tasks WHERE status=$2 AND locked_until<NOW() ORDER BY locked_until FOR UPDATE SKIP LOCKED LIMIT 8)
+)`
+const openAIImageTaskClaimQuery = expiredImageTasks + `, next AS (
 			SELECT id
 			FROM openai_image_tasks
 			WHERE status = $1
-				OR (status = $2 AND locked_until IS NOT NULL AND locked_until < NOW())
 			ORDER BY created_at ASC, id ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -206,8 +208,8 @@ func (r *openAIImageTaskRepository) ClaimNext(ctx context.Context, workerID stri
 	return task, err
 }
 
-func (r *openAIImageTaskRepository) MarkSuccess(ctx context.Context, dbID int64, statusCode int, response []byte) error {
-	_, err := r.sql.ExecContext(ctx, `
+func (r *openAIImageTaskRepository) MarkSuccess(ctx context.Context, task *service.OpenAIImageTask, statusCode int, response []byte) error {
+	res, err := r.sql.ExecContext(ctx, `
 		UPDATE openai_image_tasks
 		SET status = $1,
 			status_code = $2,
@@ -217,13 +219,13 @@ func (r *openAIImageTaskRepository) MarkSuccess(ctx context.Context, dbID int64,
 			locked_until = NULL,
 			finished_at = NOW(),
 			updated_at = NOW()
-		WHERE id = $4
-	`, service.OpenAIImageTaskStatusSuccess, statusCode, response, dbID)
-	return err
+		WHERE id = $4 AND status = 'running' AND locked_by=$5 AND attempts=$6
+	`, service.OpenAIImageTaskStatusSuccess, statusCode, response, task.DBID, task.LockedBy, task.Attempts)
+	return r.verifyImageTaskCommit(ctx, task, service.OpenAIImageTaskStatusSuccess, statusCode, "", response, res, err)
 }
 
-func (r *openAIImageTaskRepository) MarkError(ctx context.Context, dbID int64, statusCode int, message string, response []byte) error {
-	_, err := r.sql.ExecContext(ctx, `
+func (r *openAIImageTaskRepository) MarkError(ctx context.Context, task *service.OpenAIImageTask, statusCode int, message string, response []byte) error {
+	res, err := r.sql.ExecContext(ctx, `
 		UPDATE openai_image_tasks
 		SET status = $1,
 			status_code = $2,
@@ -233,9 +235,9 @@ func (r *openAIImageTaskRepository) MarkError(ctx context.Context, dbID int64, s
 			locked_until = NULL,
 			finished_at = NOW(),
 			updated_at = NOW()
-		WHERE id = $5
-	`, service.OpenAIImageTaskStatusError, statusCode, response, message, dbID)
-	return err
+		WHERE id = $5 AND status = 'running' AND locked_by=$6 AND attempts=$7
+	`, service.OpenAIImageTaskStatusError, statusCode, response, message, task.DBID, task.LockedBy, task.Attempts)
+	return r.verifyImageTaskCommit(ctx, task, service.OpenAIImageTaskStatusError, statusCode, message, response, res, err)
 }
 
 func (r *openAIImageTaskRepository) CountUnfinished(ctx context.Context) (int64, error) {
@@ -397,19 +399,24 @@ func (r *openAIImageTaskRepository) claimNextWithBodyBudget(ctx context.Context,
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id, bodyBytes, responseBytes, headerBytes int64
-	err = tx.QueryRowContext(ctx, `SELECT id,octet_length(request_body),COALESCE(octet_length(response_body),0),octet_length(request_headers::text)
-	FROM openai_image_tasks WHERE status=$1 OR (status=$2 AND locked_until IS NOT NULL AND locked_until<NOW())
+	err = tx.QueryRowContext(ctx, expiredImageTasks+` SELECT id,octet_length(request_body),COALESCE(octet_length(response_body),0),octet_length(request_headers::text)
+	FROM openai_image_tasks WHERE status=$1
 	ORDER BY created_at ASC,id ASC FOR UPDATE SKIP LOCKED LIMIT 1`, service.OpenAIImageTaskStatusQueued, service.OpenAIImageTaskStatusRunning).Scan(&id, &bodyBytes, &responseBytes, &headerBytes)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, tx.Commit()
 	}
 	if err != nil {
 		return nil, err
 	}
 	if err = scope.Reserve(2 * (bodyBytes + responseBytes + headerBytes)); err != nil {
+		// Only the expiry sweep has written data. The queued task is still
+		// untouched and must not block recovery of unrelated expired tasks.
+		if commitErr := tx.Commit(); commitErr != nil {
+			return nil, commitErr
+		}
 		return nil, err
 	}
-	update := openAIImageTaskClaimQuery[strings.Index(openAIImageTaskClaimQuery, "UPDATE openai_image_tasks"):]
+	update := openAIImageTaskClaimQuery[strings.Index(openAIImageTaskClaimQuery, "UPDATE openai_image_tasks AS tasks"):]
 	query := "WITH next AS (SELECT $6::bigint AS id WHERE $1::text IS NOT NULL AND $2::text IS NOT NULL) " + update
 	task := &service.OpenAIImageTask{}
 	if err = scanOpenAIImageTask(ctx, tx, query, []any{service.OpenAIImageTaskStatusQueued, service.OpenAIImageTaskStatusRunning, service.OpenAIImageTaskStatusRunning, workerID, int(lockFor.Seconds()), id}, task); err != nil {
@@ -419,4 +426,30 @@ func (r *openAIImageTaskRepository) claimNextWithBodyBudget(ctx context.Context,
 		return nil, err
 	}
 	return task, nil
+}
+
+// The first UPDATE may have committed even if its acknowledgement was lost.
+func (r *openAIImageTaskRepository) verifyImageTaskCommit(ctx context.Context, task *service.OpenAIImageTask, want string, code int, message string, response []byte, res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 1 {
+		return err
+	}
+	// Treat a retry as acknowledged only if the exact outcome was persisted.
+	// An expired task also has status=error and the same attempt number.
+	var same bool
+	err = r.db.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM openai_image_tasks
+        WHERE id=$1 AND attempts=$2 AND status=$3 AND status_code=$4
+          AND error_message=$5 AND response_body IS NOT DISTINCT FROM $6::bytea
+    )`, task.DBID, task.Attempts, want, code, message, response).Scan(&same)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return service.ErrImageTaskOwnershipLost
+	}
+	return nil
 }

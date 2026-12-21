@@ -396,7 +396,7 @@ func (s *OpenAIGatewayService) VideoMetrics() string {
 		return ""
 	}
 	v := s.videoStorage
-	return fmt.Sprintf("sub2api_video_active_reads %d\nsub2api_video_working_bytes %d\nsub2api_video_object_latency_ms %d\nsub2api_video_storage_errors_total %d\nsub2api_video_quota_rejections_total %d\nsub2api_video_cleanup_timestamp_seconds %d\n", s.openaiVideoStore.ActiveReads(), s.openaiVideoStore.WorkingUsed(), v.latency.Load(), v.failures.Load(), v.quota.Load(), v.lastSweep.Load())
+	return fmt.Sprintf("sub2api_video_relay_cleanup_errors_total %d\nsub2api_video_probe_unknown_total %d\nsub2api_video_review_exclusions_total %d\nsub2api_video_active_reads %d\nsub2api_video_working_bytes %d\nsub2api_video_object_latency_ms %d\nsub2api_video_storage_errors_total %d\nsub2api_video_quota_rejections_total %d\nsub2api_video_cleanup_timestamp_seconds %d\n", videoRelayCleanupFailures.Load(), videoCapabilities.unknown.Load(), videoReviewExclusions.Load(), s.openaiVideoStore.ActiveReads(), s.openaiVideoStore.WorkingUsed(), v.latency.Load(), v.failures.Load(), v.quota.Load(), v.lastSweep.Load())
 }
 
 func (v *videoStorage) hasVideoAccount(ctx context.Context, groupID *int64, simple, fallback bool) (bool, error) {
@@ -406,15 +406,29 @@ func (v *videoStorage) hasVideoAccount(ctx context.Context, groupID *int64, simp
 	// Explicit JSON null on the canonical key clears legacy aliases.
 	err := v.db.QueryRowContext(probe, `SELECT EXISTS(
  SELECT 1 FROM accounts a WHERE a.deleted_at IS NULL AND a.status='active'
- AND a.platform='openai' AND a.type='oauth' AND a.schedulable AND a.parent_account_id IS NULL
+ AND a.platform='openai' AND a.type IN ('oauth','apikey') AND a.schedulable AND a.parent_account_id IS NULL
  AND (NOT a.auto_pause_on_expired OR a.expires_at IS NULL OR a.expires_at>now())
  AND lower(trim(coalesce(a.credentials->>'auth_mode',''))) <> 'agentidentity'
- AND trim(coalesce(a.credentials->>'base_url',''))=''
+
  AND lower(trim(coalesce(a.credentials->>'image_pool_mode',''))) NOT IN ('true','1','on','yes')
  AND ($1::boolean OR CASE WHEN $2::bigint IS NULL THEN NOT EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=a.id)
  ELSE EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=a.id AND ag.group_id=$2) END)
+ AND ((a.type='apikey' AND a.extra->'codex_video_read_bridge'='true'::jsonb
+ AND jsonb_typeof(a.credentials->'api_key')='string' AND a.credentials->>'api_key' ~ '[^[:space:]]'
+ AND trim(a.credentials->>'base_url') ~* '^https?://[^/:?#[:space:]][^/?#[:space:]]*([/?#]|$)'
+ AND lower(trim(a.credentials->>'image_pool_mode')) IS DISTINCT FROM 'y'
+ AND (jsonb_typeof(a.credentials->'image_pool_mode') IS DISTINCT FROM 'number' OR a.credentials->'image_pool_mode'='0'::jsonb)
+ AND CASE coalesce(jsonb_typeof(a.credentials->'openai_capabilities'),'null')
+ WHEN 'null' THEN true
+ WHEN 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.credentials->'openai_capabilities') AS cap(name)
+   WHERE cap.name ~* '^[[:space:]]*chat_completions[[:space:]]*$')
+ WHEN 'object' THEN EXISTS (SELECT 1 FROM jsonb_each(a.credentials->'openai_capabilities') AS cap(name,enabled)
+   WHERE cap.enabled='true'::jsonb AND cap.name ~* '^[[:space:]]*chat_completions[[:space:]]*$')
+ ELSE false END
+ AND coalesce(a.extra->'openai_responses_supported','true'::jsonb)<>'false'::jsonb)
+ OR (a.type='oauth' AND trim(coalesce(a.credentials->>'base_url',''))=''
  AND CASE coalesce(a.extra->'codex_video_read_bridge',a.extra->'codex_video_read_bridge_enabled',
  a.extra #> '{openai,codex_video_read_bridge}',a.extra #> '{openai,codex_video_read_bridge_enabled}')
- WHEN 'true'::jsonb THEN true WHEN 'false'::jsonb THEN false ELSE $3::boolean END)`, simple, groupID, fallback).Scan(&exists)
+ WHEN 'true'::jsonb THEN true WHEN 'false'::jsonb THEN false ELSE $3::boolean END)))`, simple, groupID, fallback).Scan(&exists)
 	return exists, err
 }

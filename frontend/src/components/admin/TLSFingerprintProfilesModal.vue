@@ -577,7 +577,7 @@ const handleSubmit = async () => {
   try {
     const data = {
       name: form.name.trim(),
-      description: form.description?.trim() || null,
+      description: form.description?.trim() ?? '',
       enable_grease: form.enable_grease,
       cipher_suites: parseNumericArray(fieldInputs.cipher_suites),
       curves: parseNumericArray(fieldInputs.curves),

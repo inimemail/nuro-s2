@@ -180,6 +180,7 @@ func (h *GatewayHandler) resolveAnthropicModelSelector(c *gin.Context, group *se
 // Messages handles Claude API compatible messages endpoint
 // POST /v1/messages
 func (h *GatewayHandler) Messages(c *gin.Context) {
+	defer finishRefusalAudit(c)
 	// 从context获取apiKey和user（ApiKeyAuth中间件已设置）
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
 	if !ok {
@@ -1243,11 +1244,20 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.CustomModelsListEnabled() {
 		availableModels = filterModelsByCustomList(availableModels, modelListingFallback(platform, availableModels), apiKey.Group.ModelsListConfig.Models)
+		availableModels, _ = h.gatewayService.FilterChannelCatalog(c.Request.Context(), groupID, platform, availableModels)
 		writeCustomModelsList(c, platform, availableModels)
 		return
 	}
 
-	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) || service.IsAdditionalAPIKeyProvider(platform) {
+	candidates := availableModels
+	if len(candidates) == 0 {
+		candidates = modelListingFallback(platform, candidates)
+	}
+	if filtered, restricted := h.gatewayService.FilterChannelCatalog(c.Request.Context(), groupID, platform, candidates); restricted {
+		writeModelsList(c, platform, filtered)
+		return
+	}
+	if platform == service.PlatformComposite || platform == service.PlatformTypeSafe || len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) || service.IsAdditionalAPIKeyProvider(platform) {
 		writeModelsList(c, platform, availableModels)
 		return
 	}
@@ -1317,9 +1327,10 @@ func (h *GatewayHandler) Model(c *gin.Context) {
 	models := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.CustomModelsListEnabled() {
 		models = filterModelsByCustomList(models, modelListingFallback(platform, models), apiKey.Group.ModelsListConfig.Models)
-	} else if len(models) == 0 && (platform != service.PlatformOpenAI || models == nil) {
-		models = defaultModelIDsForPlatform(platform)
+	} else if len(models) == 0 {
+		models = modelListingFallback(platform, models)
 	}
+	models, _ = h.gatewayService.FilterChannelCatalog(c.Request.Context(), groupID, platform, models)
 	found := false
 	for _, id := range models {
 		if id == modelID {
@@ -1499,7 +1510,9 @@ func customModelsListAllowsModel(availablePatterns []string, model string) bool 
 
 func defaultModelIDsForPlatform(platform string) []string {
 	switch platform {
-	case service.PlatformCommandCode, service.PlatformCline:
+	case service.PlatformGrok:
+		return xai.DefaultModelIDs()
+	case service.PlatformComposite, service.PlatformCommandCode, service.PlatformCline:
 		return nil
 	case service.PlatformTypeSafe:
 		return []string{"jev-latest"}
@@ -2568,7 +2581,10 @@ func (h *GatewayHandler) getUserMsgQueueMode(account *service.Account, parsed *s
 }
 
 func modelListingFallback(platform string, models []string) []string {
-	if platform == service.PlatformOpenAI && models != nil {
+	// These catalogs are account-driven. An empty list must remain empty
+	// for collection, single-model and custom-list lookups alike.
+	if platform == service.PlatformComposite || platform == service.PlatformTypeSafe ||
+		service.IsAdditionalAPIKeyProvider(platform) || (platform == service.PlatformOpenAI && models != nil) {
 		return models
 	}
 	return defaultModelIDsForPlatform(platform)

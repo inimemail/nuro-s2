@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -154,6 +155,9 @@ func (s *openAIImageTaskStore) submit(ownerID, taskID, endpoint, model string) (
 
 func (s *openAIImageTaskStore) markRunning(ownerID, taskID string) {
 	s.update(ownerID, taskID, func(task *openAIImageTask) {
+		if task.Status != openAIImageTaskStatusQueued {
+			return
+		}
 		task.Status = openAIImageTaskStatusRunning
 		task.Error = nil
 	})
@@ -165,6 +169,9 @@ func (s *openAIImageTaskStore) markSuccess(ownerID, taskID string, statusCode in
 		body = []byte(`{}`)
 	}
 	s.update(ownerID, taskID, func(task *openAIImageTask) {
+		if task.Status != openAIImageTaskStatusRunning {
+			return
+		}
 		task.Status = openAIImageTaskStatusSuccess
 		task.StatusCode = statusCode
 		task.Response = append(task.Response[:0], body...)
@@ -193,7 +200,14 @@ func (s *openAIImageTaskStore) update(ownerID, taskID string, fn func(*openAIIma
 	if task == nil {
 		return
 	}
+	if task.Status == openAIImageTaskStatusSuccess || task.Status == openAIImageTaskStatusError {
+		return
+	}
+	before := task.Status
 	fn(task)
+	if before == task.Status {
+		return
+	}
 	task.UpdatedAt = time.Now()
 }
 
@@ -365,9 +379,11 @@ func publicPersistentOpenAIImageTask(task *service.OpenAIImageTask) openAIImageT
 }
 
 func (h *OpenAIGatewayHandler) ensureImageTaskStore() *openAIImageTaskStore {
-	if h.imageTaskStore == nil {
-		h.imageTaskStore = newOpenAIImageTaskStore(defaultOpenAIImageTaskRetention)
-	}
+	h.imageTaskStoreOnce.Do(func() {
+		if h.imageTaskStore == nil {
+			h.imageTaskStore = newOpenAIImageTaskStore(h.imageTaskRetention())
+		}
+	})
 	return h.imageTaskStore
 }
 
@@ -546,6 +562,7 @@ func standardPersistentOpenAIImageTaskWithRetention(task *service.OpenAIImageTas
 	}
 	if task.FinishedAt != nil {
 		result.CompletedAt = task.FinishedAt.Unix()
+		result.ExpiresAt = task.FinishedAt.Add(retention).Unix()
 	}
 	if result.Status == "completed" && len(task.Response) > 0 && json.Valid(task.Response) {
 		result.Result = append(json.RawMessage(nil), task.Response...)
@@ -1078,7 +1095,7 @@ func (h *OpenAIGatewayHandler) executePersistentImageTaskWithContext(parent cont
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			_ = h.imageTaskRepo.MarkError(context.Background(), task.DBID, http.StatusInternalServerError, sanitizeOpenAIImageTaskErrorMessage(fmt.Sprintf("image task panic: %v", r)), nil)
+			h.finishImageTask(task, false, http.StatusInternalServerError, sanitizeOpenAIImageTaskErrorMessage(fmt.Sprintf("image task panic: %v", r)), nil)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(pkghttputil.WithBodyReservation(cloneImageTaskContext(parent, nil, task.ID), pkghttputil.BodyReservationFromContext(parent)), h.imageTaskTimeout())
@@ -1086,11 +1103,11 @@ func (h *OpenAIGatewayHandler) executePersistentImageTaskWithContext(parent cont
 
 	apiKey, err := h.apiKeyService.GetByID(ctx, task.APIKeyID)
 	if err != nil {
-		_ = h.imageTaskRepo.MarkError(ctx, task.DBID, http.StatusUnauthorized, sanitizeOpenAIImageTaskErrorMessage(err.Error()), nil)
+		h.finishImageTask(task, false, http.StatusUnauthorized, sanitizeOpenAIImageTaskErrorMessage(err.Error()), nil)
 		return
 	}
 	if err := validatePersistentImageTaskAPIKey(apiKey); err != nil {
-		_ = h.imageTaskRepo.MarkError(ctx, task.DBID, http.StatusForbidden, err.Error(), nil)
+		h.finishImageTask(task, false, http.StatusForbidden, err.Error(), nil)
 		return
 	}
 	subject := middleware2.AuthSubject{UserID: task.UserID, Concurrency: task.UserConcurrency}
@@ -1100,7 +1117,7 @@ func (h *OpenAIGatewayHandler) executePersistentImageTaskWithContext(parent cont
 	}
 	subscription, err := h.apiKeyService.GetActiveSubscriptionForAPIKey(ctx, apiKey)
 	if err != nil {
-		_ = h.imageTaskRepo.MarkError(ctx, task.DBID, http.StatusForbidden, sanitizeOpenAIImageTaskErrorMessage(err.Error()), nil)
+		h.finishImageTask(task, false, http.StatusForbidden, sanitizeOpenAIImageTaskErrorMessage(err.Error()), nil)
 		return
 	}
 	statusCode, responseBody := h.runImageTaskRequest(ctx, task.Endpoint, http.Header(task.RequestHeaders), task.RequestBody, apiKey, subject, subscription)
@@ -1108,18 +1125,18 @@ func (h *OpenAIGatewayHandler) executePersistentImageTaskWithContext(parent cont
 		if uploader, enabled := h.currentImageResultUploader(); enabled && uploader != nil && uploader.Enabled() {
 			rewritten, rewriteErr := uploader.Rewrite(ctx, task.ID, responseBody)
 			if rewriteErr != nil {
-				_ = h.imageTaskRepo.MarkError(ctx, task.DBID, http.StatusBadGateway, "failed to store generated image", nil)
+				h.finishImageTask(task, false, http.StatusBadGateway, "failed to store generated image", nil)
 				return
 			}
 			responseBody = rewritten
 		} else if strings.HasPrefix(task.ID, "imgtask_") && persistentImageResultContainsInlineImage(responseBody) {
-			_ = h.imageTaskRepo.MarkError(ctx, task.DBID, http.StatusServiceUnavailable, "image object storage is unavailable", nil)
+			h.finishImageTask(task, false, http.StatusServiceUnavailable, "image object storage is unavailable", nil)
 			return
 		}
-		_ = h.imageTaskRepo.MarkSuccess(ctx, task.DBID, statusCode, responseBody)
+		h.finishImageTask(task, true, statusCode, "", responseBody)
 		return
 	}
-	_ = h.imageTaskRepo.MarkError(ctx, task.DBID, statusCode, imageTaskErrorMessage(responseBody), safeOpenAIImageTaskErrorResponse(statusCode, imageTaskErrorMessage(responseBody)))
+	h.finishImageTask(task, false, statusCode, imageTaskErrorMessage(responseBody), safeOpenAIImageTaskErrorResponse(statusCode, imageTaskErrorMessage(responseBody)))
 }
 
 func persistentImageResultContainsInlineImage(body []byte) bool {
@@ -1227,6 +1244,9 @@ func (h *OpenAIGatewayHandler) imageTaskLockTimeout() time.Duration {
 func (h *OpenAIGatewayHandler) imageTaskRetention() time.Duration {
 	if h != nil && h.cfg != nil && h.cfg.Gateway.ImageTasks.RetentionHours > 0 {
 		return time.Duration(h.cfg.Gateway.ImageTasks.RetentionHours) * time.Hour
+	}
+	if h != nil && h.cfg != nil && h.cfg.Gateway.ImageTaskResultTTLSeconds > 0 {
+		return time.Duration(h.cfg.Gateway.ImageTaskResultTTLSeconds) * time.Second
 	}
 	return defaultOpenAIImageTaskRetention
 }
@@ -1467,4 +1487,25 @@ func safeOpenAIImageTaskErrorResponse(statusCode int, message string) []byte {
 		return []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
 	}
 	return body
+}
+
+func (h *OpenAIGatewayHandler) finishImageTask(task *service.OpenAIImageTask, success bool, code int, message string, response []byte) {
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		var err error
+		if success {
+			err = h.imageTaskRepo.MarkSuccess(ctx, task, code, response)
+		} else {
+			err = h.imageTaskRepo.MarkError(ctx, task, code, message, response)
+		}
+		cancel()
+		if err == nil {
+			return
+		}
+		if errors.Is(err, service.ErrImageTaskOwnershipLost) {
+			slog.Warn("image task completion ignored", "reason", "ownership_lost", "task", task.DBID)
+			return
+		}
+	}
+	slog.Error("image task result persistence failed", "task", task.DBID)
 }
