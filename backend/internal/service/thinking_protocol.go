@@ -1,6 +1,9 @@
 package service
 
-import "strings"
+import (
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"strings"
+)
 
 // ThinkingProtocol describes how an upstream expects historical thinking blocks.
 type ThinkingProtocol int
@@ -39,7 +42,7 @@ func ResolveThinkingProtocol(modelID string) ThinkingProtocol {
 	}
 
 	switch {
-	case strings.HasPrefix(id, "claude-"),
+	case claude.Claude56ModelID(id) != "", strings.HasPrefix(id, "claude-"),
 		strings.HasPrefix(id, "opus-"),
 		strings.HasPrefix(id, "sonnet-"),
 		strings.HasPrefix(id, "haiku-"):

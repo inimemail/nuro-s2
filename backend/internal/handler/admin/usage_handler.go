@@ -209,7 +209,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	for i := range records {
 		out = append(out, *dto.UsageLogFromServiceAdmin(&records[i]))
 	}
-	response.Paginated(c, out, result.Total, page, pageSize)
+	response.PaginatedWithResult(c, out, &response.PaginationResult{Total: result.Total, TotalIsLowerBound: result.TotalIsLowerBound, Page: page, PageSize: pageSize, Pages: max(1, int((result.Total+int64(pageSize)-1)/int64(pageSize)))})
 }
 
 // Stats handles getting usage statistics with filters

@@ -976,7 +976,7 @@ func TestResolveAntigravityForwardBaseURL_DefaultProd(t *testing.T) {
 	dailyURL := "https://daily.test"
 	antigravity.BaseURLs = []string{prodURL, dailyURL}
 
-	resolved := resolveAntigravityForwardBaseURL()
+	resolved := resolveAntigravityForwardBaseURL(nil)
 	require.Equal(t, prodURL, resolved)
 }
 
@@ -992,7 +992,7 @@ func TestResolveAntigravityForwardBaseURL_ExplicitDaily(t *testing.T) {
 	dailyURL := "https://daily.test"
 	antigravity.BaseURLs = []string{prodURL, dailyURL}
 
-	resolved := resolveAntigravityForwardBaseURL()
+	resolved := resolveAntigravityForwardBaseURL(nil)
 	require.Equal(t, dailyURL, resolved)
 }
 

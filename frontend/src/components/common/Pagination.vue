@@ -11,8 +11,8 @@
       >
         {{ t('pagination.previous') }}
       </button>
-      <span class="text-sm text-gray-700 dark:text-gray-300">
-        {{ t('pagination.pageOf', { page, total: totalPages }) }}
+      <span class="min-w-0 px-1 text-center text-sm tabular-nums text-gray-700 dark:text-gray-300">
+        {{ t(totalIsLowerBound ? 'pagination.pageOfAtLeast' : 'pagination.pageOf', { page, total: totalPages }) }}
       </span>
       <button
         @click="goToPage(page + 1)"
@@ -23,15 +23,15 @@
       </button>
     </div>
 
-    <div class="hidden sm:flex sm:flex-1 sm:items-center sm:justify-between">
+    <div class="hidden sm:flex sm:flex-1 sm:flex-wrap sm:gap-y-3 sm:items-center sm:justify-between">
       <!-- Desktop pagination info -->
-      <div class="flex items-center space-x-4">
+      <div class="flex flex-wrap items-center gap-4">
         <p class="text-sm text-gray-700 dark:text-gray-300">
           {{ t('pagination.showing') }}
           <span class="font-medium">{{ fromItem }}</span>
           {{ t('pagination.to') }}
           <span class="font-medium">{{ toItem }}</span>
-          {{ t('pagination.of') }}
+          {{ t(totalIsLowerBound ? 'pagination.ofAtLeast' : 'pagination.of') }}
           <span class="font-medium">{{ total }}</span>
           {{ t('pagination.results') }}
         </p>
@@ -129,6 +129,7 @@ const { t } = useI18n()
 
 interface Props {
   total: number
+  totalIsLowerBound?: boolean
   page: number
   pageSize: number
   pageSizeOptions?: number[]

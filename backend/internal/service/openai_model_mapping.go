@@ -58,14 +58,15 @@ var openAIOAuthForeignModelPrefixes = []string{
 	"yi-",
 }
 
-func isKimiK31Model(model string) bool {
-	switch strings.ToLower(lastOpenAIModelSegment(strings.TrimSpace(model))) {
+func kimiK31FallbackID(model string) string {
+	id := strings.TrimPrefix(strings.ToLower(lastOpenAIModelSegment(strings.TrimSpace(model))), "kimi-")
+	switch id {
 	case "k3.1-pro", "k3.1-pro-highspeed":
-		return true
-	default:
-		return false
+		return id
 	}
+	return ""
 }
+func isKimiK31Model(model string) bool { return kimiK31FallbackID(model) != "" }
 
 func isOpenAIOAuthServableModel(requestedModel string) bool {
 	model := strings.ToLower(lastOpenAIModelSegment(requestedModel))

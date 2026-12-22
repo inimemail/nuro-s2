@@ -441,9 +441,9 @@ func (s *AccountTestService) finishGrokTest(c *gin.Context, account *Account, re
 	c.Writer.Flush()
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: model})
 	if mode == "chat" {
-		return s.processOpenAIChatCompletionsStream(c, resp.Body)
+		return s.processChatProbe(c, resp.Body, false)
 	}
-	return s.processOpenAIStream(c, resp.Body)
+	return s.processResponsesProbe(c, resp.Body, false)
 }
 
 func grokTestModelKind(model string) string {

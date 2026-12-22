@@ -287,14 +287,16 @@ func (s *OpenAIGatewayService) CompositeCodexCatalogModels(ctx context.Context, 
 func CodexModelsManifestETag(body []byte) string { return codexModelsManifestBodyETag(body) }
 
 func (s *OpenAIGatewayService) LocalCodexModelsManifest(ctx context.Context, group *Group, ifNoneMatch string) (*CodexModelsManifest, error) {
-	if s == nil || s.accountRepo == nil || group == nil || group.Platform != PlatformOpenAI {
+	if s == nil || s.accountRepo == nil || group == nil || (group.Platform != PlatformOpenAI && group.Platform != PlatformMiniMax) {
 		return nil, nil
 	}
 	accounts, err := s.accountRepo.ListByGroup(ctx, group.ID)
 	if err != nil {
 		return nil, err
 	}
-	accounts = slices.DeleteFunc(accounts, func(account Account) bool { return account.Platform != PlatformOpenAI })
+	accounts = slices.DeleteFunc(accounts, func(account Account) bool {
+		return account.Platform != group.Platform || (group.Platform == PlatformMiniMax && (account.Type != AccountTypeAPIKey || !account.IsSchedulable() || strings.TrimSpace(account.GetCNAPIKey()) == ""))
+	})
 	if len(accounts) == 0 {
 		return nil, nil
 	}
@@ -315,7 +317,9 @@ func (s *OpenAIGatewayService) LocalCodexModelsManifest(ctx context.Context, gro
 				candidates = append(candidates, model)
 			}
 		}
-		if unrestricted {
+		if unrestricted && group.Platform == PlatformMiniMax {
+			candidates = append(candidates, DefaultCNModelIDs(group.Platform)...)
+		} else if unrestricted {
 			candidates = append(candidates, openai.DefaultModelIDs()...)
 		}
 	}
@@ -341,6 +345,13 @@ func (s *OpenAIGatewayService) LocalCodexModelsManifest(ctx context.Context, gro
 	body, err := BuildCompositeCodexManifest(slices.Compact(models))
 	if err != nil {
 		return nil, err
+	}
+	if group.Platform == PlatformMiniMax {
+		body = projectMiniMaxImages(body, accounts, true)
+	} else {
+		// Only active routes may add an inferred capability to the fallback.
+		eligible := slices.DeleteFunc(slices.Clone(accounts), func(a Account) bool { return !a.IsSchedulable() })
+		body = projectMiniMaxImages(body, eligible, true)
 	}
 	return codexModelsManifestForClient(&CodexModelsManifest{Body: body, ETag: codexModelsManifestBodyETag(body)}, ifNoneMatch), nil
 }
@@ -370,6 +381,9 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 	body, err = s.filterChannelManifest(ctx, group, account, body)
 	if err != nil {
 		return nil, err
+	}
+	if account.Platform == PlatformOpenAI && account.IsOpenAIApiKey() {
+		body = projectMiniMaxImages(body, []Account{*account}, false)
 	}
 	projected := *manifest
 	if !bytes.Equal(body, manifest.Body) {
@@ -903,6 +917,11 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 				}
 			}
 			var inputModalities []string
+			// An explicit but empty or unusable declaration must not enable
+			// MiniMax image inference when converting the data[] format.
+			if len(entry.InputModalities) != 0 && isMiniMaxImageModel(id) {
+				model["input_modalities"] = []string{}
+			}
 			if json.Unmarshal(entry.InputModalities, &inputModalities) == nil && len(inputModalities) > 0 {
 				modalities := make([]string, 0, len(inputModalities))
 				seen := make(map[string]struct{})

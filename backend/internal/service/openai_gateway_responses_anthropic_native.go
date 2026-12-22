@@ -66,6 +66,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if err := validateClaude56Fields(body, upstreamModel); err != nil {
+		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 	thinkingScope := anthropicThinkingAccountScope(account, upstreamModel)
 	if claude.IsAdaptiveThinkingModel(upstreamModel) {
 		responsesReq.Model = upstreamModel

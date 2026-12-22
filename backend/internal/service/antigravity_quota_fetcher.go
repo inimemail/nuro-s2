@@ -60,7 +60,7 @@ func (f *AntigravityQuotaFetcher) FetchQuota(ctx context.Context, account *Accou
 	}
 
 	// 调用 API 获取配额
-	baseURL := resolveAntigravityForwardBaseURL()
+	baseURL := resolveAntigravityForwardBaseURL(account)
 	if baseURL == "" {
 		return nil, errors.New("Antigravity quota endpoint is unavailable")
 	}

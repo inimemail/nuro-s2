@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from './client'
-import { refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
+import { currentAuthGeneration, getStoredUserID, refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
 export type { RefreshTokenResponse } from './tokenRefresh'
 import type {
   LoginRequest,
@@ -85,27 +85,30 @@ export function clearAuthToken(): void {
   localStorage.removeItem('token_expires_at')
 }
 
+// Check again immediately before writing storage, including direct 2FA callers.
+async function requestLogin<T extends LoginResponse>(path: string, payload: unknown): Promise<T> {
+  const generation = currentAuthGeneration()
+  const previous = getAuthToken()
+  const userID = getStoredUserID()
+  const { data } = await apiClient.post<T>(path, payload)
+  if (generation !== currentAuthGeneration() || previous !== getAuthToken() || userID !== getStoredUserID()) {
+    throw Object.assign(new Error('Authentication session changed'), { code: 'AUTH_SESSION_CHANGED' })
+  }
+  if (!isTotp2FARequired(data)) {
+    setAuthToken(data.access_token)
+    persistOAuthTokenContext(data)
+    localStorage.setItem('auth_user', JSON.stringify(data.user))
+  }
+  return data
+}
+
 /**
  * User login
  * @param credentials - Email and password
  * @returns Authentication response with token and user data, or 2FA required response
  */
 export async function login(credentials: LoginRequest): Promise<LoginResponse> {
-  const { data } = await apiClient.post<LoginResponse>('/auth/login', credentials)
-
-  // Only store token if 2FA is not required
-  if (!isTotp2FARequired(data)) {
-    setAuthToken(data.access_token)
-    if (data.refresh_token) {
-      setRefreshToken(data.refresh_token)
-    }
-    if (data.expires_in) {
-      setTokenExpiresAt(data.expires_in)
-    }
-    localStorage.setItem('auth_user', JSON.stringify(data.user))
-  }
-
-  return data
+  return requestLogin<LoginResponse>('/auth/login', credentials)
 }
 
 /**
@@ -114,19 +117,7 @@ export async function login(credentials: LoginRequest): Promise<LoginResponse> {
  * @returns Authentication response with token and user data
  */
 export async function login2FA(request: TotpLogin2FARequest): Promise<AuthResponse> {
-  const { data } = await apiClient.post<AuthResponse>('/auth/login/2fa', request)
-
-  // Store token and user data
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
-  return data
+  return requestLogin<AuthResponse>('/auth/login/2fa', request)
 }
 
 /**
@@ -135,19 +126,7 @@ export async function login2FA(request: TotpLogin2FARequest): Promise<AuthRespon
  * @returns Authentication response with token and user data
  */
 export async function register(userData: RegisterRequest): Promise<AuthResponse> {
-  const { data } = await apiClient.post<AuthResponse>('/auth/register', userData)
-
-  // Store token and user data
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
-  return data
+  return requestLogin<AuthResponse>('/auth/register', userData)
 }
 
 /**
@@ -164,6 +143,7 @@ export async function getCurrentUser() {
  * Optionally revokes the refresh token on the server
  */
 export async function logout(): Promise<void> {
+  const accessToken = localStorage.getItem('auth_token')
   const refreshToken = getRefreshToken()
 
   // Try to revoke the refresh token on the server
@@ -175,7 +155,7 @@ export async function logout(): Promise<void> {
     }
   }
 
-  clearAuthToken()
+  if (accessToken === localStorage.getItem('auth_token') && refreshToken === getRefreshToken()) clearAuthToken()
 }
 
 /**
@@ -270,9 +250,13 @@ export function hasPendingOAuthSuggestedProfile(
 export function persistOAuthTokenContext(tokens: Partial<OAuthTokenResponse>): void {
   if (tokens.refresh_token) {
     setRefreshToken(tokens.refresh_token)
+  } else {
+    localStorage.removeItem('refresh_token')
   }
   if (tokens.expires_in) {
     setTokenExpiresAt(tokens.expires_in)
+  } else {
+    localStorage.removeItem('token_expires_at')
   }
 }
 

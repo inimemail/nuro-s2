@@ -6,6 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { advanceAuthGeneration, currentAuthGeneration, getStoredUserID } from '@/api/tokenRefresh'
 import type { User, LoginRequest, RegisterRequest, AuthResponse } from '@/types'
 
 const AUTH_TOKEN_KEY = 'auth_token'
@@ -77,6 +78,9 @@ export const useAuthStore = defineStore('auth', () => {
   const tokenExpiresAt = ref<number | null>(null) // 过期时间戳（毫秒）
   const runMode = ref<'standard' | 'simple'>('standard')
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
+  let profileRequest = 0
+  let lastAppliedProfile = 0
+  const sessionChanged = () => Object.assign(new Error('Authentication session changed'), { code: 'AUTH_SESSION_CHANGED' })
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
@@ -101,6 +105,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Also starts auto-refresh and immediately fetches latest user data
    */
   function checkAuth(): void {
+    advanceAuthGeneration()
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
     const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
@@ -206,8 +211,11 @@ export const useAuthStore = defineStore('auth', () => {
       return
     }
 
+    const generation = currentAuthGeneration()
+    const userID = getStoredUserID()
     try {
       const response = await authAPI.refreshToken()
+      if (generation !== currentAuthGeneration() || userID !== getStoredUserID()) return
 
       // Update state
       token.value = response.access_token
@@ -215,8 +223,9 @@ export const useAuthStore = defineStore('auth', () => {
 
       // Schedule next refresh (this also updates tokenExpiresAt and localStorage)
       scheduleTokenRefresh(response.expires_in)
-    } catch (error) {
-      console.error('Token refresh failed:', error)
+    } catch {
+      if (generation !== currentAuthGeneration()) return
+      console.warn('Token refresh failed')
       // Don't clear auth here - the interceptor will handle 401 errors
     }
   }
@@ -231,6 +240,35 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // A completed login or logout invalidates earlier attempts, including
+  // failures which would otherwise clear the replacement session.
+  async function authenticate<T extends LoginResponse>(request: () => Promise<T>): Promise<T> {
+    const generation = currentAuthGeneration()
+    const previous = localStorage.getItem(AUTH_TOKEN_KEY)
+    const previousID = getStoredUserID()
+    const unchanged = () => previous === localStorage.getItem(AUTH_TOKEN_KEY) && previousID === getStoredUserID()
+    try {
+      const response = await request()
+      if (generation !== currentAuthGeneration()) throw sessionChanged()
+      if (isTotp2FARequired(response)) {
+        if (!unchanged()) throw sessionChanged()
+        return response
+      }
+      // The password API also persists results for direct OAuth/2FA callers.
+      if (!unchanged() && (localStorage.getItem(AUTH_TOKEN_KEY) !== response.access_token ||
+        getStoredUserID() !== response.user.id)) throw sessionChanged()
+      setAuthFromResponse(response)
+      return response
+    } catch (error) {
+      const cleared = !localStorage.getItem(AUTH_TOKEN_KEY) && getStoredUserID() === null
+      if (generation === currentAuthGeneration() && (unchanged() || cleared) &&
+        (error as { code?: string } | null)?.code !== 'AUTH_SESSION_CHANGED') {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
+      throw error
+    }
+  }
+
   /**
    * User login
    * @param credentials - Login credentials (email and password)
@@ -238,34 +276,12 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if login fails
    */
   async function login(credentials: LoginRequest): Promise<LoginResponse> {
-    try {
-      const response = await authAPI.login(credentials)
-
-      // If 2FA is required, return the response without setting auth state
-      if (isTotp2FARequired(response)) {
-        return response
-      }
-
-      // Set auth state from the response
-      setAuthFromResponse(response)
-
-      return response
-    } catch (error) {
-      // Clear any partial state on error
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    return authenticate(() => authAPI.login(credentials))
   }
 
   async function loginWithPasskey(): Promise<User> {
-    try {
-      const response = await passkeyAPI.login()
-      setAuthFromResponse(response)
-      return user.value!
-    } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    await authenticate(() => passkeyAPI.login())
+    return user.value!
   }
 
   /**
@@ -276,14 +292,8 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if 2FA verification fails
    */
   async function login2FA(tempToken: string, totpCode: string): Promise<User> {
-    try {
-      const response = await authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode })
-      setAuthFromResponse(response)
-      return user.value!
-    } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    await authenticate(() => authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode }))
+    return user.value!
   }
 
   /**
@@ -291,13 +301,18 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
-    // Store token and user
+    advanceAuthGeneration()
+    // A new login never inherits the previous account's refresh schedule.
+    stopTokenRefresh()
+    tokenExpiresAt.value = null
+    if (!response.expires_in) localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
     token.value = response.access_token
 
-    // Store refresh token if present
+    refreshTokenValue.value = response.refresh_token || null
     if (response.refresh_token) {
-      refreshTokenValue.value = response.refresh_token
       localStorage.setItem(REFRESH_TOKEN_KEY, response.refresh_token)
+    } else {
+      localStorage.removeItem(REFRESH_TOKEN_KEY)
     }
 
     // Extract run_mode if present
@@ -329,18 +344,8 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if registration fails
    */
   async function register(userData: RegisterRequest): Promise<User> {
-    try {
-      const response = await authAPI.register(userData)
-
-      // Use the common helper to set auth state
-      setAuthFromResponse(response)
-
-      return user.value!
-    } catch (error) {
-      // Clear any partial state on error
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    await authenticate(() => authAPI.register(userData))
+    return user.value!
   }
 
   /**
@@ -349,6 +354,10 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
+    const generation = advanceAuthGeneration()
+    localStorage.removeItem(AUTH_USER_KEY)
+    refreshTokenValue.value = null
+    tokenExpiresAt.value = null
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
@@ -372,6 +381,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const userData = await refreshUser()
+      if (generation !== currentAuthGeneration()) throw sessionChanged()
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info
@@ -383,7 +393,9 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (generation === currentAuthGeneration() && localStorage.getItem(AUTH_TOKEN_KEY) === newToken && (error as { code?: string }).code !== 'AUTH_SESSION_CHANGED') {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }
@@ -408,11 +420,15 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    const previous = localStorage.getItem(AUTH_TOKEN_KEY)
+    const generation = advanceAuthGeneration()
+    stopAutoRefresh()
+    stopTokenRefresh()
     // Call API logout (revokes refresh token on server)
     await authAPI.logout()
 
-    // Clear state
-    clearAuth()
+    const current = localStorage.getItem(AUTH_TOKEN_KEY)
+    if (generation === currentAuthGeneration() && (!current || current === previous)) clearAuth()
   }
 
   /**
@@ -426,8 +442,22 @@ export const useAuthStore = defineStore('auth', () => {
       throw new Error('Not authenticated')
     }
 
+    const generation = currentAuthGeneration()
+    const request = ++profileRequest
+    const storedToken = localStorage.getItem(AUTH_TOKEN_KEY)
+    const expectedID = user.value?.id ?? getStoredUserID()
+    const sameSession = () => {
+      if (generation !== currentAuthGeneration()) return false
+      const id = getStoredUserID()
+      if (id !== expectedID) return false
+      return storedToken === localStorage.getItem(AUTH_TOKEN_KEY) || (expectedID !== null && id === expectedID && !!localStorage.getItem(AUTH_TOKEN_KEY))
+    }
+
     try {
       const response = await authAPI.getCurrentUser()
+      if (!sameSession() || (expectedID !== null && expectedID !== response.data.id)) throw sessionChanged()
+      if (request < lastAppliedProfile && user.value) return user.value
+      lastAppliedProfile = request
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
@@ -440,7 +470,10 @@ export const useAuthStore = defineStore('auth', () => {
       return userData
     } catch (error) {
       // If refresh fails with 401, clear auth state
-      if ((error as { status?: number }).status === 401) {
+      const failure = error as { status?: number; code?: string }
+      const cleared = generation === currentAuthGeneration() && !localStorage.getItem(AUTH_TOKEN_KEY) && !getStoredUserID()
+      if (failure.status === 401 && failure.code !== 'AUTH_SESSION_CHANGED' && request === profileRequest &&
+        (cleared || (sameSession() && localStorage.getItem(AUTH_TOKEN_KEY) === storedToken))) {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
@@ -452,6 +485,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+    advanceAuthGeneration()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

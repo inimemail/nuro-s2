@@ -146,7 +146,7 @@ func RegisterGatewayRoutes(
 		}
 	}
 	modelsHandler := func(c *gin.Context) {
-		if (isOpenAIGatewayPlatform(c) || getGroupPlatform(c) == service.PlatformComposite || getGroupPlatform(c) == service.PlatformCommandCode) && c.Query("client_version") != "" {
+		if (isOpenAIGatewayPlatform(c) || getGroupPlatform(c) == service.PlatformComposite || getGroupPlatform(c) == service.PlatformCommandCode || getGroupPlatform(c) == service.PlatformMiniMax) && c.Query("client_version") != "" {
 			h.OpenAIGateway.CodexModels(c)
 			return
 		}

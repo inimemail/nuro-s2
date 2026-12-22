@@ -46,6 +46,23 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		c.Data(http.StatusOK, "application/json", body)
 		return
 	}
+	if apiKey.Group.Platform == service.PlatformMiniMax {
+		manifest, err := h.gatewayService.LocalCodexModelsManifest(c.Request.Context(), apiKey.Group, c.GetHeader("If-None-Match"))
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		if err != nil || manifest == nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "upstream_error", "No available MiniMax models")
+			return
+		}
+		c.Header("ETag", manifest.ETag)
+		if manifest.NotModified {
+			c.Status(http.StatusNotModified)
+		} else {
+			c.Data(http.StatusOK, "application/json", manifest.Body)
+		}
+		return
+	}
 	if apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformCommandCode {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Models manifest is not available for this group")
 		return

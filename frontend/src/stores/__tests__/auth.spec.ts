@@ -135,6 +135,89 @@ describe('useAuthStore', () => {
 
   // --- logout ---
 
+  describe('profile ordering', () => {
+    async function loggedIn() {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      await store.login({ email: fakeUser.email, password: 'test' })
+      return store
+    }
+
+    it('only a later successful profile supersedes an earlier result, even for a lower balance', async () => {
+      const store = await loggedIn()
+      let finish!: (result: unknown) => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const slow = store.refreshUser()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 30 } })
+      await store.refreshUser()
+      finish({ data: { ...fakeUser, balance: 20, run_mode: 'simple' } })
+      await slow
+      expect(store.user?.balance).toBe(30)
+      expect(store.isSimpleMode).toBe(false)
+      expect(JSON.parse(localStorage.getItem('auth_user')!).balance).toBe(30)
+
+      mockGetCurrentUser.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const valid = store.refreshUser()
+      mockGetCurrentUser.mockRejectedValueOnce({ status: 503 })
+      await expect(store.refreshUser()).rejects.toMatchObject({ status: 503 })
+      localStorage.setItem('auth_token', 'rotated')
+      finish({ data: { ...fakeUser, balance: 10 } })
+      await valid
+      expect(store.user?.balance).toBe(10)
+    })
+
+    it('discards a previous refresh schedule for a login without refresh credentials', async () => {
+      const store = await loggedIn()
+      expect(localStorage.getItem('refresh_token')).toBeTruthy()
+      mockLogin.mockResolvedValueOnce({ access_token: 'new', user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'test' })
+      expect(localStorage.getItem('refresh_token')).toBeNull()
+      expect(localStorage.getItem('token_expires_at')).toBeNull()
+      expect(store.user?.id).toBe(fakeAdminUser.id)
+      mockGetCurrentUser.mockResolvedValue({ data: fakeAdminUser })
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockRefreshToken).not.toHaveBeenCalled()
+    })
+
+    it.each(['success', 'failure'])('keeps the new login after an earlier login returns %s', async outcome => {
+      const store = useAuthStore()
+      let finish!: () => void
+      mockLogin.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => outcome === 'success' ? resolve(fakeAuthResponse) : reject(new Error('old failure'))
+      }))
+      const old = store.login({ email: fakeUser.email, password: 'test' })
+      mockLogin.mockResolvedValueOnce({ access_token: 'replacement', user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'test' })
+      finish()
+      await old.catch(() => undefined)
+      expect(store.user?.id).toBe(fakeAdminUser.id)
+      expect(localStorage.getItem('auth_token')).toBe('replacement')
+    })
+
+    it('does not clear a new login when an old setToken fails', async () => {
+      const store = await loggedIn()
+      let fail!: (reason: unknown) => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      const old = store.setToken('old')
+      mockGetCurrentUser.mockResolvedValueOnce({ data: fakeAdminUser })
+      await store.setToken('replacement')
+      fail({ status: 401 })
+      await expect(old).rejects.toMatchObject({ status: 401 })
+      expect(localStorage.getItem('auth_token')).toBe('replacement')
+      expect(store.user?.id).toBe(2)
+    })
+
+    it('ignores cross-tab account changes and prior-session recovery', async () => {
+      const store = await loggedIn()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser })
+      const old = store.refreshUser()
+      localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+      localStorage.setItem('auth_token', 'other')
+      await expect(old).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(JSON.parse(localStorage.getItem('auth_user')!).id).toBe(2)
+    })
+  })
+
   describe('logout', () => {
     it('注销后清除所有状态和 localStorage', async () => {
       mockLogin.mockResolvedValue(fakeAuthResponse)

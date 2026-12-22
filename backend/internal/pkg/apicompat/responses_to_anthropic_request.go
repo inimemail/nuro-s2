@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -87,6 +88,10 @@ func responsesToAnthropicRequest(req *ResponsesRequest, inlinePDF bool) (*Anthro
 	}
 
 	if claude.IsAdaptiveThinkingModel(req.Model) {
+		if claude.Claude56ModelID(req.Model) != "" && (req.Temperature != nil || req.TopP != nil) {
+			return nil, fmt.Errorf("Claude 5.6 does not support temperature or top_p")
+		}
+
 		var choice struct {
 			Type string `json:"type"`
 		}
@@ -424,7 +429,7 @@ func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.Raw
 					blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: part.Text})
 				}
 			case "input_image":
-				if source := dataURIToAnthropicImageSource(part.ImageURL); source != nil {
+				if source := responsesImageSource(part.ImageURL); source != nil {
 					blocks = append(blocks, AnthropicContentBlock{Type: "image", Source: source})
 				}
 			}
@@ -577,7 +582,7 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage, inlinePDF bool)
 				})
 			}
 		case "input_image":
-			src := dataURIToAnthropicImageSource(p.ImageURL)
+			src := responsesImageSource(p.ImageURL)
 			if src != nil {
 				blocks = append(blocks, AnthropicContentBlock{
 					Type:   "image",
@@ -661,6 +666,18 @@ func fromResponsesCallIDToAnthropic(id string) string {
 }
 
 // dataURIToAnthropicImageSource parses a data URI into an AnthropicImageSource.
+func responsesImageSource(raw string) *AnthropicImageSource {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "data:") {
+		return dataURIToAnthropicImageSource(raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil
+	}
+	return &AnthropicImageSource{Type: "url", URL: raw}
+}
+
 func dataURIToAnthropicImageSource(dataURI string) *AnthropicImageSource {
 	if !strings.HasPrefix(dataURI, "data:") {
 		return nil

@@ -78,6 +78,10 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 	}
 	responsesReq.Model = mappedModel
+	if err := validateClaude56Fields(body, mappedModel); err != nil {
+		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 	thinkingScope := anthropicThinkingAccountScope(account, mappedModel)
 	responsesReq.ThinkingScope = thinkingScope
 
@@ -637,6 +641,9 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Convert to Responses format
+	if claude.Claude56ModelID(mappedModel) != "" && finalResp.Model == "" {
+		finalResp.Model = mappedModel
+	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp, thinkingScopes...)
 	responsesResp.Model = originalModel // Use original model name
 

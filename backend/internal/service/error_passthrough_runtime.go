@@ -91,6 +91,30 @@ func projectErrorPassthroughRule(c *gin.Context, rule *model.ErrorPassthroughRul
 	return status, errMsg
 }
 
+const compositeNoAccountKeyword = "composite_no_available_accounts"
+
+// ApplyCompositeNoAccountRule is strictly local. Never refresh the cache or
+// perform another routing lookup in an already saturated pool.
+func ApplyCompositeNoAccountRule(c *gin.Context, fallback string) (int, string) {
+	svc := getBoundErrorPassthroughService(c)
+	if svc == nil || c.Request == nil {
+		return http.StatusServiceUnavailable, fallback
+	}
+	platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context())
+	svc.localCacheMu.RLock()
+	rules := svc.localCache
+	svc.localCacheMu.RUnlock()
+	rule := svc.matchScopedRules(rules, platform, http.StatusServiceUnavailable, []byte(compositeNoAccountKeyword), true)
+	if rule == nil {
+		return http.StatusServiceUnavailable, fallback
+	}
+	status, message := projectErrorPassthroughRule(c, rule, http.StatusServiceUnavailable, fallback)
+	if strings.Contains(strings.ToLower(message), compositeNoAccountKeyword) {
+		message = fallback
+	}
+	return status, message
+}
+
 type errorPassthroughRequestKey struct{}
 
 // Rules can select the final response for a 413 before failover, but never

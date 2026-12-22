@@ -25,6 +25,7 @@ export interface RefreshAuthTokensOptions {
 }
 
 interface AuthSnapshot {
+  generation: number
   accessToken: string | null
   refreshToken: string
   expiresAt: number
@@ -33,7 +34,15 @@ interface AuthSnapshot {
 
 let inFlightRefresh: Promise<RefreshTokenResponse> | null = null
 
-function getStoredUserID(): number | null {
+// Token rotations keep the same session. Login, logout and OAuth replacement do not.
+let sessionGeneration = 0
+export function currentAuthGeneration() { return sessionGeneration }
+export function advanceAuthGeneration() {
+  inFlightRefresh = null
+  return ++sessionGeneration
+}
+
+export function getStoredUserID(): number | null {
   const rawUser = localStorage.getItem(AUTH_USER_KEY)
   if (!rawUser) return null
   try {
@@ -48,6 +57,7 @@ function readAuthSnapshot(): AuthSnapshot {
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
   if (!refreshToken) throw new Error('No refresh token available')
   return {
+    generation: currentAuthGeneration(),
     accessToken: localStorage.getItem(AUTH_TOKEN_KEY),
     refreshToken,
     expiresAt: Number(localStorage.getItem(TOKEN_EXPIRES_AT_KEY)),
@@ -56,6 +66,7 @@ function readAuthSnapshot(): AuthSnapshot {
 }
 
 function readStoredTokenPair(snapshot: AuthSnapshot): RefreshTokenResponse | null {
+  if (snapshot.generation !== currentAuthGeneration()) return null
   const accessToken = localStorage.getItem(AUTH_TOKEN_KEY)
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
   const expiresAt = Number(localStorage.getItem(TOKEN_EXPIRES_AT_KEY))
@@ -92,6 +103,7 @@ async function waitForPeerRefresh(
   deadline = Date.now() + PEER_REFRESH_WAIT_MS
 ): Promise<RefreshTokenResponse | null> {
   while (Date.now() < deadline) {
+    if (snapshot.generation !== currentAuthGeneration()) return null
     const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
     if (peerResult) return peerResult
     await new Promise((resolve) => window.setTimeout(resolve, PEER_REFRESH_POLL_MS))
@@ -121,6 +133,7 @@ async function requestTokenPair(
     const payload = response.data
     if (payload.code !== 0 || !payload.data) throw new Error(payload.message || 'Token refresh failed')
 
+    if (snapshot.generation !== currentAuthGeneration()) throw new Error('Session changed during token refresh')
     if (localStorage.getItem(REFRESH_TOKEN_KEY) !== snapshot.refreshToken || getStoredUserID() !== snapshot.userID) {
       const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
       if (peerResult) return peerResult
@@ -145,6 +158,9 @@ async function requestTokenPair(
 async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTokenResponse> {
   const snapshot = readAuthSnapshot()
   const refresh = async (mayHaveUncoordinatedPeer = false): Promise<RefreshTokenResponse> => {
+    if (snapshot.generation !== currentAuthGeneration() || snapshot.userID !== getStoredUserID()) {
+      throw new Error('Session changed during token refresh')
+    }
     const peerResult = readPeerRefreshResult(snapshot, options.failedAccessToken)
     if (peerResult) return peerResult
     return requestTokenPair(snapshot, options.failedAccessToken, mayHaveUncoordinatedPeer)

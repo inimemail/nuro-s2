@@ -16,7 +16,7 @@ func TestAccountTestService_OrdinaryOAuthProbeUsesCurrentCodexHeaders(t *testing
 	upstream := &httpUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       io.NopCloser(strings.NewReader(successfulOpenAIResponsesSSE())),
+		Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"+successfulOpenAIResponsesSSE())),
 	}}
 	svc := &AccountTestService{httpUpstream: upstream}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

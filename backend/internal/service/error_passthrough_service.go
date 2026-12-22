@@ -51,6 +51,7 @@ type ErrorPassthroughService struct {
 
 // cachedPassthroughRule 预计算的规则缓存，避免运行时重复 ToLower
 type cachedPassthroughRule struct {
+	compositeNoAccount bool
 	*model.ErrorPassthroughRule
 	lowerKeywords  []string         // 预计算的小写关键词
 	lowerPlatforms []string         // 预计算的小写平台
@@ -166,6 +167,10 @@ func (s *ErrorPassthroughService) matchLocalRule(platform string, statusCode int
 }
 
 func (s *ErrorPassthroughService) matchRules(rules []*cachedPassthroughRule, platform string, statusCode int, body []byte) *model.ErrorPassthroughRule {
+	return s.matchScopedRules(rules, platform, statusCode, body, false)
+}
+
+func (s *ErrorPassthroughService) matchScopedRules(rules []*cachedPassthroughRule, platform string, statusCode int, body []byte, compositeOnly bool) *model.ErrorPassthroughRule {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -175,7 +180,7 @@ func (s *ErrorPassthroughService) matchRules(rules []*cachedPassthroughRule, pla
 	var bodyLowerDone bool
 
 	for _, rule := range rules {
-		if !rule.Enabled {
+		if rule == nil || !rule.Enabled || rule.compositeNoAccount != compositeOnly || (compositeOnly && lowerPlatform == "" && len(rule.lowerPlatforms) > 0) {
 			continue
 		}
 		if !s.platformMatchesCached(rule, lowerPlatform) {
@@ -254,6 +259,10 @@ func (s *ErrorPassthroughService) setLocalCache(rules []*model.ErrorPassthroughR
 			cr.lowerKeywords = make([]string, len(r.Keywords))
 			for j, kw := range r.Keywords {
 				cr.lowerKeywords[j] = strings.ToLower(kw)
+				if strings.TrimSpace(cr.lowerKeywords[j]) == compositeNoAccountKeyword {
+					cr.compositeNoAccount = true
+					cr.lowerKeywords[j] = compositeNoAccountKeyword
+				}
 			}
 		}
 		if len(r.Platforms) > 0 {

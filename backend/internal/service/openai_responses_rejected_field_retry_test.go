@@ -283,3 +283,71 @@ func newRejectedFieldTestResponse(status int, body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+func TestHTTPToolAccountFailover032(t *testing.T) {
+	body := []byte(`{"model":"my-model","stream":false,"prompt_cache_key":"stable","tools":[null,{"type":"custom","name":"shell"}],"input":[{"role":"user","content":"hi"}]}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newRejectedFieldTestResponse(503, `{"error":{"message":"unavailable"}}`),
+		newRejectedFieldTestResponse(200, `{"model":"gpt-5.5","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	for i, model := range []string{"gpt-5.4", "gpt-5.5"} {
+		account := &Account{ID: int64(i + 1), Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "test", "base_url": "https://api.openai.com", "model_mapping": map[string]any{"my-model": model}},
+			Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: true}, Status: StatusActive, Schedulable: true}
+		result, err := svc.Forward(context.Background(), c, account, body)
+		if i == 0 {
+			require.ErrorAs(t, err, new(*UpstreamFailoverError))
+			// Simulate a model already observed on a failed attempt.
+			beginUpstreamResponseModelObservation(c).Observe(model, false)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, model, result.UpstreamResponseModel)
+			require.False(t, result.UpstreamResponseModelConflict)
+		}
+		require.Len(t, upstream.bodies, i+1)
+		got := upstream.bodies[i]
+		require.Equal(t, model, gjson.GetBytes(got, "model").String())
+		require.JSONEq(t, `[{"type":"custom","name":"shell"}]`, gjson.GetBytes(got, "tools").Raw)
+		require.Equal(t, "stable", gjson.GetBytes(got, "prompt_cache_key").String())
+	}
+}
+
+func TestHTTPToolRetryEndToEnd032(t *testing.T) {
+	for _, mode := range []string{"normal", "compat", "strict"} {
+		t.Run(mode, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.5","stream":false,"max_tool_calls":2,"tools":[null,{"type":"none"},{"type":"custom","name":"shell"}],"input":[{"role":"user","content":"hi"}]}`)
+			upstream := &httpUpstreamRecorder{}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{ID: 99, Name: "responses", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Concurrency: 1, Credentials: map[string]any{"api_key": "test", "base_url": "https://api.openai.com"}, Extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: true, "openai_passthrough": mode != "normal", "openai_responses_passthrough_compat": mode == "compat"}, Status: StatusActive, Schedulable: true}
+			for range 2 {
+				upstream.bodies = nil
+				upstream.responses = []*http.Response{
+					newRejectedFieldTestResponse(400, `{"error":{"code":"unsupported_parameter","param":"max_tool_calls","message":"Unsupported parameter: max_tool_calls"}}`),
+					newRejectedFieldTestResponse(200, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+				result, err := svc.Forward(context.Background(), c, account, body)
+				require.NotEmpty(t, upstream.bodies)
+				require.True(t, gjson.GetBytes(upstream.bodies[0], "max_tool_calls").Exists())
+				if mode == "strict" {
+					require.Error(t, err)
+					require.Len(t, upstream.bodies, 1)
+					require.Len(t, gjson.GetBytes(upstream.bodies[0], "tools").Array(), 3)
+					continue
+				}
+				require.NoError(t, err)
+				require.Len(t, upstream.bodies, 2)
+				require.False(t, gjson.GetBytes(upstream.bodies[1], "max_tool_calls").Exists())
+				for _, raw := range upstream.bodies {
+					require.Len(t, gjson.GetBytes(raw, "tools").Array(), 1)
+				}
+				if mode == "compat" {
+					require.Equal(t, "gpt-5.5", result.UpstreamModel)
+				}
+			}
+		})
+	}
+}

@@ -1167,6 +1167,9 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 		}
 	}
 
+	if id := claude56PriceID(modelLower); id != "" {
+		return s.claude56CatalogPrice(id)
+	}
 	// 2. 处理常见的模型名称变体
 	// Preserve exact custom cards above, then resolve the Fast alias before
 	// fuzzy matching can accidentally select a different Grok family price.
@@ -1189,6 +1192,9 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	baseName := s.extractBaseName(lookupCandidates[0])
 	if baseName != "" {
 		for key, pricing := range s.pricingData {
+			if claude56PriceID(key) != "" {
+				continue
+			}
 			keyBase := s.extractBaseName(strings.ToLower(key))
 			if keyBase == baseName && !isOllamaCloudCatalogPrice(key, pricing) {
 				return pricing
@@ -1297,7 +1303,7 @@ func normalizeModelNameForPricing(model string) string {
 // separate token rate; without this the IDs fall into substring family matching
 // and are billed as claude-opus-5 / claude-sonnet-4-5.
 func normalizeAntigravityClaudeTierAlias(model string) string {
-	for _, baseModel := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
+	for _, baseModel := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, tier := range []string{"-high", "-low", "-medium"} {
 			if model == baseModel+tier {
 				return baseModel
@@ -1354,8 +1360,30 @@ func (s *PricingService) extractBaseName(model string) string {
 	return strings.Join(result, "-")
 }
 
+func claude56PriceID(model string) string {
+	if !strings.Contains(model, "5-6") && !strings.Contains(model, "5.6") {
+		return ""
+	}
+	return claude.Claude56ModelID(normalizeAntigravityClaudeTierAlias(lastSegment(model)))
+}
+
+// A stale remote catalog must not substitute a customized 5.5 or Opus 5 price.
+func (s *PricingService) claude56CatalogPrice(id string) *LiteLLMModelPricing {
+	if p := s.sharedCatalogPrice(id); p != nil {
+		return p
+	}
+	if id == "claude-sonnet-5-6" {
+		p := *claudeSonnet55FallbackPricing
+		return &p
+	}
+	return &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: .2e-6, CacheCreationInputTokenCost: 5e-6, CacheCreationInputTokenCostAbove1hr: 8e-6, InputCostPerTokenPriority: 8e-6, OutputCostPerTokenPriority: 40e-6, CacheReadInputTokenCostPriority: .4e-6, CacheCreationInputTokenCostPriority: 10e-6, LiteLLMProvider: "anthropic", Mode: "chat", SupportsPromptCaching: true}
+}
+
 // matchByModelFamily 基于模型系列匹配
 func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
+	if id := claude56PriceID(model); id != "" {
+		return s.claude56CatalogPrice(id)
+	}
 	for _, entry := range []struct {
 		matches bool
 		name    string
@@ -1486,6 +1514,9 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 	for _, pattern := range lookups {
 		for key, pricing := range s.pricingData {
 			keyLower := strings.ToLower(key)
+			if claude56PriceID(keyLower) != "" {
+				continue
+			}
 			if strings.Contains(keyLower, pattern) && !isOllamaCloudCatalogPrice(keyLower, pricing) {
 				logger.LegacyPrintf("service.pricing", "[Pricing] Fuzzy matched %s -> %s", model, key)
 				return pricing

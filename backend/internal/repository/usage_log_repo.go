@@ -4342,19 +4342,28 @@ func (r *usageLogRepository) listUsageLogsWithFastPagination(ctx context.Context
 		return nil, nil, err
 	}
 
-	hasMore := false
-	if len(logs) > limit {
-		hasMore = true
-		logs = logs[:limit]
+	// An empty deep page gives an upper bound, not an exact row count.
+	// Only recount that exceptional case, using the original filter values.
+	if len(logs) == 0 && offset > 0 {
+		var total int64
+		if err := scanSingleRow(ctx, r.sql, "SELECT COUNT(*) FROM usage_logs "+whereClause, args, &total); err != nil {
+			return nil, nil, err
+		}
+		return logs, paginationResultFromTotal(total, params), nil
 	}
+	page, result := usageFastPage(logs, params)
+	return page, result, nil
+}
 
-	total := int64(offset) + int64(len(logs))
-	if hasMore {
-		// 只保证“还有下一页”，避免对超大表做全量 COUNT(*)。
-		total = int64(offset) + int64(limit) + 1
+// The one extra row proves a lower bound without counting the full table.
+func usageFastPage(logs []service.UsageLog, params pagination.PaginationParams) ([]service.UsageLog, *pagination.PaginationResult) {
+	total := int64(params.Offset()) + int64(len(logs))
+	result := paginationResultFromTotal(total, params)
+	if len(logs) > params.Limit() {
+		result.TotalIsLowerBound = true
+		logs = logs[:params.Limit()]
 	}
-
-	return logs, paginationResultFromTotal(total, params), nil
+	return logs, result
 }
 
 func usageLogOrderBy(params pagination.PaginationParams) string {

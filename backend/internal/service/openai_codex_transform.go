@@ -121,6 +121,7 @@ type codexTransformResult struct {
 }
 
 type codexOAuthTransformOptions struct {
+	StrictPassthrough                   bool
 	IsCodexCLI                          bool
 	IsCompact                           bool
 	SkipDefaultInstructions             bool
@@ -146,6 +147,7 @@ var openAIChatGPTInternalUnsupportedFields = []string{
 }
 
 var openAICodexOAuthUnsupportedFields = append([]string{
+	"max_tool_calls",
 	"max_completion_tokens",
 	"temperature",
 	"top_p",
@@ -213,6 +215,9 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		}
 	}
 	for _, key := range openAICodexOAuthUnsupportedFields {
+		if opts.StrictPassthrough && key == "max_tool_calls" {
+			continue
+		}
 		if samplingAllowed && (key == "temperature" || key == "top_p") {
 			continue
 		}
@@ -259,7 +264,7 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		result.Modified = true
 	}
 
-	if normalizeCodexTools(reqBody) {
+	if normalizeCodexToolsWithPolicy(reqBody, !opts.StrictPassthrough) {
 		result.Modified = true
 	}
 	if normalizeCodexToolChoice(reqBody) {
@@ -1522,6 +1527,9 @@ func codexInputItemRequiresName(typ string) bool {
 }
 
 func normalizeCodexTools(reqBody map[string]any) bool {
+	return normalizeCodexToolsWithPolicy(reqBody, true)
+}
+func normalizeCodexToolsWithPolicy(reqBody map[string]any, dropPlaceholders bool) bool {
 	rawTools, ok := reqBody["tools"]
 	if !ok || rawTools == nil {
 		return false
@@ -1535,6 +1543,10 @@ func normalizeCodexTools(reqBody map[string]any) bool {
 	validTools := make([]any, 0, len(tools))
 
 	for _, tool := range tools {
+		if dropPlaceholders && placeholderTool(tool) {
+			modified = true
+			continue
+		}
 		toolMap, ok := tool.(map[string]any)
 		if !ok {
 			// Keep unknown structure as-is to avoid breaking upstream behavior.

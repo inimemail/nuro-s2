@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -71,21 +72,31 @@ func classifyNoAccountErrorFromGin(
 	return result
 }
 
+func applyCompositeSelectionError(c *gin.Context, key *service.APIKey, err error, cls noAccountErrorClassification) noAccountErrorClassification {
+	if cls.Status == http.StatusServiceUnavailable && key != nil && key.Group != nil && key.Group.Platform == service.PlatformComposite && (err == nil || errors.Is(err, service.ErrNoAvailableAccounts)) {
+		cls.Status, cls.Message = service.ApplyCompositeNoAccountRule(c, cls.Message)
+	}
+	return cls
+}
+
+func selectionUnavailable(c *gin.Context, key *service.APIKey, err error) noAccountErrorClassification {
+	return applyCompositeSelectionError(c, key, err, noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error", Message: "Service temporarily unavailable"})
+}
+
 func classifyOpenAICompatibleNoAccountErrorFromGin(
 	c *gin.Context,
 	diag service.ModelAvailabilityDiagnoser,
 	apiKey *service.APIKey,
 	routingModel string,
-	displayModel string,
+	displayModel string, selectionErr error,
 ) noAccountErrorClassification {
-	return classifyNoAccountErrorFromGin(
-		c,
-		diag,
-		apiKey,
-		routingModel,
-		displayModel,
-		openAICompatibleRequestPlatform(c.Request.Context(), apiKey),
-	)
+	ctx := c.Request.Context()
+	cls := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, openAICompatibleRequestPlatform(ctx, apiKey))
+	cls = applyCompositeSelectionError(c, apiKey, selectionErr, cls)
+	if !c.Writer.Written() && cls.RetryAfterSeconds > 0 && (cls.Status == 429 || cls.Status == 503 || cls.Status == 529) && c.Writer.Header().Get("Retry-After") == "" {
+		c.Header("Retry-After", strconv.Itoa(cls.RetryAfterSeconds))
+	}
+	return cls
 }
 
 func openAICompatibleSelectionErrorForLog(err error, platform string) error {

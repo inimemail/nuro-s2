@@ -796,16 +796,33 @@ func (s *BillingService) initFallbackPricing() {
 		CacheCreationPricePerToken: 4e-6, CacheCreation5mPrice: 4e-6, CacheCreation1hPrice: 8e-6,
 		SupportsCacheBreakdown: true,
 	}
+	for _, name := range []string{"opus", "sonnet"} {
+		price := *s.fallbackPrices["claude-"+name+"-5-5"]
+		s.fallbackPrices["claude-"+name+"-5-6"] = &price
+	}
+	// Exact USD/token rates take precedence over K2 and GLM family fallbacks.
+	for id, card := range map[string][3]float64{
+		"glm-4.6v":                 {.30e-6, .90e-6, .05e-6},
+		"glm-4.6v-flashx":          {.04e-6, .40e-6, .004e-6},
+		"glm-4.6v-flash":           {},
+		"glm-4.5v":                 {.60e-6, 1.80e-6, .11e-6},
+		"kimi-k2.7-code":           {.95e-6, 4e-6, .19e-6},
+		"kimi-k2.7-code-highspeed": {1.90e-6, 8e-6, .38e-6},
+		"minimax-m4-highspeed":     {1.60e-6, 6.20e-6, .10e-6},
+	} {
+		s.fallbackPrices[id] = &ModelPricing{InputPricePerToken: card[0], OutputPricePerToken: card[1], CacheReadPricePerToken: card[2]}
+	}
 	s.fallbackPrices["kimi-k3"] = &ModelPricing{
-		InputPricePerToken:     3e-6,
-		OutputPricePerToken:    15e-6,
-		CacheReadPricePerToken: 0.30e-6,
-		SupportsCacheBreakdown: false,
+		InputPricePerToken:         3e-6,
+		OutputPricePerToken:        15e-6,
+		CacheReadPricePerToken:     0.30e-6,
+		CacheCreationPricePerToken: 3e-6, CacheCreation5mPrice: 3e-6, CacheCreation1hPrice: 6e-6,
+		SupportsCacheBreakdown: true,
 	}
 	s.fallbackPrices["kimi-k2.6"] = &ModelPricing{
 		InputPricePerToken:     0.95e-6,
 		OutputPricePerToken:    4e-6,
-		CacheReadPricePerToken: 0.15e-6,
+		CacheReadPricePerToken: 0.16e-6,
 		SupportsCacheBreakdown: false,
 	}
 	s.fallbackPrices["kimi-for-coding"] = &ModelPricing{
@@ -946,6 +963,16 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return p
 	}
 	modelLower := normalizeAntigravityClaudeTierAlias(strings.ToLower(model))
+	if id := claude56PriceID(modelLower); id != "" {
+		return s.fallbackPrices[id]
+	}
+	switch id := lastOpenAIModelSegment(strings.TrimSpace(modelLower)); id {
+	case "glm-4.6v", "glm-4.6v-flashx", "glm-4.6v-flash", "glm-4.5v", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "minimax-m4-highspeed":
+		return s.fallbackPrices[id]
+	case "kimi-for-coding-highspeed":
+		return s.fallbackPrices["kimi-k2.7-code-highspeed"]
+	}
+
 	if claude.IsFable52(modelLower) {
 		return s.fallbackPrices["claude-fable-5-2"]
 	}
@@ -1092,8 +1119,8 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if strings.Contains(modelLower, "kimi-for-coding") {
 		return s.fallbackPrices["kimi-for-coding"]
 	}
-	if isKimiK31Model(modelLower) {
-		return s.fallbackPrices[lastOpenAIModelSegment(strings.TrimSpace(modelLower))]
+	if id := kimiK31FallbackID(modelLower); id != "" {
+		return s.fallbackPrices[id]
 	}
 	// kimi-k3[1m] is client-side context syntax, not a Kimi API model ID.
 	if modelLower == "kimi-k3" || strings.HasSuffix(modelLower, "/kimi-k3") ||
@@ -1500,6 +1527,9 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 		applyLongCtx = applyLongCtx && *input.LongContextBillingEnabled
 	}
 
+	if useDefaultCatalogPricing {
+		input.ServiceTier = claude56CatalogTier(input.Model, input.ServiceTier)
+	}
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
 	if resolved.channelPricing != nil {
 		switch normalizeBillingServiceTier(input.ServiceTier) {
@@ -1784,7 +1814,18 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 		pricing = applyGemini36OfficialPricing(model, pricing, gemini36PricingAt(at, eligible))
 		pricing = applyGemini4OfficialPricing(model, pricing, at)
 	}
+	if channelPricing == nil {
+		serviceTier = claude56CatalogTier(model, serviceTier)
+	}
 	return s.computeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, longContextBillingEnabled), nil
+}
+
+// Default Opus 5.6 fast pricing uses the absolute priority card exactly once.
+func claude56CatalogTier(model, tier string) string {
+	if normalizeBillingServiceTier(tier) == "fast" && claude56PriceID(model) == "claude-opus-5-6" {
+		return "priority"
+	}
+	return tier
 }
 
 func applyDeepSeekOfficialPeakPricing(model string, pricing *ModelPricing, at time.Time) *ModelPricing {
@@ -1826,7 +1867,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	if forceDeepSeekRates && gemini4BaseModel(model) != "" {
 		return applyGemini4OfficialPricing(model, pricing, time.Now())
 	}
-	if claude.IsAdaptiveThinkingModel(model) {
+	if claude.IsAdaptiveThinkingModel(model) || claude56PriceID(model) != "" {
 		cloned := *pricing
 		cloned.ScaleCacheBreakdownWithTier = true
 		return &cloned

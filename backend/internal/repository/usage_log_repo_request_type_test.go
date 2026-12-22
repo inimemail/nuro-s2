@@ -990,3 +990,37 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 	})
 
 }
+
+func TestUsageFastPageAfterCleanup032(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	for _, page := range []int{1, 3} {
+		mock.ExpectQuery(`SELECT .* FROM usage_logs WHERE account_id = \$1 ORDER BY .* LIMIT \$2 OFFSET \$3`).
+			WithArgs(7, 21, (page-1)*20).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		want := int64(0)
+		if page > 1 {
+			want = 9
+			mock.ExpectQuery(`SELECT COUNT\(\*\) FROM usage_logs WHERE account_id = \$1`).
+				WithArgs(7).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(want))
+		}
+		rows, result, err := repo.listUsageLogsWithFastPagination(t.Context(), "WHERE account_id = $1", []any{7}, pagination.PaginationParams{Page: page, PageSize: 20})
+		require.NoError(t, err)
+		require.Empty(t, rows)
+		require.Equal(t, want, result.Total)
+		require.False(t, result.TotalIsLowerBound)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageFastPage032(t *testing.T) {
+	for _, tc := range []struct {
+		page, rows, size, total int
+		lower                   bool
+	}{{1, 21, 20, 21, true}, {2, 21, 20, 41, true}, {2, 7, 7, 27, false}, {1, 0, 0, 0, false}, {2, 20, 20, 40, false}} {
+		page, result := usageFastPage(make([]service.UsageLog, tc.rows), pagination.PaginationParams{Page: tc.page, PageSize: 20})
+		require.Len(t, page, tc.size)
+		require.EqualValues(t, tc.total, result.Total)
+		require.Equal(t, tc.lower, result.TotalIsLowerBound)
+	}
+}

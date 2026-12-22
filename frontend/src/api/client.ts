@@ -7,7 +7,7 @@ import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResp
 import type { ApiResponse } from '@/types'
 import { getLocale } from '@/i18n'
 import { buildApiUrl, buildGatewayUrl, getAPIBaseURL } from './url'
-import { refreshAuthTokens } from './tokenRefresh'
+import { currentAuthGeneration, getStoredUserID, refreshAuthTokens } from './tokenRefresh'
 
 // ==================== Axios Instance Configuration ====================
 
@@ -35,8 +35,39 @@ const getUserTimezone = (): string => {
   }
 }
 
+type SessionRequest = InternalAxiosRequestConfig & {
+  _session?: { generation: number; userID: number | null }
+  _profileSequence?: number
+  _retry?: boolean
+}
+let profileSequence = 0
+function sessionChanged(request: SessionRequest): boolean {
+  const session = request._session
+  return !!session && (session.generation !== currentAuthGeneration() ||
+    session.userID !== getStoredUserID())
+}
+function staleRequest(request: SessionRequest): boolean {
+  return sessionChanged(request) ||
+    (request._profileSequence !== undefined && request._profileSequence !== profileSequence)
+}
+
+// Only discard authenticated reads. A write may have committed, and the
+// store handles the order of successful profile reads within one session.
+function staleRead(request: SessionRequest | undefined): boolean {
+  return request?.method === 'get' && request._session?.userID != null &&
+    request.url !== '/settings/public' && sessionChanged(request)
+}
+
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    const request = config as SessionRequest
+    // Keep the original session across Axios retries, including for business writes.
+    if (!request._session) {
+      request._session = { generation: currentAuthGeneration(), userID: getStoredUserID() }
+      if (config.url === '/auth/me') request._profileSequence = ++profileSequence
+    } else if (staleRequest(request)) {
+      return Promise.reject({ code: 'AUTH_SESSION_CHANGED' })
+    }
     // Attach token from localStorage
     const token = localStorage.getItem('auth_token')
     if (token && config.headers) {
@@ -67,6 +98,7 @@ apiClient.interceptors.request.use(
 
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
+    if (staleRead(response.config)) return Promise.reject({ code: 'AUTH_SESSION_CHANGED' })
     // Unwrap standard API response format { code, message, data }
     const apiResponse = response.data as ApiResponse<unknown>
     if (apiResponse && typeof apiResponse === 'object' && 'code' in apiResponse) {
@@ -90,15 +122,16 @@ apiClient.interceptors.response.use(
   async (error: AxiosError<ApiResponse<unknown>>) => {
     // Request cancellation: keep the original axios cancellation error so callers can ignore it.
     // Otherwise we'd misclassify it as a generic "network error".
-    if (error.code === 'ERR_CANCELED' || axios.isCancel(error)) {
+    if (error.code === 'AUTH_SESSION_CHANGED' || error.code === 'ERR_CANCELED' || axios.isCancel(error)) {
       return Promise.reject(error)
     }
 
-    const originalRequest = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined
+    const originalRequest = error.config as SessionRequest | undefined
 
     // Handle common errors
     if (error.response) {
       const { status, data } = error.response
+      if (staleRead(originalRequest)) return Promise.reject({ status, code: 'AUTH_SESSION_CHANGED' })
       const url = String(error.config?.url || '')
 
       // Validate `data` shape to avoid HTML error pages breaking our error handling.
@@ -133,7 +166,13 @@ apiClient.interceptors.response.use(
       // 401: Try to refresh the token if we have a refresh token
       // This handles TOKEN_EXPIRED, INVALID_TOKEN, TOKEN_REVOKED, etc.
       if (status === 401 && originalRequest && !originalRequest._retry) {
+        if (staleRequest(originalRequest)) return Promise.reject({ status, code: 'AUTH_SESSION_CHANGED' })
         const refreshToken = localStorage.getItem('refresh_token')
+        const currentToken = localStorage.getItem('auth_token')
+        if (originalRequest._session && (!refreshToken || originalRequest._session.userID === null) &&
+          originalRequest.headers?.Authorization !== (currentToken ? `Bearer ${currentToken}` : undefined)) {
+          return Promise.reject({ status, code: 'AUTH_SESSION_CHANGED' })
+        }
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
 
@@ -149,10 +188,11 @@ apiClient.interceptors.response.use(
               ? authHeader.slice('Bearer '.length)
               : null
             const tokens = await refreshAuthTokens({ failedAccessToken })
+            if (staleRequest(originalRequest)) return Promise.reject({ status, code: 'AUTH_SESSION_CHANGED' })
             if (originalRequest.headers) originalRequest.headers.Authorization = `Bearer ${tokens.access_token}`
             return apiClient(originalRequest)
           } catch (refreshError) {
-            const sessionChanged = localStorage.getItem('refresh_token') !== refreshToken || localStorage.getItem('auth_user') !== refreshSessionUser
+            const sessionChanged = staleRequest(originalRequest) || localStorage.getItem('refresh_token') !== refreshToken || localStorage.getItem('auth_user') !== refreshSessionUser
             if (sessionChanged) {
               return Promise.reject({
                 status: 401,

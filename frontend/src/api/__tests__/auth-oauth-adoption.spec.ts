@@ -16,6 +16,22 @@ describe('oauth adoption auth api', () => {
     document.cookie = 'oauth_bind_access_token=; Max-Age=0; path=/'
   })
 
+  it('replaces the previous refresh context on OAuth and 2FA login', async () => {
+    const { persistOAuthTokenContext, login2FA } = await import('@/api/auth')
+    persistOAuthTokenContext({ refresh_token: 'previous', expires_in: 3600 })
+    expect(localStorage.getItem('refresh_token')).toBe('previous')
+    expect(localStorage.getItem('token_expires_at')).toBeTruthy()
+    persistOAuthTokenContext({ access_token: 'replacement' })
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    expect(localStorage.getItem('token_expires_at')).toBeNull()
+
+    persistOAuthTokenContext({ refresh_token: 'previous', expires_in: 3600 })
+    post.mockResolvedValueOnce({ data: { access_token: 'replacement', user: { id: 2 } } })
+    await login2FA({ temp_token: 'fixture', totp_code: '123456' })
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    expect(localStorage.getItem('token_expires_at')).toBeNull()
+  })
+
   it('posts adoption decisions when exchanging pending oauth completion', async () => {
     const { exchangePendingOAuthCompletion } = await import('@/api/auth')
 

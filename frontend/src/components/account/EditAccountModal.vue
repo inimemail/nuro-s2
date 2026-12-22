@@ -170,6 +170,10 @@
             </div>
           </div>
         </div>
+        <p v-if="account.platform === 'minimax' && cnBillingMode === 'coding_plan'" class="mt-3 flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs leading-5 text-sky-800 dark:border-sky-800/60 dark:bg-sky-900/20 dark:text-sky-200">
+          <Icon name="link" size="sm" class="mt-0.5 shrink-0" />
+          <span class="min-w-0 break-words">{{ t('quotaDisplay.miniMaxRegion') }}</span>
+        </p>
         <div v-if="account.platform === 'zhipu' && cnBillingMode === 'coding_plan'" class="rounded-lg border border-violet-200 bg-violet-50/60 p-3 dark:border-violet-800/50 dark:bg-violet-900/10">
           <div class="flex items-center gap-2"><label class="input-label mb-0">{{ t('admin.accounts.cnProviders.zhipuTeam.title') }}</label><HelpTooltip trigger="click" width-class="w-80"><p class="mb-1 font-medium">{{ t('admin.accounts.cnProviders.zhipuTeam.help.title') }}</p><ol class="list-decimal space-y-1 pl-4"><li>{{ t('admin.accounts.cnProviders.zhipuTeam.help.step1') }}</li><li>{{ t('admin.accounts.cnProviders.zhipuTeam.help.step2') }}</li><li>{{ t('admin.accounts.cnProviders.zhipuTeam.help.step3') }}</li><li>{{ t('admin.accounts.cnProviders.zhipuTeam.help.step4') }}</li></ol><p class="mt-2 break-all rounded bg-black/10 p-1.5 font-mono text-[11px]">{{ t('admin.accounts.cnProviders.zhipuTeam.help.example') }}</p></HelpTooltip></div>
           <div class="mt-2 grid gap-3 sm:grid-cols-2"><label class="min-w-0"><span class="input-label">{{ t('admin.accounts.cnProviders.zhipuTeam.organization') }}</span><input v-model="editZhipuOrganization" class="input" type="text" :placeholder="t('admin.accounts.cnProviders.zhipuTeam.organizationPlaceholder')" /></label><label class="min-w-0"><span class="input-label">{{ t('admin.accounts.cnProviders.zhipuTeam.project') }}</span><input v-model="editZhipuProject" class="input" type="text" :placeholder="t('admin.accounts.cnProviders.zhipuTeam.projectPlaceholder')" /></label></div>

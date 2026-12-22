@@ -8,6 +8,29 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func validateClaude56Fields(body []byte, model string) error {
+	if claude.Claude56ModelID(model) == "" {
+		return nil
+	}
+	for _, key := range []string{"temperature", "top_p", "top_k", "thinking.budget_tokens"} {
+		if v := gjson.GetBytes(body, key); v.Exists() && v.Type != gjson.Null {
+			return fmt.Errorf("Claude 5.6 does not support %s", key)
+		}
+	}
+	if thinking := gjson.GetBytes(body, "thinking.type"); thinking.Exists() && thinking.Type != gjson.Null && thinking.String() != "adaptive" {
+		return fmt.Errorf("Claude 5.6 requires adaptive thinking")
+	}
+	choice := gjson.GetBytes(body, "tool_choice")
+	if choice.IsObject() {
+		choice = choice.Get("type")
+	}
+	switch choice.String() {
+	case "required", "any", "tool", "function":
+		return fmt.Errorf("Claude 5.6 requires tool_choice auto or none")
+	}
+	return nil
+}
+
 func normalizeOpus55Request(body []byte, model string) ([]byte, error) {
 	return normalizeClaudeAdaptiveRequest(body, model, false)
 }
@@ -21,6 +44,16 @@ func normalizeClaudeAdaptiveRequest(body []byte, model string, allowSonnetBetwee
 	}
 	if !claude.IsAdaptiveThinkingModel(model) {
 		return body, nil
+	}
+	if err := validateClaude56Fields(body, model); err != nil {
+		return nil, err
+	}
+	if claude.Claude56ModelID(model) != "" && gjson.GetBytes(body, "thinking.budget_tokens").Exists() {
+		var err error
+		body, err = sjson.DeleteBytes(body, "thinking.budget_tokens")
+		if err != nil {
+			return nil, err
+		}
 	}
 	thinking := gjson.GetBytes(body, "thinking.type").String()
 	if thinking != "" && thinking != "adaptive" && !(thinking == "between_tools" && allowSonnetBetweenTools && claude.IsSonnet55(model)) {
@@ -39,7 +72,7 @@ func normalizeClaudeAdaptiveRequest(body []byte, model string, allowSonnetBetwee
 	}
 	out := body
 	var err error
-	if !gjson.GetBytes(out, "thinking.type").Exists() {
+	if typ := gjson.GetBytes(out, "thinking.type"); !typ.Exists() || (typ.Type == gjson.Null && claude.Claude56ModelID(model) != "") {
 		out, err = sjson.SetBytes(out, "thinking.type", "adaptive")
 		if err != nil {
 			return nil, err
@@ -52,6 +85,9 @@ func normalizeClaudeAdaptiveRequest(body []byte, model string, allowSonnetBetwee
 				return nil, err
 			}
 		}
+	}
+	if claude.Claude56ModelID(model) != "" {
+		out = FilterThinkingBlocks(out, model)
 	}
 	return out, nil
 }

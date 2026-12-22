@@ -14,6 +14,28 @@ const state = (id: number, percent: number): OllamaCloudUsageState => ({ account
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
 beforeEach(() => { vi.resetAllMocks() })
 describe('quota snapshots and request ownership', () => {
+  it('distinguishes unlimited windows, missing snapshots and an explicit zero', async () => {
+    api.getCNProviderQuota.mockResolvedValueOnce({ success: true, unlimited_windows: ['5h'] })
+    const wrapper = mount(CNProviderUsageCell, { props: { account: {
+      ...account(17, { minimax_5h_used_percent: 90, minimax_weekly_used_percent: 27 }), platform: 'minimax'
+    } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('quotaDisplay.unlimited')
+    expect(wrapper.text()).not.toContain('90%')
+    expect(wrapper.text()).toContain('27%')
+    api.getCNProviderQuota.mockResolvedValueOnce({ success: true, tiers: [{ window: '5h', used_percent: 0 }] })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('quotaDisplay.unlimited')
+    expect(wrapper.text()).toContain('0%')
+    expect(wrapper.text()).toContain('27%')
+    expect(api.getCNProviderQuota).toHaveBeenCalledTimes(2)
+    await wrapper.setProps({ account: { ...account(17, { minimax_5h_unlimited: true }), platform: 'minimax' } })
+    expect(wrapper.text()).toContain('quotaDisplay.unlimited')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('displays Cline balance and plan windows from the same result', async () => {
     api.getCNProviderQuota.mockResolvedValue({
       provider: 'cline', success: true, plan_level: 'ClinePass',

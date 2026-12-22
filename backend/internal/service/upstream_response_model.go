@@ -26,6 +26,15 @@ type upstreamResponseModelObserver struct {
 	conflict             bool
 }
 
+func (o *upstreamResponseModelObserver) resetReportedModel() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.first, o.terminal, o.conflict = "", "", false
+	o.mu.Unlock()
+}
+
 func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
 	if o == nil {
 		return

@@ -9,7 +9,11 @@
     <p v-if="additionalProvider && plan" class="truncate font-medium text-gray-600 dark:text-gray-300">{{ plan }}</p>
     <template v-if="isCodingPlan">
       <QuotaUsageBar v-for="tier in quotaTiers" :key="tier.window" :label="tier.window === '5h' ? '5h' : tier.window === 'weekly' ? '7d' : '1mo'" :value="tier.used_percent" :reset-at="tier.reset_at" />
-      <span v-if="!quotaTiers.length && !additionalProvider" class="text-gray-400">{{ t('quotaDisplay.unknown') }} · —</span>
+      <div v-for="window in unlimited" :key="window" class="flex items-center justify-between gap-2 tabular-nums">
+        <span class="text-gray-500 dark:text-gray-400">{{ window === '5h' ? '5h' : '7d' }}</span>
+        <span class="rounded-md bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">{{ t('quotaDisplay.unlimited') }}</span>
+      </div>
+      <span v-if="!quotaTiers.length && !unlimited.length && !additionalProvider" class="text-gray-400">{{ t('quotaDisplay.unknown') }} · —</span>
     </template>
     <div v-if="!isCodingPlan || additionalProvider" class="flex items-center justify-between gap-2">
       <span class="text-gray-400">{{ balance?.currency || 'USD' }}</span>
@@ -32,6 +36,7 @@ import type { Account } from '@/types'
 import type { CNProviderBalanceResult, CNProviderQuotaTier } from '@/api/admin/accounts'
 const props = defineProps<{ account: Account }>()
 const { t } = useI18n()
+const unlimited = ref<string[]>([])
 const quotaTiers = ref<CNProviderQuotaTier[]>([])
 const plan = ref('')
 const balance = ref<CNProviderBalanceResult | null>(null)
@@ -81,7 +86,7 @@ const identity = computed(() => {
 })
 const snapshot = computed(() => {
   const p = props.account.platform, e = props.account.extra || {}
-  return JSON.stringify(['5h', 'weekly', 'monthly'].flatMap(w => [e[`${p}_${w}_used_percent`], e[`${p}_${w}_reset_at`]]).concat([e[`${p}_balance`], e[`${p}_balance_currency`], e[`${p}_balance_available`], e[`${p}_plan`]]))
+  return JSON.stringify(['5h', 'weekly', 'monthly'].flatMap(w => [e[`${p}_${w}_used_percent`], e[`${p}_${w}_reset_at`], e[p + '_' + w + '_unlimited']]).concat([e[`${p}_balance`], e[`${p}_balance_currency`], e[`${p}_balance_available`], e[`${p}_plan`]]))
 })
 function loadSnapshot() {
   loadedSnapshot = snapshot.value
@@ -89,7 +94,9 @@ function loadSnapshot() {
   const provider = props.account.platform, extra = props.account.extra || {}
   plan.value = String(extra[`${provider}_plan`] || '')
   if (isCodingPlan.value) {
+    unlimited.value = provider === 'minimax' ? ['5h', 'weekly'].filter(w => extra['minimax_' + w + '_unlimited'] === true) : []
     quotaTiers.value = (['5h', 'weekly', 'monthly'] as const).flatMap(window => {
+      if (unlimited.value.includes(window)) return []
       const n = finiteQuotaNumber(extra[`${provider}_${window}_used_percent`])
       return n === null ? [] : [{ window, used_percent: n, reset_at: String(extra[`${provider}_${window}_reset_at`] || '') }]
     })
@@ -119,7 +126,18 @@ async function refresh(force = false) {
         const amount = finiteQuotaNumber(usage.balance.balance)
         if (amount !== null) balance.value = { ...usage.balance, balance: amount }
       }
-      quotaTiers.value = (usage.tiers || []).filter(tier => ['5h', 'weekly', 'monthly'].includes(tier.window) && finiteQuotaNumber(tier.used_percent) !== null)
+      const tiers = (usage.tiers || []).filter(tier => ['5h', 'weekly', 'monthly'].includes(tier.window) && finiteQuotaNumber(tier.used_percent) !== null)
+      if (props.account.platform === 'minimax') {
+        // Missing windows keep the last confirmed snapshot.
+        const next = new Set<string>(usage.unlimited_windows || [])
+        const updated = new Set<string>([...next, ...tiers.map(tier => tier.window)])
+        unlimited.value = [...unlimited.value.filter(w => !updated.has(w)), ...next]
+        quotaTiers.value = [...quotaTiers.value.filter(tier => !updated.has(tier.window)), ...tiers]
+          .filter(tier => !next.has(tier.window))
+          .sort((a, b) => a.window.localeCompare(b.window))
+      } else {
+        quotaTiers.value = tiers
+      }
     } else if (!quota && 'balance' in result && finiteQuotaNumber(result.balance) !== null) {
       balance.value = { ...result, balance: finiteQuotaNumber(result.balance)! }
     } else throw new Error(t('quotaDisplay.unknown'))
@@ -141,6 +159,7 @@ watch(identity, () => {
   controller = null
   loading.value = false
   quotaTiers.value = []
+  unlimited.value = []
   plan.value = ''
   balance.value = null
   fetchedAt.value = ''

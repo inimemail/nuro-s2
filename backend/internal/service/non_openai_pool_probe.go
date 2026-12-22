@@ -466,7 +466,7 @@ func (s *AntigravityGatewayService) probeOnce(ctx context.Context, account *Acco
 	if err != nil {
 		return nil, err
 	}
-	baseURL := resolveAntigravityForwardBaseURL()
+	baseURL := resolveAntigravityForwardBaseURL(account)
 	if baseURL == "" {
 		return nil, errors.New("no antigravity forward base URL configured")
 	}

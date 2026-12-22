@@ -4678,16 +4678,26 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardOpenAIPassthrough(ctx, c, account, originalBody, reqModel, reasoningEffort, reqStream, startTime)
 	}
 
+	normalizeTools := account.Platform == PlatformOpenAI && isOpenAIResponsesRequestPath(c)
+	if normalizeTools {
+		body = filterResponsesTools(body)
+	}
 	reqBody, err := getOpenAIRequestBodyMap(c, body)
 	if err != nil {
 		return nil, err
+	}
+	if normalizeTools {
+		// This attempt owns the parsed map, including nested tools. A later
+		// account must resolve its own model and options from the input body.
+		releaseOpenAIParsedRequestBody(c)
+		reqBody = accountResponsesMap(reqBody)
 	}
 	// Remember the request as it entered the gateway. If OpenAI rejects an
 	// encrypted reasoning item, its digest is recorded against this session and
 	// only that exact item is stripped from later turns. The store lookup is
 	// gated so the normal path remains a no-op.
 	lineageGroupID := getOpenAIGroupIDFromContext(c)
-	lineageEntryBody := body
+	lineageEntryBody := originalBody
 	lineageSessionHash := ""
 	if stateStore := s.getOpenAIWSStateStore(); stateStore != nil && stateStore.HasAnySessionInvalidEncryptedContent() {
 		lineageSessionHash = s.openAIWSLineageSessionHashFromContext(c, lineageEntryBody)
@@ -5538,6 +5548,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var attempt *OpenAIUpstreamAttempt
 		attemptCtx := ctx
 		if trackAttempt {
+			// A failed HTTP attempt may already have reported its own model.
+			upstreamResponseModelObserverFromContext(c).resetReportedModel()
 			attempt = newOpenAIUpstreamAttempt()
 			attemptCtx = withOpenAIUpstreamAttempt(ctx, attempt)
 		} else {
@@ -5740,13 +5752,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because encrypted reasoning items are missing (account: %s)", account.Name)
 			}
-			if retryBody, field, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
+			if retryBody, field, changed, retryErr := normalizeHTTPRejectedField(account, isOpenAIResponsesRequestPath(c), resp.StatusCode, body, respBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(body, retryBody) {
-				s.RecordOpenAIResponsesRejectedField(account, upstreamModel, rejectedFieldTransportScope, field)
+				if field != "max_tool_calls" {
+					s.RecordOpenAIResponsesRejectedField(account, upstreamModel, rejectedFieldTransportScope, field)
+				}
 				body = retryBody
 				if reqBody != nil {
+					if field == "max_tool_calls" {
+						delete(reqBody, field)
+					}
 					if field == "max_output_tokens" {
+						delete(reqBody, "max_tokens")
 						delete(reqBody, "max_output_tokens")
 					}
 					if index, ok := openAIResponsesRejectedNamespaceIndex(field); ok {
@@ -5915,7 +5933,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			body = liteBody
 		}
 	}
-	upstreamPassthroughModel := ""
+
 	if isOpenAIResponsesCompactPath(c) {
 		compactMappedModel := s.resolveOpenAICompactForwardModel(account, reqModel)
 		if compactMappedModel != "" && compactMappedModel != reqModel {
@@ -5924,7 +5942,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				return nil, fmt.Errorf("set compact passthrough model: %w", setErr)
 			}
 			body = nextBody
-			upstreamPassthroughModel = compactMappedModel
+
 		}
 	}
 	// Passthrough intentionally does not apply ordinary account model mappings.
@@ -5973,6 +5991,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	if account != nil && account.IsOpenAIResponsesPassthroughCompatEnabled() && isOpenAIResponsesRequestPath(c) {
+		body = filterResponsesTools(body)
+		if account.IsOpenAIOAuth() && gjson.GetBytes(body, "max_tool_calls").Exists() {
+			next, removeErr := sjson.DeleteBytes(body, "max_tool_calls")
+			if removeErr != nil {
+				return nil, removeErr
+			}
+			body = next
+		}
 		normalizedInputBody, normalizedInput, err := normalizeOpenAIResponsesStringInputBody(body)
 		if err != nil {
 			return nil, err
@@ -6135,6 +6161,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	for {
 		attempt := newOpenAIUpstreamAttempt()
 		attemptCtx := withOpenAIUpstreamAttempt(ctx, attempt)
+		upstreamPassthroughModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+		if upstreamPassthroughModel == "" {
+			upstreamPassthroughModel = reqModel
+		}
+		beginUpstreamResponseModelObservation(c).resetReportedModel()
+
 		upstreamCtx, releaseUpstreamCtx := openAIUpstreamRequestContext(attemptCtx, c)
 		syncOpenAIResponsesInstructions(c, body)
 		upstreamReq, err := s.buildUpstreamRequestOpenAIPassthrough(upstreamCtx, c, account, body, token)
@@ -6272,11 +6304,13 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				)
 			}
 			if rejectedFieldRetryState != nil {
-				if retryBody, field, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
+				if retryBody, field, changed, retryErr := normalizeHTTPRejectedField(account, isOpenAIResponsesRequestPath(c), resp.StatusCode, body, respBody); retryErr != nil {
 					return nil, fmt.Errorf("normalize passthrough rejected Responses field retry: %w", retryErr)
 				} else if changed && rejectedFieldRetryState.Allow(body, retryBody) {
 					rejectedFieldTransportScope := openAIResponsesRejectedFieldTransportScope(string(OpenAIUpstreamTransportHTTPSSE), isOpenAIResponsesCompactPath(c))
-					s.RecordOpenAIResponsesRejectedField(account, policyModel, rejectedFieldTransportScope, field)
+					if field != "max_tool_calls" {
+						s.RecordOpenAIResponsesRejectedField(account, policyModel, rejectedFieldTransportScope, field)
+					}
 					body = retryBody
 					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough Responses request after explicit field rejection: %s (account: %s)", field, account.Name)
 					continue

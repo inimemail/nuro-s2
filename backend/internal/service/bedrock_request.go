@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -50,6 +51,11 @@ func BedrockCrossRegionPrefix(region string) string {
 // 例如 region=eu-west-1 时，"us.anthropic.claude-opus-4-6-v1" → "eu.anthropic.claude-opus-4-6-v1"
 // 特殊值 region="global" 强制使用 global. 前缀
 func AdjustBedrockModelRegionPrefix(modelID, region string) string {
+	// These profiles are global even when the runtime endpoint is regional.
+	if modelID == "global.anthropic.claude-opus-5-6" || modelID == "global.anthropic.claude-sonnet-5-6" {
+		return modelID
+	}
+
 	var targetPrefix string
 	if region == "global" {
 		targetPrefix = "global"
@@ -240,11 +246,23 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 	body = convertOutputFormatToInlineSchema(body)
 
 	// 移除 output_config 字段（Bedrock Invoke 不支持）
+	effort := gjson.GetBytes(body, "output_config.effort")
 	body, err = sjson.DeleteBytes(body, "output_config")
 	if err != nil {
 		return nil, fmt.Errorf("remove output_config field: %w", err)
 	}
 
+	if claude.Claude56ModelID(modelID) != "" {
+		if effort.Type == gjson.String && strings.TrimSpace(effort.Str) != "" {
+			body, err = sjson.SetBytes(body, "output_config.effort", effort.Str)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !ccCompat {
+			body = sanitizeBedrockThinking(body, modelID)
+		}
+	}
 	// 移除工具定义中的 custom 字段
 	// Claude Code (v2.1.69+) 在 tool 定义中发送 custom: {defer_loading: true}，
 	// Anthropic API 接受但 Bedrock 会拒绝并报 "Extra inputs are not permitted"
@@ -671,6 +689,16 @@ const defaultThinkingBudgetTokens = 10000
 //   - Opus 4.7+: 仅支持 "adaptive"，将 "enabled" 转换为 "adaptive" 并移除 budget_tokens
 //   - 其他模型: "enabled" 必须带 budget_tokens，缺失时补充默认值
 func sanitizeBedrockThinking(body []byte, modelID string) []byte {
+	if claude.Claude56ModelID(modelID) != "" {
+		if gjson.GetBytes(body, "thinking.type").String() == "enabled" {
+			body, _ = sjson.SetBytes(body, "thinking.type", "adaptive")
+		}
+		if gjson.GetBytes(body, "thinking.budget_tokens").Exists() {
+			body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
+		}
+		return body
+	}
+
 	thinking := gjson.GetBytes(body, "thinking")
 	if !thinking.Exists() || !thinking.IsObject() {
 		return body

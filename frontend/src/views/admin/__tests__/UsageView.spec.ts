@@ -156,7 +156,8 @@ describe('admin UsageView distribution metric toggles', () => {
       })
     })
     const row = { total_cost: 0, request_type: 1 }
-    exportList.mockResolvedValueOnce({ items: [row], total: 101 })
+    exportList.mockResolvedValueOnce({ items: Array.from({ length: 100 }, () => row), total: 201 })
+    exportList.mockResolvedValueOnce({ items: [row], total: 201 })
     const wrapper = mount(UsageView, {
       global: {
         stubs: {
@@ -173,13 +174,29 @@ describe('admin UsageView distribution metric toggles', () => {
       Object.assign(state.filters, { account_id: 20, start_date: '2026-11-01', end_date: '2026-11-02' })
       const exporting = state.exportToExcel()
       await firstPageRequested
+      list.mockResolvedValueOnce({ items: [], total: 41, total_is_lower_bound: true })
+      await state.loadLogs()
+      expect(state.pagination.lowerBound).toBe(true)
+      expect(list.mock.calls.at(-1)?.[0].exact_total).toBe(false)
+      list.mockResolvedValueOnce({ items: [], total: 7 })
+      await state.loadLogs()
+      expect(state.pagination.lowerBound).toBe(false)
+      state.pagination.page = 3
+      list.mockResolvedValueOnce({ items: [], total: 9 })
+        .mockResolvedValueOnce({ items: [{ id: 7 }], total: 1 })
+      await state.loadLogs()
+      expect(list.mock.calls.slice(-2).map(([params]) => params.page)).toEqual([3, 1])
+      expect(state.pagination.page).toBe(1)
+      expect(state.pagination.total).toBe(1)
+      expect(state.usageLogs).toEqual([{ id: 7 }])
       Object.assign(state.filters, { account_id: 30, start_date: '2026-11-10' })
       state.sortState.sort_order = 'asc'
-      resolveFirstPage({ items: Array.from({ length: 100 }, () => row), total: 101 })
+      resolveFirstPage({ items: Array.from({ length: 100 }, () => row), total: 201 })
       await exporting
       expect(exportList.mock.calls.map(([params]) => params)).toEqual([
-        expect.objectContaining({ page: 1, account_id: 20, start_date: '2026-11-01', sort_order: 'desc' }),
-        expect.objectContaining({ page: 2, account_id: 20, start_date: '2026-11-01', sort_order: 'desc' })
+        ...[1, 2, 3].map(page => expect.objectContaining({
+          page, exact_total: true, account_id: 20, start_date: '2026-11-01', sort_order: 'desc'
+        }))
       ])
       expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), 'usage_2026-11-01_to_2026-11-02.xlsx')
     } finally {

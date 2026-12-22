@@ -621,7 +621,8 @@ func (h *GatewayHandler) geminiV1BetaRequest(c *gin.Context, interactions bool) 
 		if err != nil {
 			if len(fs.FailedAccountIDs) == 0 {
 				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-				googleError(c, http.StatusServiceUnavailable, "Service temporarily unavailable")
+				cls := selectionUnavailable(c, apiKey, err)
+				googleError(c, cls.Status, cls.Message)
 				return
 			}
 			action := fs.HandleSelectionExhausted(c.Request.Context())

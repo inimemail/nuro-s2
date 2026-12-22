@@ -18,11 +18,13 @@ func TestCanonicalModelPricingSnapshot(t *testing.T) {
 	require.NoError(t, err)
 
 	digest := sha256.Sum256(data)
-	require.Equal(t, "e0d363e6cfc0fe34e4019c1a3993f6896a8557284e3440c40bc3ddbfcb6c750a", hex.EncodeToString(digest[:]))
+	require.Equal(t, "110b47778e45414ef8197e758b0167bf32b15a0a5a173aeabc3eec88c28d3833", hex.EncodeToString(digest[:]))
 
 	var entries map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &entries))
-	require.Len(t, entries, 223)
+	require.Len(t, entries, 225)
+	require.Contains(t, entries, "claude-opus-5-6")
+	require.Contains(t, entries, "claude-sonnet-5-6")
 	require.Contains(t, entries, "gemini-nano-banana-3")
 	require.Contains(t, entries, "gpt-6.3-astra")
 	require.Contains(t, entries, "k3.1-pro")

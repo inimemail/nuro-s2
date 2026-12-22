@@ -22,6 +22,139 @@ describe('API Client', () => {
     vi.restoreAllMocks()
   })
 
+  it('discards a late profile 401 before attempting to refresh a different account', async () => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    const refresh = vi.spyOn(axios, 'post')
+    const adapter = vi.fn(async config => {
+      localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+      localStorage.setItem('auth_token', 'second')
+      localStorage.setItem('refresh_token', 'replacement')
+      throw { config, response: { status: 401, data: {} } }
+    })
+    apiClient.defaults.adapter = adapter
+    await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(adapter).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('auth_token')).toBe('second')
+  })
+
+  it.each(['switch', 'switch without refresh', 'new login'])('discards a late business 401 after %s', async mode => {
+    const { advanceAuthGeneration } = await import('@/api/tokenRefresh')
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    const refresh = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected refresh'))
+    const adapter = vi.fn(async config => {
+      if (mode === 'new login') advanceAuthGeneration()
+      else localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+      localStorage.setItem('auth_token', 'second')
+      localStorage.setItem('token_expires_at', String(Date.now() + 600000))
+      if (mode !== 'switch without refresh') localStorage.setItem('refresh_token', 'replacement')
+      throw { config, response: { status: 401, data: {} } }
+    })
+    apiClient.defaults.adapter = adapter
+    await expect(apiClient.post('/keys', { name: 'example' })).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(adapter).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('auth_token')).toBe('second')
+  })
+
+  it.each([200, 404])('ignores late data and monitoring side effects after switching accounts (%i)', async status => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    localStorage.setItem('ops_monitoring_enabled_cached', 'true')
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
+    apiClient.defaults.adapter = async config => {
+      localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+      localStorage.setItem('auth_token', 'second')
+      if (status === 404) throw { config, response: { status, data: { message: 'Ops monitoring is disabled' } } }
+      return { config, status, statusText: 'OK', headers: {}, data: { code: 0, data: { items: [{ user_id: 1 }] } } }
+    }
+    const url = status === 404 ? '/admin/ops/concurrency' : '/admin/usage'
+    await expect(apiClient.get(url)).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(localStorage.getItem('ops_monitoring_enabled_cached')).toBe('true')
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'ops-monitoring-disabled' }))
+  })
+
+  it.each([['get', '/settings/public'], ['post', '/keys']])('preserves %s %s results after switching accounts', async (method, url) => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    apiClient.defaults.adapter = async config => {
+      localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+      localStorage.setItem('auth_token', 'second')
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { code: 0, data: true } }
+    }
+    await expect(apiClient.request({ url, method })).resolves.toMatchObject({ data: true })
+  })
+
+  it('accepts a successful profile when a newer read failed in the same session', async () => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    let count = 0
+    apiClient.defaults.adapter = async config => {
+      if (++count > 1) throw { config, response: { status: 503, data: {} } }
+      await pending
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { id: 1, balance: 5 } }
+    }
+    const first = apiClient.get('/auth/me')
+    await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ status: 503 })
+    finish()
+    await expect(first).resolves.toMatchObject({ data: { id: 1, balance: 5 } })
+  })
+
+  it('rechecks the original session just before dispatching a retry', async () => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    apiClient.interceptors.request.use(config => {
+      if (config.headers.Authorization === 'Bearer rotated') {
+        localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+        localStorage.setItem('auth_token', 'second')
+      }
+      return config
+    })
+    const adapter = vi.fn(async config => {
+      localStorage.setItem('auth_token', 'rotated')
+      localStorage.setItem('refresh_token', 'replacement')
+      localStorage.setItem('token_expires_at', String(Date.now() + 600000))
+      throw { config, response: { status: 401, data: {} } }
+    })
+    apiClient.defaults.adapter = adapter
+    await expect(apiClient.post('/keys', { name: 'example' })).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(adapter).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('auth_token')).toBe('second')
+  })
+
+  it('retries once after token rotation in the same session', async () => {
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    localStorage.setItem('auth_token', 'first')
+    const adapter = vi.fn(async config => {
+      if (config.headers.Authorization === 'Bearer first') {
+        localStorage.setItem('auth_token', 'rotated')
+        localStorage.setItem('refresh_token', 'replacement')
+        localStorage.setItem('token_expires_at', String(Date.now() + 600000))
+        throw { config, response: { status: 401, data: {} } }
+      }
+      return { config, status: 200, statusText: 'OK', headers: {}, data: config.headers.Authorization }
+    })
+    apiClient.defaults.adapter = adapter
+    await expect(apiClient.get('/keys')).resolves.toMatchObject({ data: 'Bearer rotated' })
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([200, 401])('ignores a superseded login response with status %i', async status => {
+    const { login } = await import('@/api/auth')
+    apiClient.defaults.adapter = async config => {
+      localStorage.setItem('auth_user', JSON.stringify({ id: 2 }))
+      localStorage.setItem('auth_token', 'replacement')
+      if (status === 401) throw { config, response: { status, data: {} } }
+      return { config, status, statusText: 'OK', headers: {}, data: { access_token: 'first', user: { id: 1 } } }
+    }
+    await expect(login({ email: 'user@example.com', password: 'test' })).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(localStorage.getItem('auth_token')).toBe('replacement')
+  })
+
   // --- 请求拦截器 ---
 
   describe('请求拦截器', () => {

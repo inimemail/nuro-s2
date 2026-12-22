@@ -449,7 +449,73 @@ func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 	if !ShouldPreFilterThinkingBlocks(mappedModel) {
 		return body
 	}
+	if claude.Claude56ModelID(mappedModel) != "" {
+		return filterClaude56History(body)
+	}
 	return filterThinkingBlocksInternal(body, false)
+}
+
+// A partially signed Claude history cannot be replayed as a valid chain.
+// Keep complete histories byte-identical, including redacted data. Only
+// re-encode the messages array when an invalid history is actually found.
+func filterClaude56History(body []byte) []byte {
+	if !bytes.Contains(body, []byte("thinking")) && !bytes.Contains(body, []byte(`\u`)) {
+		return body
+	}
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return body
+	}
+	invalid := false
+	messages.ForEach(func(_, message gjson.Result) bool {
+		content := message.Get("content")
+		if !content.IsArray() {
+			return true
+		}
+		content.ForEach(func(_, block gjson.Result) bool {
+			switch block.Get("type").String() {
+			case "thinking":
+				sig := block.Get("signature")
+				invalid = message.Get("role").String() != "assistant" || sig.Type != gjson.String || strings.TrimSpace(sig.Str) == "" || sig.Str == antigravity.DummyThoughtSignature
+			case "redacted_thinking":
+				data := block.Get("data")
+				invalid = message.Get("role").String() != "assistant" || data.Type != gjson.String || strings.TrimSpace(data.Str) == ""
+			case "":
+				invalid = block.Get("thinking").Exists()
+			}
+			return !invalid
+		})
+		return !invalid
+	})
+	if !invalid {
+		return body
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal([]byte(messages.Raw), &items) != nil {
+		return body
+	}
+	for _, item := range items {
+		var content []json.RawMessage
+		if json.Unmarshal(item["content"], &content) != nil {
+			continue
+		}
+		kept := content[:0]
+		for _, block := range content {
+			typ := gjson.GetBytes(block, "type").String()
+			if typ == "thinking" || typ == "redacted_thinking" || (typ == "" && gjson.GetBytes(block, "thinking").Exists()) {
+				continue
+			}
+			kept = append(kept, block)
+		}
+		if len(kept) != len(content) {
+			item["content"], _ = json.Marshal(kept)
+		}
+	}
+	next, err := sjson.SetBytes(body, "messages", items)
+	if err != nil {
+		return body
+	}
+	return next
 }
 
 // FilterThinkingBlocksForRetry strips thinking-related constructs for retry scenarios.

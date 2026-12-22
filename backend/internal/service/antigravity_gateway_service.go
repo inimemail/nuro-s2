@@ -197,9 +197,9 @@ type antigravityRetryLoopResult struct {
 
 // resolveAntigravityForwardBaseURL 解析转发用 base URL。
 //
-// 默认使用生产端点，与 OAuth 登录/测试连接保持一致。daily/sandbox 仅供联调，
-// 需要显式设置 GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL=daily 或 sandbox。
-func resolveAntigravityForwardBaseURL() string {
+// Automatic routing uses the public daily origin. Explicit legacy daily/sandbox
+// settings retain their configured endpoint and never change OAuth login URLs.
+func resolveAntigravityForwardBaseURL(account *Account) string {
 	baseURLs := antigravity.BaseURLs
 	if len(baseURLs) == 0 {
 		return ""
@@ -207,6 +207,12 @@ func resolveAntigravityForwardBaseURL() string {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv(antigravityForwardBaseURLEnv)))
 	if (mode == "daily" || mode == "sandbox") && len(baseURLs) > 1 {
 		return baseURLs[1]
+	}
+	if mode == "" && account != nil {
+		plan := strings.TrimSpace(account.GetCredential("plan_type"))
+		if strings.EqualFold(plan, "free") || strings.EqualFold(plan, "free-tier") || antigravity.IsPaidPlanType(plan) {
+			return "https://daily-cloudcode-pa.googleapis.com"
+		}
 	}
 	return baseURLs[0]
 }
@@ -721,7 +727,7 @@ func (s *AntigravityGatewayService) antigravityRetryLoop(p antigravityRetryLoopP
 		}
 	}
 
-	baseURL := resolveAntigravityForwardBaseURL()
+	baseURL := resolveAntigravityForwardBaseURL(p.account)
 	if baseURL == "" {
 		return nil, errors.New("no antigravity forward base url configured")
 	}
@@ -5072,7 +5078,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 				usage = &ClaudeUsage{}
 			}
 			return &ForwardResult{
-				Model: originalModel, Stream: true, Duration: time.Since(startTime),
+				Model: originalModel, UpstreamModel: originalModel, Stream: true, Duration: time.Since(startTime),
 				FirstTokenMs: firstTokenMs, ClientDisconnect: clientDisconnect, Usage: *usage,
 			}, errors.New(safeUpstreamErrorMessage)
 		}
@@ -5104,7 +5110,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=success duration_ms=%d", prefix, duration.Milliseconds())
 
 	return &ForwardResult{
-		Model:            originalModel,
+		Model: originalModel, UpstreamModel: originalModel,
 		Stream:           claudeReq.Stream,
 		Duration:         duration,
 		FirstTokenMs:     firstTokenMs,

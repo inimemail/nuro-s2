@@ -28,6 +28,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 		byID[members[i].ID] = &members[i]
 	}
 	var bodies [][]byte
+	var routes []Account
 	var first *Account
 	var firstUpstreamETag string
 	var lastErr error
@@ -48,6 +49,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 			continue
 		}
 		bodies = append(bodies, manifest.Body)
+		routes = append(routes, *account)
 		if first == nil {
 			copy := *account
 			first = &copy
@@ -60,7 +62,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 		}
 		return nil, nil, ErrNoPinnedCodexModelsAccounts
 	}
-	merged, err := mergePinnedCodexManifestBodies(bodies)
+	merged, err := mergePinnedCodexManifestBodies(bodies, routes...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -71,7 +73,7 @@ func (s *OpenAIGatewayService) FetchPinnedCodexModelsManifest(ctx context.Contex
 	return &CodexModelsManifest{Body: merged, ETag: codexModelsManifestBodyETag(merged), upstreamETag: firstUpstreamETag}, first, nil
 }
 
-func mergePinnedCodexManifestBodies(bodies [][]byte) ([]byte, error) {
+func mergePinnedCodexManifestBodies(bodies [][]byte, routes ...Account) ([]byte, error) {
 	var base map[string]json.RawMessage
 	if err := json.Unmarshal(bodies[0], &base); err != nil {
 		return nil, err
@@ -102,6 +104,16 @@ func mergePinnedCodexManifestBodies(bodies [][]byte) ([]byte, error) {
 				intersected, err := intersectCodexManifestCapabilities(merged[index], model)
 				if err != nil {
 					return nil, err
+				}
+				for i := range routes {
+					route := &routes[i]
+					// Unfiltered passthrough already exposed this upstream slug
+					// independently of the account's saved model mapping.
+					unfiltered := route.IsOpenAIPassthroughEnabled() && !route.IsOpenAIPassthroughModelFilterEnabled()
+					if target, _ := miniMaxImageRoute(route, key); target && (unfiltered || route.IsModelSupported(key)) {
+						intersected = intersectMiniMaxImages(intersected, model)
+						break
+					}
 				}
 				merged[index] = intersected
 				continue

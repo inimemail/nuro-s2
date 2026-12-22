@@ -26,7 +26,7 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 	if binary == "" {
 		t.Skip("set NURO_EDGE_TEST_BINARY to run the Rust/Go transport integration")
 	}
-	for _, scenario := range []string{"completed_tcp_close", "completed_idle", "active_tcp_close", "heartbeat_stall", "reasoning_progress", "protection_off", "client_cancel", "experience", "conflicting_followup"} {
+	for _, scenario := range []string{"completed_tcp_close", "completed_idle", "active_tcp_close", "heartbeat_stall", "reasoning_progress", "protection_off", "client_cancel", "experience", "conflicting_followup", "tool_followup"} {
 		t.Run(scenario, func(t *testing.T) {
 			upstreamClosed := make(chan struct{})
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +38,11 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 				defer conn.Close() // Intentionally close TCP without a WS Close frame.
 				defer close(upstreamClosed)
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-				if _, _, err := conn.ReadMessage(); err != nil {
+				kind, first, err := conn.ReadMessage()
+				if scenario == "tool_followup" && (kind != websocket.TextMessage || bytes.Contains(first, []byte("none")) || !bytes.Contains(first, []byte("max_tool_calls"))) {
+					t.Error("first frame did not use the Go plan")
+				}
+				if err != nil {
 					t.Errorf("first request: %v", err)
 					return
 				}
@@ -70,6 +74,15 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 					send(`{"type":"response.output_text.delta","delta":"world"}`)
 				}
 				send(`{"type":"response.completed","response":{"id":"resp-health","status":"completed","usage":{"input_tokens":7,"output_tokens":3}}}`)
+				if scenario == "tool_followup" {
+					kind, second, err := conn.ReadMessage()
+					if err != nil || kind != websocket.BinaryMessage || !bytes.Contains(second, []byte("none")) || !bytes.Contains(second, []byte("max_tool_calls")) {
+						t.Errorf("unexpected native follow-up: type=%d err=%v", kind, err)
+						return
+					}
+					send(`{"type":"response.created","response":{"id":"resp-next"}}`)
+					send(`{"type":"response.completed","response":{"id":"resp-next","status":"completed","usage":{"input_tokens":2,"output_tokens":1}}}`)
+				}
 				if scenario == "completed_idle" {
 					time.Sleep(450 * time.Millisecond) // Idle sessions must have no generation watchdog.
 				}
@@ -91,13 +104,17 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 						t.Errorf("prepare: %v", err)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{
+					plan := map[string]any{
 						"action": "relay", "edge_request_id": req.EdgeRequestID, "lease_id": "lease-health", "account_id": 1,
 						"transport": "ws_v2", "response_dialect": "responses", "upstream_url": "ws" + strings.TrimPrefix(upstream.URL, "http"),
 						"edge_protection_enabled": scenario != "protection_off", "edge_body_idle_timeout_ms": 200,
 						"turn_health_enabled": scenario == "experience",
 						"stream_experience":   map[string]any{"model": "gpt-test", "request": map[string]any{"effort": "unspecified", "input_bucket": 0, "service_tier": "unspecified"}},
-					})
+					}
+					if scenario == "tool_followup" {
+						plan["body_raw_base64"] = service.EncodeOpenAIEdgeRawBody([]byte(`{"type":"response.create","model":"gpt-test","tools":[],"max_tool_calls":2,"input":"hi"}`))
+					}
+					_ = json.NewEncoder(w).Encode(plan)
 				case "/internal/edge/openai/complete":
 					var req service.OpenAIEdgeCompleteRequest
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -167,6 +184,9 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 					}
 					continue
 				}
+				if scenario == "tool_followup" && bytes.Contains(payload, []byte(`"response.completed"`)) && bytes.Contains(payload, []byte("resp-health")) {
+					require.NoError(t, conn.WriteMessage(websocket.BinaryMessage, []byte(`{"type":"response.create","model":"gpt-test","tools":[{"type":"none"}],"max_tool_calls":2,"input":"next"}`)))
+				}
 				if err != nil || scenario == "client_cancel" {
 					break
 				}
@@ -196,6 +216,10 @@ func TestEdgeWSRealRustHealthSettlement(t *testing.T) {
 					case <-time.After(5 * time.Second):
 						t.Fatal("missing independent billing completion")
 					}
+				case "tool_followup":
+					require.True(t, req.Success)
+					require.Equal(t, 9, req.Usage.InputTokens)
+					require.Equal(t, 4, req.Usage.OutputTokens)
 				case "active_tcp_close":
 					require.False(t, req.Success)
 					require.Equal(t, "upstream_disconnect", req.FailureClass)

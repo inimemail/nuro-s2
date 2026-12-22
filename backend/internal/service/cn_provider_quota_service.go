@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,17 +55,18 @@ type CNQuotaTier struct {
 
 // CNProviderQuotaProbeResult 是 Coding Plan 额度探测的返回结构（管理端 + UI 消费）。
 type CNProviderQuotaProbeResult struct {
-	Balance         *CNProviderBalanceResult `json:"balance,omitempty"`
-	Provider        string                   `json:"provider"`
-	Source          string                   `json:"source"`
-	Success         bool                     `json:"success"`
-	CredentialValid bool                     `json:"credential_valid"` // false = 401/403 鉴权失败
-	Tiers           []CNQuotaTier            `json:"tiers,omitempty"`
-	PlanLevel       string                   `json:"plan_level,omitempty"` // 智谱套餐等级
-	StatusCode      int                      `json:"status_code,omitempty"`
-	FetchedAt       int64                    `json:"fetched_at"`
-	Persisted       bool                     `json:"persisted"`
-	Error           string                   `json:"error,omitempty"`
+	UnlimitedWindows []string                 `json:"unlimited_windows,omitempty"`
+	Balance          *CNProviderBalanceResult `json:"balance,omitempty"`
+	Provider         string                   `json:"provider"`
+	Source           string                   `json:"source"`
+	Success          bool                     `json:"success"`
+	CredentialValid  bool                     `json:"credential_valid"` // false = 401/403 鉴权失败
+	Tiers            []CNQuotaTier            `json:"tiers,omitempty"`
+	PlanLevel        string                   `json:"plan_level,omitempty"` // 智谱套餐等级
+	StatusCode       int                      `json:"status_code,omitempty"`
+	FetchedAt        int64                    `json:"fetched_at"`
+	Persisted        bool                     `json:"persisted"`
+	Error            string                   `json:"error,omitempty"`
 }
 
 // CNProviderQuotaService 探测国产 Coding Plan 的滚动窗口用量。
@@ -188,7 +190,13 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 			targetURL += "?type=2"
 		}
 	case PlatformMiniMax:
+		if account.IsAnthropicProtocol() {
+			baseURL = account.GetCNProtocolBaseURL(APIProtocolAnthropic)
+		}
 		targetURL = miniMaxQuotaURL(baseURL)
+		if targetURL == "" {
+			return nil, infraerrors.BadRequest("CN_QUOTA_INVALID_ORIGIN", "Quota queries require an official HTTPS endpoint")
+		}
 		authHeader = "Bearer " + apiKey
 	}
 
@@ -224,10 +232,19 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, maxInt(account.Concurrency, 1))
 	if err != nil {
+		if provider == PlatformMiniMax {
+			return nil, infraerrors.New(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "Quota request failed")
+		}
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes+1))
+	if provider == PlatformMiniMax && (readErr != nil || len(bodyBytes) > cnQuotaMaxBodyBytes) {
+		return nil, infraerrors.New(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "Invalid quota response")
+	}
+	if len(bodyBytes) > cnQuotaMaxBodyBytes {
+		bodyBytes = bodyBytes[:cnQuotaMaxBodyBytes]
+	}
 
 	now := time.Now().UTC()
 	result := &CNProviderQuotaProbeResult{
@@ -243,6 +260,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return result, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if provider == PlatformMiniMax {
+			result.Error = fmt.Sprintf("Quota service error (HTTP %d)", resp.StatusCode)
+			return result, nil
+		}
 		result.Error = fmt.Sprintf("API error (HTTP %d): %s", resp.StatusCode, truncate(strings.TrimSpace(string(bodyBytes)), 240))
 		return result, nil
 	}
@@ -253,12 +274,8 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return result, nil
 	}
 	if provider == PlatformMiniMax {
-		if statusCode := gjson.GetBytes(bodyBytes, "base_resp.status_code"); statusCode.Exists() && statusCode.Int() != 0 {
-			message := strings.TrimSpace(gjson.GetBytes(bodyBytes, "base_resp.status_msg").String())
-			if message == "" {
-				message = "unknown minimax quota error"
-			}
-			result.Error = "API error: " + message
+		if statusCode := gjson.GetBytes(bodyBytes, "base_resp.status_code"); statusCode.Exists() && statusCode.String() != "0" {
+			result.Error = "Quota service returned an error"
 			return result, nil
 		}
 	}
@@ -286,10 +303,15 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		tiers = parseZhipuTokenTiers(gjson.GetBytes(bodyBytes, "data"))
 		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "data.level").String())
 	case PlatformMiniMax:
-		tiers = parseMiniMaxUsageTiers(bodyBytes)
+		var valid bool
+		tiers, result.UnlimitedWindows, valid = parseMiniMaxWindows(bodyBytes)
+		if !valid {
+			result.Error = "Invalid quota response"
+			return result, nil
+		}
 		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "current_subscribe_title").String())
 	}
-	if len(tiers) == 0 {
+	if len(tiers) == 0 && len(result.UnlimitedWindows) == 0 {
 		result.Error = "Invalid quota response: no valid quota windows"
 		return result, nil
 	}
@@ -299,6 +321,20 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
 	clearAbsentCNQuotaWindows(provider, tiers, updates)
+	if provider == PlatformMiniMax {
+		for _, w := range result.UnlimitedWindows {
+			updates["minimax_"+w+"_unlimited"] = true
+			updates["minimax_"+w+"_used_percent"] = nil
+			updates["minimax_"+w+"_reset_at"] = nil
+		}
+		for _, tier := range tiers {
+			updates["minimax_"+tier.Window+"_unlimited"] = nil
+			if tier.ResetAt == "" {
+				updates["minimax_"+tier.Window+"_reset_at"] = nil
+			}
+		}
+	}
+
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
 		slog.Warn("cn_quota_persist_failed", "account_id", account.ID, "provider", provider, "error", err)
 	} else {
@@ -373,43 +409,106 @@ func kimiQuotaURL(baseURL string) string {
 	return base + "/v1/usages"
 }
 
-// miniMaxQuotaURL derives the Coding Plan endpoint from the data-plane host.
-// MiniMax has CN and international domains with an otherwise identical path.
+// Quota queries must use the configured official origin, not a URL substring.
 func miniMaxQuotaURL(baseURL string) string {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if strings.Contains(strings.ToLower(base), "api.minimax.io") {
-		return "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.User != nil || u.Scheme != "https" {
+		return ""
 	}
-	return "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+	switch strings.ToLower(u.Host) {
+	case "api.minimax.cn", "api.minimax.cn:443":
+		return "https://api.minimax.cn/backend/account/token_plan/remains_percent"
+	case "api.minimax.io", "api.minimax.io:443":
+		return "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+	case "api.minimaxi.com", "api.minimaxi.com:443", "api.minimax.com", "api.minimax.com:443":
+		return "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+	}
+	return ""
 }
 
-// parseMiniMaxUsageTiers parses only the general plan bucket. MiniMax returns
-// remaining percentages, unlike Kimi/Zhipu's used values.
 func parseMiniMaxUsageTiers(body []byte) []CNQuotaTier {
+	tiers, _, _ := parseMiniMaxWindows(body)
+	return tiers
+}
+
+func parseMiniMaxWindows(body []byte) ([]CNQuotaTier, []string, bool) {
 	var tiers []CNQuotaTier
+	var unlimited []string
 	var general gjson.Result
 	models := gjson.GetBytes(body, "model_remains")
-	if models.IsArray() {
-		models.ForEach(func(_, item gjson.Result) bool {
-			if strings.EqualFold(strings.TrimSpace(item.Get("model_name").String()), "general") {
-				general = item
-				return false
-			}
-			return true
-		})
+	if !models.IsArray() {
+		return nil, nil, false
 	}
-	if !general.Exists() {
-		return tiers
-	}
-	if remaining, ok := cnParseF64(general.Get("current_interval_remaining_percent").Value()); ok {
-		tiers = append(tiers, CNQuotaTier{Window: "5h", UsedPercent: maxFloat64(0, 100-remaining), ResetAt: cnNormalizeResetTime(general.Get("current_interval_reset_time").Value())})
-	}
-	if general.Get("current_weekly_status").Int() == 1 {
-		if remaining, ok := cnParseF64(general.Get("current_weekly_remaining_percent").Value()); ok {
-			tiers = append(tiers, CNQuotaTier{Window: "weekly", UsedPercent: maxFloat64(0, 100-remaining), ResetAt: cnNormalizeResetTime(general.Get("current_weekly_reset_time").Value())})
+	models.ForEach(func(_, m gjson.Result) bool {
+		if strings.EqualFold(strings.TrimSpace(m.Get("model_name").String()), "general") {
+			general = m
+			return false
 		}
+		return true
+	})
+	if !general.Exists() {
+		return nil, nil, false
 	}
-	return tiers
+	for _, w := range []struct{ name, prefix, end string }{{"5h", "current_interval", "end_time"}, {"weekly", "current_weekly", "weekly_end_time"}} {
+		status := general.Get(w.prefix + "_status")
+		if status.Exists() && status.String() == "" {
+			return nil, nil, false
+		}
+		switch status.String() {
+		case "3":
+			unlimited = append(unlimited, w.name)
+			continue
+		case "1", "2":
+		case "", "0":
+			if w.name == "weekly" {
+				continue
+			}
+		default:
+			return nil, nil, false
+		}
+		used := 100.0
+		if status.String() != "2" {
+			raw := general.Get(w.prefix + "_used_percent")
+			remaining := !raw.Exists()
+			if remaining {
+				raw = general.Get(w.prefix + "_remaining_percent")
+			}
+			if !raw.Exists() && !status.Exists() {
+				continue
+			}
+			number := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw.String()), "%"))
+			if strings.ContainsAny(number, "xX_") {
+				return nil, nil, false
+			}
+			value, err := strconv.ParseFloat(number, 64)
+			if err != nil || math.IsNaN(value) || value < 0 || value > 100 {
+				return nil, nil, false
+			}
+			used = value
+			if remaining {
+				used = 100 - value
+			}
+		}
+		reset := miniMaxResetTime(general.Get(w.end))
+		if reset == "" {
+			reset = miniMaxResetTime(general.Get(w.prefix + "_reset_time"))
+		}
+		tiers = append(tiers, CNQuotaTier{Window: w.name, UsedPercent: used, ResetAt: reset})
+	}
+	return tiers, unlimited, true
+}
+
+func miniMaxResetTime(end gjson.Result) string {
+	var reset string
+	if n, err := strconv.ParseInt(strings.TrimSpace(end.String()), 10, 64); err == nil {
+		reset = cnMillisToRFC3339(n)
+	} else {
+		reset = cnNormalizeResetTime(end.Value())
+	}
+	if _, err := time.Parse(time.RFC3339, reset); err != nil {
+		return ""
+	}
+	return reset
 }
 
 func maxFloat64(a, b float64) float64 {

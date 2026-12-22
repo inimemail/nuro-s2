@@ -44,10 +44,31 @@ func IsHaiku55(model string) bool {
 	return normalize55Model(model) == "claude-haiku-5-5"
 }
 
-// IsAdaptiveThinkingModel identifies Claude 5.5 models that require the
+// Claude56ModelID canonicalizes only the published Opus/Sonnet IDs.
+func Claude56ModelID(model string) string {
+	if !strings.Contains(model, "5-6") && !strings.Contains(model, "5.6") {
+		return ""
+	}
+	id := strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
+	for _, p := range []string{"jp.", "au.", "us-gov."} {
+		id = strings.TrimPrefix(id, p)
+	}
+	switch normalize55Model(id) {
+	case "claude-opus-5-6", "claude-opus-5.6":
+		return "claude-opus-5-6"
+	case "claude-sonnet-5-6", "claude-sonnet-5.6":
+		return "claude-sonnet-5-6"
+	}
+	return ""
+}
+
+// IsAdaptiveThinkingModel identifies Claude models that require the
 // adaptive-thinking request and Responses conversion rules.
 func IsAdaptiveThinkingModel(model string) bool {
-	return IsOpus55(model) || IsSonnet55(model) || IsHaiku55(model) || IsClaude52(model)
+	return Claude56ModelID(model) != "" || IsOpus55(model) || IsSonnet55(model) || IsHaiku55(model) || IsClaude52(model)
 }
 
 func IsFable52(model string) bool  { return normalize52Model(model) == "claude-fable-5-2" }

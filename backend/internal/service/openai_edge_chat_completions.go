@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type OpenAIEdgePreparedChatCompletions struct {
@@ -293,6 +294,7 @@ func (s *OpenAIGatewayService) BuildRawResponsesEdgePlan(
 		upstreamBody = normalized
 	}
 	if account.IsOpenAIResponsesPassthroughCompatEnabled() {
+		upstreamBody = filterResponsesTools(upstreamBody)
 		upstreamBody, _, err = normalizeOpenAIResponsesStringInputBody(upstreamBody)
 		if err != nil {
 			return nil, err
@@ -494,6 +496,13 @@ func (s *OpenAIGatewayService) BuildChatGPTOAuthResponsesEdgePlan(
 	if err != nil {
 		return nil, err
 	}
+	// The plan mutates this map. A fallback must parse the original request.
+	releaseOpenAIParsedRequestBody(c)
+	strict := account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIResponsesPassthroughCompatEnabled()
+	if !strict {
+		body = filterResponsesTools(body)
+		reqBody = accountResponsesMap(reqBody)
+	}
 	reqModel := originalModel
 	if model, ok := reqBody["model"].(string); ok && strings.TrimSpace(model) != "" {
 		reqModel = strings.TrimSpace(model)
@@ -544,7 +553,7 @@ func (s *OpenAIGatewayService) BuildChatGPTOAuthResponsesEdgePlan(
 		}
 	}
 
-	codexResult := applyCodexOAuthTransform(reqBody, isCodexCLI, false)
+	codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{IsCodexCLI: isCodexCLI, StrictPassthrough: strict})
 	if codexResult.Modified {
 		bodyModified = true
 	}
@@ -894,6 +903,16 @@ func (s *OpenAIGatewayService) BuildResponsesWSEdgePlan(
 		return nil, blocked
 	}
 	firstMessage = updatedFirst
+	if account.IsOpenAIResponsesPassthroughCompatEnabled() && gjson.GetBytes(firstMessage, "type").String() == "response.create" {
+		firstMessage = filterResponsesTools(firstMessage)
+		if account.IsOpenAIOAuth() && gjson.GetBytes(firstMessage, "max_tool_calls").Exists() {
+			firstMessage, err = sjson.DeleteBytes(firstMessage, "max_tool_calls")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if account.IsOpenAIUpstreamStrongIsolationEnabled() {
 		isolatedFirst, isolated, err := applyOpenAIUpstreamStrongIsolationWSBody(firstMessage, true)
 		if err != nil {

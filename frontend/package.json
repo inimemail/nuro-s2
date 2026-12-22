@@ -1,7 +1,7 @@
 {
   "name": "sub2api-frontend",
   "private": true,
-  "version": "0.2.31-nuro.1",
+  "version": "0.2.32-nuro.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -60,6 +60,7 @@
   },
   "pnpm": {
     "overrides": {
+      "parse5@<8.1.1": ">=8.1.1",
       "js-cookie": "3.0.7",
       "form-data@<4.0.6": ">=4.0.6",
       "postcss@<8.5.18": ">=8.5.18 <9",

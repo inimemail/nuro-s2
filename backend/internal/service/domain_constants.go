@@ -138,7 +138,7 @@ func DefaultCNModelIDs(platform string) []string {
 	case PlatformDeepSeek:
 		models = []string{"deepseek-chat", "deepseek-reasoner"}
 	case PlatformMiniMax:
-		models = []string{"MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.1"}
+		models = []string{"MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3", "MiniMax-M2.5", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2.1"}
 	case PlatformOpenCodeGo:
 		models = []string{
 			"grok-4.6", "gpt-5.6-luna", "glm-5.3-flash", "glm-5.3", "glm-5.2", "glm-5.1",

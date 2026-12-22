@@ -23,11 +23,12 @@ type Response struct {
 
 // PaginatedData 分页数据格式（匹配前端期望）
 type PaginatedData struct {
-	Items    any   `json:"items"`
-	Total    int64 `json:"total"`
-	Page     int   `json:"page"`
-	PageSize int   `json:"page_size"`
-	Pages    int   `json:"pages"`
+	TotalIsLowerBound bool  `json:"total_is_lower_bound,omitempty"`
+	Items             any   `json:"items"`
+	Total             int64 `json:"total"`
+	Page              int   `json:"page"`
+	PageSize          int   `json:"page_size"`
+	Pages             int   `json:"pages"`
 }
 
 // Success 返回成功响应
@@ -139,10 +140,11 @@ func Paginated(c *gin.Context, items any, total int64, page, pageSize int) {
 
 // PaginationResult 分页结果（与pagination.PaginationResult兼容）
 type PaginationResult struct {
-	Total    int64
-	Page     int
-	PageSize int
-	Pages    int
+	TotalIsLowerBound bool `json:"total_is_lower_bound,omitempty"`
+	Total             int64
+	Page              int
+	PageSize          int
+	Pages             int
 }
 
 // PaginatedWithResult 使用PaginationResult返回分页数据
@@ -159,11 +161,12 @@ func PaginatedWithResult(c *gin.Context, items any, pagination *PaginationResult
 	}
 
 	Success(c, PaginatedData{
-		Items:    items,
-		Total:    pagination.Total,
-		Page:     pagination.Page,
-		PageSize: pagination.PageSize,
-		Pages:    pagination.Pages,
+		Items:             items,
+		Total:             pagination.Total,
+		TotalIsLowerBound: pagination.TotalIsLowerBound,
+		Page:              pagination.Page,
+		PageSize:          pagination.PageSize,
+		Pages:             pagination.Pages,
 	})
 }
 

@@ -687,6 +687,10 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 		"max_tokens":  256,
 		"temperature": 1,
 	}
+	if claude.Claude56ModelID(testModelID) != "" {
+		delete(bedrockPayload, "temperature")
+		bedrockPayload["thinking"] = map[string]string{"type": "adaptive"}
+	}
 	bedrockBody, _ := json.Marshal(bedrockPayload)
 
 	// Use non-streaming endpoint (response is standard Claude JSON)
@@ -1725,15 +1729,42 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 // processOpenAIChatCompletionsStream processes SSE chunks from the
 // OpenAI-compatible Chat Completions API.
 func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, body io.Reader) error {
+	return s.processChatProbe(c, body, true)
+}
+
+// Some compatible providers put the error type only in the SSE event field.
+func failedTextProbeEvent(line string) bool {
+	event, ok := strings.CutPrefix(line, "event:")
+	if !ok {
+		return false
+	}
+	switch strings.TrimSpace(event) {
+	case "error", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		return true
+	}
+	return false
+}
+
+func (s *AccountTestService) processChatProbe(c *gin.Context, body io.Reader, requireText bool) error {
+	seenText := false
 	reader := bufio.NewReader(body)
 	seenJSON := false
 	seenFinish := false
 
 	for {
+		if requireText && c.Request != nil && c.Request.Context().Err() != nil {
+			return s.sendErrorAndEnd(c, "Account test cancelled or timed out")
+		}
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if requireText && c.Request != nil && c.Request.Context().Err() != nil {
+			return s.sendErrorAndEnd(c, "Account test cancelled or timed out")
+		}
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenFinish {
+					if requireText && !seenText {
+						return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
+					}
 					s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
 					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 					return nil
@@ -1747,12 +1778,18 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 		}
 
 		line = strings.TrimSpace(line)
+		if requireText && failedTextProbeEvent(line) {
+			return s.sendErrorAndEnd(c, "Chat Completions stream returned an error")
+		}
 		if line == "" || !sseDataPrefix.MatchString(line) {
 			continue
 		}
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
+			if requireText && !seenText {
+				return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
+			}
 			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
@@ -1760,16 +1797,25 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if requireText {
+				return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected SSE JSON data")
+			}
 			return s.sendErrorAndEnd(c, "Invalid Chat Completions response from /v1/chat/completions: expected JSON data")
 		}
 		seenJSON = true
 
+		if requireText && (data == nil || data["type"] == "error") {
+			return s.sendErrorAndEnd(c, "Invalid or failed Chat Completions stream")
+		}
 		if errData, ok := data["error"].(map[string]any); ok {
 			errorMsg := "Chat Completions API (/v1/chat/completions) returned an error"
 			if msg, ok := errData["message"].(string); ok && msg != "" {
 				errorMsg = msg
 			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) error: %s", errorMsg))
+		}
+		if requireText && data["error"] != nil {
+			return s.sendErrorAndEnd(c, "Chat Completions stream returned an error")
 		}
 
 		choices, ok := data["choices"].([]any)
@@ -1783,16 +1829,25 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			}
 			if delta, ok := choice["delta"].(map[string]any); ok {
 				if text, ok := delta["content"].(string); ok && text != "" {
+					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
-			if message, ok := choice["message"].(map[string]any); ok {
+			if message, ok := choice["message"].(map[string]any); ok && (!requireText || !seenText) {
 				if text, ok := message["content"].(string); ok && text != "" {
+					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
-			if finishReason, ok := choice["finish_reason"].(string); ok && finishReason != "" {
-				seenFinish = true
+			if reason := choice["finish_reason"]; reason != nil {
+				finishReason, ok := reason.(string)
+				if requireText {
+					switch strings.ToLower(strings.TrimSpace(finishReason)) {
+					case "", "error", "failed", "cancelled", "canceled", "content_filter", "incomplete":
+						return s.sendErrorAndEnd(c, "Chat Completions test did not complete")
+					}
+				}
+				seenFinish = seenFinish || (ok && finishReason != "")
 			}
 		}
 	}
@@ -1800,50 +1855,108 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 // processOpenAIStream processes the SSE stream from OpenAI Responses API
 func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader) error {
+	return s.processResponsesProbe(c, body, true)
+}
+func (s *AccountTestService) processResponsesProbe(c *gin.Context, body io.Reader, requireText bool) error {
 	reader := bufio.NewReader(body)
-	seenCompleted := false
+	var seenText bool
+	var doneText, itemText strings.Builder
 
 	for {
+		if requireText && c.Request != nil && c.Request.Context().Err() != nil {
+			return s.sendErrorAndEnd(c, "Account test cancelled or timed out")
+		}
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if requireText && c.Request != nil && c.Request.Context().Err() != nil {
+			return s.sendErrorAndEnd(c, "Account test cancelled or timed out")
+		}
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
-				if seenCompleted {
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
-				}
 				return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
 		}
 
 		line = strings.TrimSpace(line)
+		if requireText && failedTextProbeEvent(line) {
+			return s.sendErrorAndEnd(c, "Responses test did not complete")
+		}
 		if line == "" || !sseDataPrefix.MatchString(line) {
 			continue
 		}
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
-			if seenCompleted {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
-			}
 			return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 		}
 
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
+			if requireText {
+				return s.sendErrorAndEnd(c, "Invalid test stream data")
+			}
 			continue
 		}
 
 		eventType, _ := data["type"].(string)
 
+		if requireText && (data == nil || (data["error"] != nil && eventType != "error" && eventType != "response.failed")) {
+			return s.sendErrorAndEnd(c, "Invalid or failed Responses stream")
+		}
 		switch eventType {
 		case "response.output_text.delta":
 			// OpenAI Responses API uses "delta" field for text content
 			if delta, ok := data["delta"].(string); ok && delta != "" {
+				seenText = seenText || strings.TrimSpace(delta) != ""
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
+		case "response.output_text.done", "response.output_item.done":
+			if requireText && !seenText {
+				text, _ := data["text"].(string)
+				dst := &doneText
+				if eventType == "response.output_item.done" {
+					dst = &itemText
+					text = probeMessageText(data["item"])
+				}
+				if dst.Len()+len(text) > 1<<20 {
+					return s.sendErrorAndEnd(c, "Test output too large")
+				}
+				dst.WriteString(text)
+			}
+		case "response.incomplete", "response.cancelled", "response.canceled":
+			if requireText {
+				return s.sendErrorAndEnd(c, "Responses test did not complete")
+			}
 		case "response.completed", "response.done":
+			if requireText {
+				resp, ok := data["response"].(map[string]any)
+				status, hasStatus := resp["status"]
+				if eventType != "response.completed" || !ok || (hasStatus && status != "completed") || resp["error"] != nil {
+					return s.sendErrorAndEnd(c, "Responses test ended before response.completed")
+				}
+				if !seenText {
+					text, _ := resp["output_text"].(string)
+					if strings.TrimSpace(text) == "" {
+						var full strings.Builder
+						items, _ := resp["output"].([]any)
+						for _, item := range items {
+							full.WriteString(probeMessageText(item))
+						}
+						text = full.String()
+					}
+					if strings.TrimSpace(text) == "" {
+						text = doneText.String()
+					}
+					if strings.TrimSpace(text) == "" {
+						text = itemText.String()
+					}
+					if strings.TrimSpace(text) == "" {
+						return s.sendErrorAndEnd(c, "Responses test finished without text output")
+					}
+					s.sendEvent(c, TestEvent{Type: "content", Text: text})
+				}
+			}
+
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		case "response.failed":
@@ -1866,6 +1979,23 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			return s.sendErrorAndEnd(c, errorMsg)
 		}
 	}
+}
+
+func probeMessageText(item any) string {
+	m, _ := item.(map[string]any)
+	if (m["type"] != nil && m["type"] != "message") || (m["role"] != nil && m["role"] != "assistant") {
+		return ""
+	}
+	var text strings.Builder
+	parts, _ := m["content"].([]any)
+	for _, v := range parts {
+		part, _ := v.(map[string]any)
+		if part["type"] == "output_text" || part["type"] == "text" {
+			s, _ := part["text"].(string)
+			text.WriteString(s)
+		}
+	}
+	return text.String()
 }
 
 // testOpenAIImageAPIKey tests OpenAI image generation using an API Key account.

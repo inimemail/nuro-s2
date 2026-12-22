@@ -2,7 +2,7 @@ import geminiCache from './en/geminiCache'
 import batchImage from './en/batchImage'
 
 export default {
-  quotaDisplay: { exactModelOnly: 'Enter an exact model name. Use model mapping for wildcards.', unknown: 'Usage unknown', refresh: 'Refresh usage', failed: 'Refresh failed · last known data', updated: 'Last updated' },
+  quotaDisplay: { unlimited: 'Unlimited', miniMaxRegion: 'For mainland M Plan, use api.minimax.cn. Choose the official domain for your plan. Saved URLs are preserved.', exactModelOnly: 'Enter an exact model name. Use model mapping for wildcards.', unknown: 'Usage unknown', refresh: 'Refresh usage', failed: 'Refresh failed · last known data', updated: 'Last updated' },
  upgradeBlacklist: {"title": "Registration email blacklist", "help": "One exact email per line, up to 20,000. Comparison ignores +tags; Gmail also ignores dots and treats googlemail.com as gmail.com. Login and delivery addresses stay unchanged. Saving rules only blocks new registrations. Existing users require a separate preview and confirmation. Administrators are excluded.", "placeholder": "name{'@'}example.com\nother{'@'}gmail.com", "preview": "Preview existing users", "saveFirst": "Save these rules before previewing.", "matches": "{count} active users on this page", "next": "Next page", "confirm": "I confirm disabling the users shown on this page. This affects login access; their balances and subscriptions are preserved.", "disable": "Disable this page of users", "empty": "No matching active users.", "failed": "Preview failed. Please try again.", "changed": "The request failed or the preview changed. Refresh before retrying.", "done": "Disabled {count} users. Changes are recorded in the audit log."},
 
   upgradeExport: { progress: 'Exporting · {count} rows', wait: 'Rate limited. Retrying in {seconds}s…', boundary: 'Exporting the selected range. New records are excluded; records removed during export may be absent.', tooLarge: 'This export is too large for the browser. Select a shorter date range and export in parts.' },
@@ -1632,6 +1632,8 @@ export default {
     of: 'of',
     results: 'results',
     page: 'Page',
+    ofAtLeast: 'of at least',
+    pageOfAtLeast: 'Page {page} of at least {total}',
     pageOf: 'Page {page} of {total}',
     previous: 'Previous',
     next: 'Next',
@@ -8016,7 +8018,7 @@ export default {
         errorCodesHint: 'Separate multiple codes with commas',
         keywords: 'Keywords',
         keywordsPlaceholder: 'One keyword per line\ncontext limit\nmodel not supported',
-        keywordsHint: 'One keyword per line, case-insensitive',
+        keywordsHint: 'One keyword per line, case-insensitive Use composite_no_available_accounts on its own line for local Composite pool exhaustion. Rules with this keyword never match upstream errors.',
         matchMode: 'Match Mode',
         platforms: 'Platforms',
         platformsHint: 'Leave empty to apply to all platforms',

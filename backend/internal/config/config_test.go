@@ -510,6 +510,15 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		t.Fatalf("Load() error: %v", err)
 	}
 
+	foundMainland := false
+	for _, host := range cfg.Security.URLAllowlist.UpstreamHosts {
+		if host == "api.minimax.cn" {
+			foundMainland = true
+		}
+	}
+	if !foundMainland {
+		t.Fatal("missing mainland MiniMax quota endpoint")
+	}
 	if cfg.Security.URLAllowlist.Enabled {
 		t.Fatalf("URLAllowlist.Enabled = true, want false")
 	}
