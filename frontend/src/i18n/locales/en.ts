@@ -6780,6 +6780,10 @@ export default {
         frontendUrl: 'Frontend URL',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: 'Used to generate password reset links in emails. Example: https://example.com',
+        frontendUrlAllowlist: 'Password reset URL allowlist',
+        frontendUrlAllowlistPlaceholder: 'https://app.example.com\nhttps://admin.example.com',
+        frontendUrlAllowlistHint: 'One base URL per line. The request Origin must match the scheme, host, and port exactly. Unmatched origins use the fixed Frontend URL above.',
+        frontendUrlAllowlistInvalid: 'Enter a valid HTTP(S) frontend base URL and allowlist without credentials, query strings, or fragments.',
         totp: 'Two-Factor Authentication (2FA)',
         totpHint: 'Allow users to use authenticator apps like Google Authenticator',
         totpKeyNotConfigured:

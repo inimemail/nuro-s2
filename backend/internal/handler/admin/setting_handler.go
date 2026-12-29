@@ -166,6 +166,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PromoCodeEnabled:                                      settings.PromoCodeEnabled,
 		PasswordResetEnabled:                                  settings.PasswordResetEnabled,
 		FrontendURL:                                           settings.FrontendURL,
+		FrontendURLAllowlist:                                  settings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                 settings.InvitationCodeEnabled,
 		TotpEnabled:                                           settings.TotpEnabled,
 		PasskeyEnabled:                                        settings.PasskeyEnabled,
@@ -505,6 +506,7 @@ type UpdateSettingsRequest struct {
 	PromoCodeEnabled                    bool                         `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                         `json:"password_reset_enabled"`
 	FrontendURL                         string                       `json:"frontend_url"`
+	FrontendURLAllowlist                *[]string                    `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled               bool                         `json:"invitation_code_enabled"`
 	TotpEnabled                         *bool                        `json:"totp_enabled"` // TOTP 双因素认证
 	PasskeyEnabled                      *bool                        `json:"passkey_enabled"`
@@ -902,6 +904,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		return
 	}
 	omitted := omittedSettingKeys(sentFields)
+	// A missing list must keep inheriting config. An explicit [] disables it.
+	if req.FrontendURLAllowlist == nil {
+		omitted[service.SettingKeyFrontendURLAllowlist] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1898,8 +1904,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                    req.PromoCodeEnabled,
 		PasswordResetEnabled:                req.PasswordResetEnabled,
 		FrontendURL:                         req.FrontendURL,
-		InvitationCodeEnabled:               req.InvitationCodeEnabled,
-		TotpEnabled:                         totpEnabled,
+		FrontendURLAllowlist: func() []string {
+			if req.FrontendURLAllowlist != nil {
+				return *req.FrontendURLAllowlist
+			}
+			return previousSettings.FrontendURLAllowlist
+		}(),
+		InvitationCodeEnabled: req.InvitationCodeEnabled,
+		TotpEnabled:           totpEnabled,
 		PasskeyEnabled: func() bool {
 			if req.PasskeyEnabled != nil {
 				return *req.PasskeyEnabled
@@ -2604,6 +2616,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PromoCodeEnabled:                                      updatedSettings.PromoCodeEnabled,
 		PasswordResetEnabled:                                  updatedSettings.PasswordResetEnabled,
 		FrontendURL:                                           updatedSettings.FrontendURL,
+		FrontendURLAllowlist:                                  updatedSettings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                 updatedSettings.InvitationCodeEnabled,
 		TotpEnabled:                                           updatedSettings.TotpEnabled,
 		PasskeyEnabled:                                        updatedSettings.PasskeyEnabled,
@@ -2940,6 +2953,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.FrontendURL != after.FrontendURL {
 		changed = append(changed, "frontend_url")
+	}
+	if !reflect.DeepEqual(before.FrontendURLAllowlist, after.FrontendURLAllowlist) {
+		changed = append(changed, "frontend_url_allowlist")
 	}
 	if before.TotpEnabled != after.TotpEnabled {
 		changed = append(changed, "totp_enabled")

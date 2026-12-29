@@ -1565,11 +1565,13 @@
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
                 <label
+                  for="reset-frontend-url"
                   class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                 >
                   {{ t("admin.settings.registration.frontendUrl") }}
                 </label>
                 <input
+                  id="reset-frontend-url"
                   v-model="form.frontend_url"
                   type="url"
                   class="input"
@@ -1579,6 +1581,20 @@
                 />
                 <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                   {{ t("admin.settings.registration.frontendUrlHint") }}
+                </p>
+                <label for="reset-frontend-allowlist" class="mb-2 mt-4 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t("admin.settings.registration.frontendUrlAllowlist") }}
+                </label>
+                <textarea
+                  id="reset-frontend-allowlist"
+                  v-model="frontendUrlAllowlistText"
+                  spellcheck="false"
+                  rows="3"
+                  class="input min-h-24 resize-y"
+                  :placeholder="t('admin.settings.registration.frontendUrlAllowlistPlaceholder')"
+                />
+                <p class="mt-1.5 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.registration.frontendUrlAllowlistHint") }}
                 </p>
               </div>
 
@@ -8715,6 +8731,8 @@ const testEmailAddress = ref("");
 const registrationEmailSuffixWhitelistTags = ref<string[]>([]);
 const savedRegistrationBlacklist = ref<string[]>([]);
 const registrationEmailSuffixWhitelistDraft = ref("");
+const frontendUrlAllowlistText = ref("");
+let savedFrontendUrl = "";
 const forwardedClientIpHeaderDraft = ref("");
 const tablePageSizeOptionsInput = ref("10, 20, 50, 100");
 const codexFingerprintRows = ref<FingerprintSignalRow[]>(
@@ -9100,6 +9118,7 @@ const form = reactive<SettingsForm>({
     description: string;
   }>,
   frontend_url: "",
+  frontend_url_allowlist: [] as string[],
   smtp_host: "",
   smtp_port: 587,
   smtp_username: "",
@@ -10321,6 +10340,10 @@ async function loadSettings() {
       normalizeRegistrationEmailSuffixDomains(
         settings.registration_email_suffix_whitelist,
       );
+    savedFrontendUrl = settings.frontend_url ?? "";
+    form.frontend_url = savedFrontendUrl;
+    form.frontend_url_allowlist = settings.frontend_url_allowlist ?? [];
+    frontendUrlAllowlistText.value = form.frontend_url_allowlist.join("\n");
     form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
       settings.forwarded_client_ip_headers,
     );
@@ -10625,8 +10648,37 @@ async function saveSettings() {
         return false;
       }
     };
-    // Optional URL fields: auto-clear invalid values so they don't cause backend 400 errors
-    if (!isValidHttpUrl(form.frontend_url)) form.frontend_url = "";
+    const submittedUrl = form.frontend_url;
+    const submittedList = frontendUrlAllowlistText.value;
+    const frontendUrl = submittedUrl.trim();
+    const entries = submittedList.split(/[\r\n]+/).map((entry) => entry.trim()).filter(Boolean);
+    const urlChanged = frontendUrl !== savedFrontendUrl;
+    const listChanged = submittedList !== form.frontend_url_allowlist.join("\n");
+    const isValidFrontendBaseUrl = (value: string): boolean => {
+      try {
+        if (!/^https?:\/\/[^/]/i.test(value) || /[\\?#\s]/.test(value)) return false;
+        const authority = value.slice(value.indexOf("//") + 2).split("/")[0];
+        if (/[@*%]|:(?:0\d*|)$/.test(authority)) return false;
+        const url = new URL(value);
+        return (
+          (url.protocol === "http:" || url.protocol === "https:") &&
+          Boolean(url.hostname) &&
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash &&
+          !/[\*%]/.test(url.hostname)
+        );
+      } catch {
+        return false;
+      }
+    };
+    if ((urlChanged && frontendUrl && !isValidFrontendBaseUrl(frontendUrl)) ||
+        (listChanged && entries.some((entry) => !isValidFrontendBaseUrl(entry)))) {
+      appStore.showError(t("admin.settings.registration.frontendUrlAllowlistInvalid"));
+      return;
+    }
+    const frontendUrlAllowlist = [...new Set(entries.map((entry) => entry.replace(/\/+$/, "")))];
     if (!isValidHttpUrl(form.doc_url)) form.doc_url = "";
     syncWeChatConnectMode();
     syncClaudeOAuthSystemPromptBlocksToForm();
@@ -10686,7 +10738,8 @@ async function saveSettings() {
       table_page_size_options: form.table_page_size_options,
       custom_menu_items: form.custom_menu_items,
       custom_endpoints: form.custom_endpoints,
-      frontend_url: form.frontend_url,
+      ...(urlChanged ? { frontend_url: frontendUrl } : {}),
+      ...(listChanged ? { frontend_url_allowlist: frontendUrlAllowlist } : {}),
       smtp_host: form.smtp_host,
       smtp_port: form.smtp_port,
       smtp_username: form.smtp_username,
@@ -10988,12 +11041,19 @@ async function saveSettings() {
 
     const submittedSecurity = { totp_enabled: form.totp_enabled, passkey_enabled: form.passkey_enabled, session_binding_enabled: form.session_binding_enabled };
     const updated = await adminAPI.settings.updateSettings(payload);
+    savedFrontendUrl = updated.frontend_url ?? frontendUrl;
+    if (form.frontend_url === submittedUrl) form.frontend_url = savedFrontendUrl;
+    form.frontend_url_allowlist = updated.frontend_url_allowlist ?? frontendUrlAllowlist;
+    if (frontendUrlAllowlistText.value === submittedList) {
+      frontendUrlAllowlistText.value = form.frontend_url_allowlist.join("\n");
+    }
     for (const key of securityKeys) {
       const saved = updated[key] ?? submittedSecurity[key];
       securityBaseline[key] = saved;
       if (form[key] === submittedSecurity[key]) form[key] = saved;
     }
     for (const [key, value] of Object.entries(updated)) {
+      if (key === "frontend_url" || key === "frontend_url_allowlist") continue;
       if (securityKeys.some((securityKey) => securityKey === key)) continue;
       if (key === "openai_fast_policy_settings") continue;
       if (value !== null && value !== undefined) {

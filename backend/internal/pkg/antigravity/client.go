@@ -3,6 +3,7 @@ package antigravity
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,25 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	if isStream {
 		apiURL += "?alt=sse"
 	}
+	requestBody := body
+	compressBody := isStream && isAllowedStreamCompressionURL(apiURL)
+	if compressBody {
+		var compressed bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+		if err != nil {
+			return nil, fmt.Errorf("create streaming request gzip writer: %w", err)
+		}
+		if _, err := writer.Write(body); err != nil {
+			_ = writer.Close()
+			return nil, fmt.Errorf("compress streaming request body: %w", err)
+		}
+		if err := writer.Close(); err != nil {
+			return nil, fmt.Errorf("finish streaming request gzip body: %w", err)
+		}
+		requestBody = compressed.Bytes()
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(requestBody))
 	if err != nil {
 		return nil, err
 	}
@@ -47,8 +65,24 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("User-Agent", GetUserAgentForContext(ctx))
+	if compressBody {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 
 	return req, nil
+}
+
+func isAllowedStreamCompressionURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "/v1internal:streamGenerateContent" || u.RawQuery != "alt=sse" || u.Fragment != "" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.sandbox.googleapis.com":
+		return u.Port() == ""
+	default:
+		return false
+	}
 }
 
 // NewAPIRequest 使用默认 URL 创建 Antigravity API 请求（v1internal 端点）

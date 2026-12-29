@@ -614,6 +614,51 @@ func TestValidateLinuxDoFrontendRedirectURL(t *testing.T) {
 	}
 }
 
+func TestAlphaSearchDefaultsAndValidation(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Gateway.AlphaSearch.MaxConcurrentPerUser != 3 || cfg.Gateway.AlphaSearch.WaitTimeoutSeconds != 15 {
+		t.Fatalf("unexpected Alpha Search defaults: %+v", cfg.Gateway.AlphaSearch)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate() default config error: %v", err)
+	}
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = -1
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "alpha_search.max_concurrent_per_user") {
+		t.Fatalf("expected max concurrency validation error, got %v", err)
+	}
+	cfg.Gateway.AlphaSearch.MaxConcurrentPerUser = 1
+	cfg.Gateway.AlphaSearch.WaitTimeoutSeconds = 0
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "alpha_search.wait_timeout_seconds") {
+		t.Fatalf("expected wait timeout validation error, got %v", err)
+	}
+}
+
+func TestNormalizeFrontendURLAllowlist(t *testing.T) {
+	got, err := NormalizeFrontendURLAllowlist([]string{" https://app.example.com/ ", "https://app.example.com"})
+	if err != nil {
+		t.Fatalf("NormalizeFrontendURLAllowlist() error: %v", err)
+	}
+	if len(got) != 1 || got[0] != "https://app.example.com" {
+		t.Fatalf("unexpected normalized allowlist: %#v", got)
+	}
+	for _, invalid := range []string{
+		"https://user:secret@app.example.com",
+		"https://app.example.com?next=evil",
+		"https://app.example.com/#",
+		"https://*.example.com",
+		"https://app.example.com:99999",
+		"javascript:alert(1)",
+	} {
+		if _, err := NormalizeFrontendURLAllowlist([]string{invalid}); err == nil {
+			t.Errorf("expected invalid frontend URL %q to be rejected", invalid)
+		}
+	}
+}
+
 func TestValidateLinuxDoAllowsDisablingPKCEForCompatibility(t *testing.T) {
 	resetViperWithJWTSecret(t)
 

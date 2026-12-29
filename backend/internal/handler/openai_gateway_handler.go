@@ -67,6 +67,7 @@ type OpenAIGatewayHandler struct {
 	promptAuditService       *securityaudit.Service
 	concurrencyHelper        *ConcurrencyHelper
 	imageLimiter             *imageConcurrencyLimiter
+	alphaSearchLimiter       *alphaSearchLimiter
 	imageTaskRepo            service.OpenAIImageTaskRepository
 	requestBodyBudget        *pkghttputil.BodyBudget
 	imageStorageSettings     *service.ImageStorageSettingService
@@ -354,6 +355,10 @@ func NewOpenAIGatewayHandler(
 	} else if cfg != nil && cfg.Server.RequestBodyMemoryBudget > 0 {
 		bodyBudget = pkghttputil.NewBodyBudget(cfg.Server.RequestBodyMemoryBudget)
 	}
+	var alphaLimiter *alphaSearchLimiter
+	if cfg != nil {
+		alphaLimiter = newAlphaSearchLimiter(cfg.Gateway.AlphaSearch)
+	}
 	h := &OpenAIGatewayHandler{
 		opsService:               opsService,
 		seedance:                 seedance,
@@ -366,6 +371,7 @@ func NewOpenAIGatewayHandler(
 		promptAuditService:       promptAuditService,
 		concurrencyHelper:        NewConcurrencyHelper(concurrencyService, SSEPingFormatComment, pingInterval, cfg),
 		imageLimiter:             &imageConcurrencyLimiter{},
+		alphaSearchLimiter:       alphaLimiter,
 		imageTaskRepo:            imageTaskRepo,
 		requestBodyBudget:        bodyBudget,
 		imageTaskWorkerStop:      make(chan struct{}),

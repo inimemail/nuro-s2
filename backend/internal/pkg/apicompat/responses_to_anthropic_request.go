@@ -327,7 +327,8 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	}
 
 	messages = mergeConsecutiveMessages(messages)
-	messages = sanitizeAnthropicMessages(messages)
+	allowInlineAudio := len(thinkingOptions) > 0 && thinkingOptions[0].InlinePDF
+	messages = sanitizeAnthropicMessages(messages, allowInlineAudio)
 	messages = normalizeAnthropicToolPairing(messages)
 	messages = mergeConsecutiveMessages(messages)
 	if len(messages) == 0 {
@@ -348,7 +349,8 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 // not legal Messages blocks. Unknown blocks are ignored; valid text/image
 // content is preserved. This is a pure conversion step and does not affect
 // scheduling, caching, or usage accounting.
-func sanitizeAnthropicMessages(messages []AnthropicMessage) []AnthropicMessage {
+func sanitizeAnthropicMessages(messages []AnthropicMessage, allowInlineAudio ...bool) []AnthropicMessage {
+	keepAudio := len(allowInlineAudio) > 0 && allowInlineAudio[0]
 	out := make([]AnthropicMessage, 0, len(messages))
 	for _, message := range messages {
 		blocks := parseContentBlocks(message.Content)
@@ -367,6 +369,10 @@ func sanitizeAnthropicMessages(messages []AnthropicMessage) []AnthropicMessage {
 				}
 			case "image":
 				if block.Source != nil && strings.TrimSpace(block.Source.MediaType) != "" && strings.TrimSpace(block.Source.Data) != "" {
+					kept = append(kept, block)
+				}
+			case "audio":
+				if keepAudio && block.Source != nil && strings.TrimSpace(block.Source.MediaType) != "" && strings.TrimSpace(block.Source.Data) != "" {
 					kept = append(kept, block)
 				}
 			case "tool_use":
@@ -593,6 +599,10 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage, inlinePDF bool)
 			if !inlinePDF {
 				continue
 			}
+			if audio, ok := responsesInlineAudioSource(p.FileData); ok && p.FileID == "" {
+				blocks = append(blocks, AnthropicContentBlock{Type: "audio", Source: audio})
+				continue
+			}
 			data, ok := strings.CutPrefix(p.FileData, "data:application/pdf;base64,")
 			if !ok || p.FileID != "" || len(data) == 0 || len(data) > 16<<20 {
 				return nil, fmt.Errorf("Gemini input_file requires an inline PDF")
@@ -609,6 +619,28 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage, inlinePDF bool)
 		return json.Marshal("")
 	}
 	return json.Marshal(blocks)
+}
+
+func responsesInlineAudioSource(fileData string) (*AnthropicImageSource, bool) {
+	const maxInlineAudioBytes = 16 << 20
+	if !strings.HasPrefix(fileData, "data:") {
+		return nil, false
+	}
+	metadata, encoded, ok := strings.Cut(strings.TrimPrefix(fileData, "data:"), ",")
+	if !ok || !strings.HasSuffix(strings.ToLower(metadata), ";base64") {
+		return nil, false
+	}
+	mimeType := strings.TrimSuffix(metadata, ";base64")
+	switch strings.ToLower(mimeType) {
+	case "audio/wav", "audio/mpeg", "audio/ogg", "audio/flac", "audio/aac", "audio/mp4":
+	default:
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(decoded) == 0 || len(decoded) > maxInlineAudioBytes {
+		return nil, false
+	}
+	return &AnthropicImageSource{Type: "base64", MediaType: mimeType, Data: encoded}, true
 }
 
 // convertResponsesAssistantToAnthropicContent converts a Responses assistant

@@ -3,6 +3,8 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -129,13 +131,22 @@ func TestAntigravityV0220AdminPromptReachesMappedUpstream(t *testing.T) {
 			require.Equal(t, "actual reply", result.Text)
 			require.Equal(t, model, result.MappedModel)
 			require.Len(t, upstream.requests, 1)
+			requestBody := upstream.lastBody
+			if upstream.requests[0].Header.Get("Content-Encoding") == "gzip" {
+				reader, err := gzip.NewReader(bytes.NewReader(requestBody))
+				require.NoError(t, err)
+				decoded, err := io.ReadAll(reader)
+				_ = reader.Close()
+				require.NoError(t, err)
+				requestBody = decoded
+			}
 			wantPrompt := prompt
 			if strings.HasPrefix(model, "claude-") {
 				// The existing Claude-to-Gemini text normalization trims edges.
 				wantPrompt = strings.TrimSpace(prompt)
 			}
-			require.Equal(t, wantPrompt, gjson.GetBytes(upstream.lastBody, "request.contents.0.parts.0.text").String())
-			require.EqualValues(t, 1024, gjson.GetBytes(upstream.lastBody, "request.generationConfig.maxOutputTokens").Int())
+			require.Equal(t, wantPrompt, gjson.GetBytes(requestBody, "request.contents.0.parts.0.text").String())
+			require.EqualValues(t, 1024, gjson.GetBytes(requestBody, "request.generationConfig.maxOutputTokens").Int())
 		})
 	}
 }

@@ -24,6 +24,9 @@ server:
   # 用于生成邮件中的外部链接（例如：重置密码链接）的前端基础地址
   # Example: "https://example.com"
   frontend_url: ""
+  # Optional exact-origin allowlist for password-reset email links.
+  # Database setting overrides this list when explicitly saved in Admin Settings.
+  frontend_url_allowlist: []
   # Maximum time to receive complete request headers. Does not limit response streams.
   # 完整读取请求头的最大时间；不限制响应流持续时间。
   read_header_timeout: 10
@@ -190,6 +193,11 @@ gateway:
   # OpenAI/Codex upstream response header timeout (seconds, 0=disabled)
   # OpenAI/Codex 等待上游响应头超时时间（秒，0=禁用本地响应头超时）
   openai_response_header_timeout: 0
+  # Alpha Search per-user admission; queueing happens before shared slots/balance.
+  # Set max_concurrent_per_user to 0 to disable. Defaults: 3 active, 15s wait.
+  alpha_search:
+    max_concurrent_per_user: 3
+    wait_timeout_seconds: 15
   # Max request body size in bytes (default: 256MB)
   # 请求体最大字节数（默认 256MB）
   max_body_size: 268435456

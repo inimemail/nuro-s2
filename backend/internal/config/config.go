@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -641,6 +642,7 @@ type ServerConfig struct {
 	Port                     int       `mapstructure:"port"`
 	Mode                     string    `mapstructure:"mode"`                      // debug/release
 	FrontendURL              string    `mapstructure:"frontend_url"`              // 前端基础 URL，用于生成邮件中的外部链接
+	FrontendURLAllowlist     []string  `mapstructure:"frontend_url_allowlist"`    // 密码重置邮件允许选择的前端基础 URL
 	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`       // 读取请求头超时（秒）
 	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`          // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
 	IdleTimeout              int       `mapstructure:"idle_timeout"`              // 空闲连接超时（秒）
@@ -1009,6 +1011,8 @@ type GatewayConfig struct {
 	// OpenAICompactModel: /responses/compact 上游使用的兜底模型。
 	// compact 端点支持模型滞后于普通 /responses 时，可用该配置降级规避上游错误。
 	OpenAICompactModel string `mapstructure:"openai_compact_model"`
+	// AlphaSearch limits bursts without holding normal user/account slots while queued.
+	AlphaSearch AlphaSearchConfig `mapstructure:"alpha_search"`
 	// Live: ChatGPT Frameless Live session limits.
 	Live GatewayLiveConfig `mapstructure:"live"`
 	// OpenAIWS: OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
@@ -1125,6 +1129,11 @@ type GatewayConfig struct {
 	// UserMessageQueue: 用户消息串行队列配置
 	// 对 role:"user" 的真实用户消息实施账号级串行化 + RPM 自适应延迟
 	UserMessageQueue UserMessageQueueConfig `mapstructure:"user_message_queue"`
+}
+
+type AlphaSearchConfig struct {
+	MaxConcurrentPerUser int `mapstructure:"max_concurrent_per_user"`
+	WaitTimeoutSeconds   int `mapstructure:"wait_timeout_seconds"`
 }
 
 // GatewaySchedulingRuntime contains the small subset of scheduling settings
@@ -2087,6 +2096,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		}
 		// 配置文件不存在时使用默认值
 	}
+	frontendURLAllowlistEnv, frontendURLAllowlistEnvConfigured := os.LookupEnv("SERVER_FRONTEND_URL_ALLOWLIST")
 
 	var cfg Config
 	if viper.GetInt("gateway.image_task_result_ttl_seconds") > 0 && !viper.InConfig("gateway.image_tasks.retention_hours") && os.Getenv("GATEWAY_IMAGE_TASKS_RETENTION_HOURS") == "" {
@@ -2102,6 +2112,10 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		cfg.Server.Mode = "debug"
 	}
 	cfg.Server.FrontendURL = strings.TrimSpace(cfg.Server.FrontendURL)
+	cfg.Server.FrontendURLAllowlist = normalizeStringSlice(cfg.Server.FrontendURLAllowlist)
+	if frontendURLAllowlistEnvConfigured {
+		cfg.Server.FrontendURLAllowlist = normalizeStringSlice(strings.Split(frontendURLAllowlistEnv, ","))
+	}
 	cfg.JWT.Secret = strings.TrimSpace(cfg.JWT.Secret)
 	cfg.LinuxDo.ClientID = strings.TrimSpace(cfg.LinuxDo.ClientID)
 	cfg.LinuxDo.ClientSecret = strings.TrimSpace(cfg.LinuxDo.ClientSecret)
@@ -2292,6 +2306,7 @@ func setDefaults() {
 	viper.SetDefault("server.port", 8080)
 	viper.SetDefault("server.mode", "release")
 	viper.SetDefault("server.frontend_url", "")
+	viper.SetDefault("server.frontend_url_allowlist", []string{})
 	viper.SetDefault("server.read_header_timeout", 10) // 10秒读取请求头
 	viper.SetDefault("server.max_header_bytes", 64*1024)
 	viper.SetDefault("server.idle_timeout", 120) // 120秒空闲超时
@@ -2708,6 +2723,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.non_stream_client_disconnect_timeout", 0)
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.4")
+	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 3)
+	viper.SetDefault("gateway.alpha_search.wait_timeout_seconds", 15)
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
 	viper.SetDefault("gateway.live.observer_workers", 128)
 	viper.SetDefault("gateway.live.proxy_connections", 512)
@@ -3068,20 +3085,22 @@ func (c *Config) Validate() error {
 	}
 
 	if strings.TrimSpace(c.Server.FrontendURL) != "" {
-		if err := ValidateAbsoluteHTTPURL(c.Server.FrontendURL); err != nil {
-			return fmt.Errorf("server.frontend_url invalid: %w", err)
-		}
-		u, err := url.Parse(strings.TrimSpace(c.Server.FrontendURL))
+		frontendURL, err := ValidateFrontendBaseURL(c.Server.FrontendURL)
 		if err != nil {
 			return fmt.Errorf("server.frontend_url invalid: %w", err)
 		}
-		if u.RawQuery != "" || u.ForceQuery {
-			return fmt.Errorf("server.frontend_url invalid: must not include query")
-		}
-		if u.User != nil {
-			return fmt.Errorf("server.frontend_url invalid: must not include userinfo")
-		}
+		c.Server.FrontendURL = frontendURL
 		warnIfInsecureURL("server.frontend_url", c.Server.FrontendURL)
+	}
+	if len(c.Server.FrontendURLAllowlist) > 0 {
+		normalized, err := NormalizeFrontendURLAllowlist(c.Server.FrontendURLAllowlist)
+		if err != nil {
+			return fmt.Errorf("server.frontend_url_allowlist invalid: %w", err)
+		}
+		c.Server.FrontendURLAllowlist = normalized
+		for _, entry := range normalized {
+			warnIfInsecureURL("server.frontend_url_allowlist", entry)
+		}
 	}
 	if c.WebAuthn.Enabled {
 		c.WebAuthn.RPDisplayName = strings.TrimSpace(c.WebAuthn.RPDisplayName)
@@ -3603,6 +3622,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.Live.ProxyConnections <= 0 {
 		c.Gateway.Live.ProxyConnections = 512
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser < 0 {
+		return fmt.Errorf("gateway.alpha_search.max_concurrent_per_user must be non-negative")
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser > 0 && c.Gateway.AlphaSearch.WaitTimeoutSeconds <= 0 {
+		return fmt.Errorf("gateway.alpha_search.wait_timeout_seconds must be positive when enabled")
+	}
+	if int64(c.Gateway.AlphaSearch.WaitTimeoutSeconds) > ((1<<63 - 1) / int64(time.Second)) {
+		return fmt.Errorf("gateway.alpha_search.wait_timeout_seconds overflows time.Duration")
 	}
 	if c.Gateway.ImageConcurrency.MaxConcurrentRequests < 0 {
 		return fmt.Errorf("gateway.image_concurrency.max_concurrent_requests must be non-negative")
@@ -4205,6 +4233,55 @@ func ValidateAbsoluteHTTPURL(raw string) error {
 		return fmt.Errorf("must not include fragment")
 	}
 	return nil
+}
+
+// ValidateFrontendBaseURL accepts an absolute HTTP(S) base URL without userinfo,
+// query, fragment, wildcard hosts, or invalid ports.
+func ValidateFrontendBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if err := ValidateAbsoluteHTTPURL(trimmed); err != nil {
+		return "", err
+	}
+	if strings.Contains(trimmed, "#") {
+		return "", fmt.Errorf("must not include fragment")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() == "" || !httpguts.ValidHostHeader(u.Host) || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(u.Host, "*%") {
+		return "", fmt.Errorf("invalid host")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", fmt.Errorf("invalid port")
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("must not include query")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("must not include userinfo")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+func NormalizeFrontendURLAllowlist(entries []string) ([]string, error) {
+	normalized := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		cleaned, err := ValidateFrontendBaseURL(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid frontend URL %q: %w", entry, err)
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		normalized = append(normalized, cleaned)
+	}
+	return normalized, nil
 }
 
 // ValidateFrontendRedirectURL 验证前端重定向 URL（可以是绝对 URL 或相对路径）

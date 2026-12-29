@@ -84,6 +84,8 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 	}
 	ccReq.Model = mappedModel
+	thinkingScope := anthropicThinkingAccountScope(account, mappedModel)
+	ccReq.ThinkingScope = thinkingScope
 	if err := validateNewModelChatReasoningTools(mappedModel, ccReq.ReasoningEffort, len(ccReq.Tools) > 0); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
@@ -94,6 +96,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
+	responsesReq.ThinkingScope = thinkingScope
 
 	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(responsesReq)
 	if err != nil {
@@ -273,9 +276,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	var result *ForwardResult
 	var handleErr error
 	if clientStream {
-		result, handleErr = s.handleCCStreamingFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime, includeUsage)
+		result, handleErr = s.handleCCStreamingFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime, includeUsage, thinkingScope)
 	} else {
-		result, handleErr = s.handleCCBufferedFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime)
+		result, handleErr = s.handleCCBufferedFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime, thinkingScope)
 	}
 	if handleErr == nil && result != nil && !result.ClientDisconnect && !result.FailedOutcome && s.rateLimitService != nil && account.IsAnthropicOAuthOrSetupToken() {
 		s.rateLimitService.samplePassiveUsageFromHeaders(ctx, account, resp.Header)
@@ -311,7 +314,12 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	mappedModel string,
 	reasoningEffort *string,
 	startTime time.Time,
+	thinkingScopes ...string,
 ) (*ForwardResult, error) {
+	thinkingScope := ""
+	if len(thinkingScopes) > 0 {
+		thinkingScope = thinkingScopes[0]
+	}
 	requestID := resp.Header.Get("x-request-id")
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -405,8 +413,8 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Chain: Anthropic → Responses → Chat Completions
-	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
-	ccResp := apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
+	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp, thinkingScope)
+	ccResp := apicompat.ResponsesToChatCompletionsWithAnthropicThinking(responsesResp, originalModel, thinkingScope)
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -444,7 +452,12 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	reasoningEffort *string,
 	startTime time.Time,
 	includeUsage bool,
+	thinkingScopes ...string,
 ) (*ForwardResult, error) {
+	thinkingScope := ""
+	if len(thinkingScopes) > 0 {
+		thinkingScope = thinkingScopes[0]
+	}
 	requestID := resp.Header.Get("x-request-id")
 
 	if s.responseHeaderFilter != nil {
@@ -459,9 +472,12 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	// Use Anthropic→Responses state machine, then convert Responses→CC
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
+	anthState.PreserveThinkingSignatures = thinkingScope != ""
+	anthState.ThinkingScope = thinkingScope
 	ccState := apicompat.NewResponsesEventToChatState()
 	ccState.Model = originalModel
 	ccState.IncludeUsage = includeUsage
+	ccState.AnthropicThinkingScope = thinkingScope
 
 	var usage ClaudeUsage
 	var firstTokenMs *int

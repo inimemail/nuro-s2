@@ -21,14 +21,15 @@ import (
 
 // Cancel rate limit configuration constants.
 const (
-	rateLimitUnitDay              = "day"
-	rateLimitUnitMinute           = "minute"
-	rateLimitUnitHour             = "hour"
-	rateLimitModeFixed            = "fixed"
-	checkPaidResultAlreadyPaid    = "already_paid"
-	checkPaidResultCancelled      = "cancelled"
-	checkPaidResultQueryFailed    = "query_failed"
-	paymentExpiryQueryRetryWindow = time.Hour
+	rateLimitUnitDay               = "day"
+	rateLimitUnitMinute            = "minute"
+	rateLimitUnitHour              = "hour"
+	rateLimitModeFixed             = "fixed"
+	checkPaidResultAlreadyPaid     = "already_paid"
+	checkPaidResultPaidUnfulfilled = "paid_unfulfilled"
+	checkPaidResultCancelled       = "cancelled"
+	checkPaidResultQueryFailed     = "query_failed"
+	paymentExpiryQueryRetryWindow  = time.Hour
 
 	pendingPaymentReconcileLimit = 20
 )
@@ -127,7 +128,7 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
 		switch s.checkPaid(ctx, o) {
-		case checkPaidResultAlreadyPaid:
+		case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled:
 			return checkPaidResultAlreadyPaid, nil
 		case checkPaidResultQueryFailed:
 			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
@@ -197,7 +198,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
-			// Still return already_paid — order was paid, fulfillment can be retried
+			// Payment was confirmed, but failed fulfillment must not count as a
+			// recovered order during reconciliation.
+			return checkPaidResultPaidUnfulfilled
 		}
 		return checkPaidResultAlreadyPaid
 	}
@@ -291,7 +294,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	// Only verify orders that are still pending or recently expired
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, o)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
 			// Reload order to get updated status
 			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if err != nil {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -146,7 +147,17 @@ type queuedHTTPUpstreamStub struct {
 func (s *queuedHTTPUpstreamStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	if req != nil && req.Body != nil {
 		body, _ := io.ReadAll(req.Body)
-		s.requestBodies = append(s.requestBodies, body)
+		capturedBody := body
+		if req.Header.Get("Content-Encoding") == "gzip" {
+			reader, err := gzip.NewReader(bytes.NewReader(body))
+			if err == nil {
+				if decoded, readErr := io.ReadAll(reader); readErr == nil {
+					capturedBody = decoded
+				}
+				_ = reader.Close()
+			}
+		}
+		s.requestBodies = append(s.requestBodies, capturedBody)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 	} else {
 		s.requestBodies = append(s.requestBodies, nil)

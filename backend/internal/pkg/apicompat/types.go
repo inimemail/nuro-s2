@@ -906,6 +906,7 @@ type ResponsesStreamEvent struct {
 
 // ChatCompletionsRequest is the request body for POST /v1/chat/completions.
 type ChatCompletionsRequest struct {
+	ThinkingScope       string             `json:"-"`
 	Model               string             `json:"model"`
 	Messages            []ChatMessage      `json:"messages"`
 	Instructions        string             `json:"instructions,omitempty"` // OpenAI Responses API compat
@@ -922,6 +923,7 @@ type ChatCompletionsRequest struct {
 	ServiceTier         string             `json:"service_tier,omitempty"`
 	Stop                json.RawMessage    `json:"stop,omitempty"` // string or []string
 	ResponseFormat      json.RawMessage    `json:"response_format,omitempty"`
+	ambiguousInputAudio bool
 
 	// Legacy function calling (deprecated but still supported)
 	Functions    []ChatFunction  `json:"functions,omitempty"`
@@ -935,25 +937,52 @@ type ChatStreamOptions struct {
 
 // ChatMessage is a single message in the Chat Completions conversation.
 type ChatMessage struct {
-	Refusal          string          `json:"refusal,omitempty"`
-	Reasoning        string          `json:"reasoning,omitempty"`
-	Role             string          `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
-	Content          json.RawMessage `json:"content,omitempty"`
-	ReasoningContent string          `json:"reasoning_content,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	ToolCalls        []ChatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	Refusal          string                `json:"refusal,omitempty"`
+	Reasoning        string                `json:"reasoning,omitempty"`
+	ReasoningDetails []ChatReasoningDetail `json:"reasoning_details,omitempty"`
+	Role             string                `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
+	Content          json.RawMessage       `json:"content,omitempty"`
+	ReasoningContent string                `json:"reasoning_content,omitempty"`
+	Name             string                `json:"name,omitempty"`
+	ToolCalls        []ChatToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID       string                `json:"tool_call_id,omitempty"`
 
 	// Legacy function calling
 	FunctionCall *ChatFunctionCall `json:"function_call,omitempty"`
 }
 
+// ChatReasoningDetail carries an opaque signed Anthropic thinking envelope
+// through Chat Completions history. The envelope is validated against the
+// current account/model scope before it can be replayed.
+type ChatReasoningDetail struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Data string `json:"data"`
+}
+
+// UnmarshalJSON tolerates other providers' reasoning detail shapes. Only the
+// exact project type with string fields can pass the later scope validation.
+func (d *ChatReasoningDetail) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		*d = ChatReasoningDetail{}
+		return nil
+	}
+	var decoded ChatReasoningDetail
+	_ = json.Unmarshal(fields["type"], &decoded.Type)
+	_ = json.Unmarshal(fields["id"], &decoded.ID)
+	_ = json.Unmarshal(fields["data"], &decoded.Data)
+	*d = decoded
+	return nil
+}
+
 // ChatContentPart is a typed content part in a multi-modal message.
 type ChatContentPart struct {
-	Type     string        `json:"type"` // "text" | "image_url" | "file"
-	Text     string        `json:"text,omitempty"`
-	ImageURL *ChatImageURL `json:"image_url,omitempty"`
-	File     *ChatFile     `json:"file,omitempty"`
+	Type       string          `json:"type"` // "text" | "image_url" | "file"
+	Text       string          `json:"text,omitempty"`
+	ImageURL   *ChatImageURL   `json:"image_url,omitempty"`
+	File       *ChatFile       `json:"file,omitempty"`
+	InputAudio json.RawMessage `json:"input_audio,omitempty"`
 }
 
 // ChatImageURL contains the URL for an image content part.
@@ -1111,12 +1140,13 @@ type ChatChunkChoice struct {
 
 // ChatDelta carries incremental content in a streaming chunk.
 type ChatDelta struct {
-	Refusal          *string        `json:"refusal,omitempty"`
-	Reasoning        *string        `json:"reasoning,omitempty"`
-	Role             string         `json:"role,omitempty"`
-	Content          *string        `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
-	ReasoningContent *string        `json:"reasoning_content,omitempty"`
-	ToolCalls        []ChatToolCall `json:"tool_calls,omitempty"`
+	Refusal          *string               `json:"refusal,omitempty"`
+	Reasoning        *string               `json:"reasoning,omitempty"`
+	ReasoningDetails []ChatReasoningDetail `json:"reasoning_details,omitempty"`
+	Role             string                `json:"role,omitempty"`
+	Content          *string               `json:"content,omitempty"` // pointer: omit when not present, null vs "" matters
+	ReasoningContent *string               `json:"reasoning_content,omitempty"`
+	ToolCalls        []ChatToolCall        `json:"tool_calls,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

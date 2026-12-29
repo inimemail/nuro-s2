@@ -844,6 +844,21 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 	return s.cfg.Server.FrontendURL
 }
 
+func (s *SettingService) GetFrontendURLAllowlist(ctx context.Context) []string {
+	if s == nil {
+		return []string{}
+	}
+	if s.settingRepo == nil {
+		return parseFrontendURLAllowlistOrConfig("", s.cfg)
+	}
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURLAllowlist)
+	if err != nil && !errors.Is(err, ErrSettingNotFound) {
+		// A read failure cannot establish whether the administrator disabled the list.
+		return []string{}
+	}
+	return parseFrontendURLAllowlistOrConfig(raw, s.cfg)
+}
+
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
 	keys := []string{
@@ -1930,6 +1945,18 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, infraerrors.BadRequest("INVALID_FORWARDED_CLIENT_IP_HEADERS", err.Error())
 	}
 	settings.ForwardedClientIPHeaders = forwardedClientIPHeaders
+	if strings.TrimSpace(settings.FrontendURL) != "" {
+		frontendURL, err := config.ValidateFrontendBaseURL(settings.FrontendURL)
+		if err != nil {
+			return nil, infraerrors.BadRequest("INVALID_FRONTEND_URL", err.Error())
+		}
+		settings.FrontendURL = frontendURL
+	}
+	frontendAllowlist, err := config.NormalizeFrontendURLAllowlist(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_FRONTEND_URL_ALLOWLIST", err.Error())
+	}
+	settings.FrontendURLAllowlist = frontendAllowlist
 	alipaySource, err := normalizeVisibleMethodSettingSource("alipay", settings.PaymentVisibleMethodAlipaySource, settings.PaymentVisibleMethodAlipayEnabled)
 	if err != nil {
 		return nil, err
@@ -1987,6 +2014,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyPromoCodeEnabled] = strconv.FormatBool(settings.PromoCodeEnabled)
 	updates[SettingKeyPasswordResetEnabled] = strconv.FormatBool(settings.PasswordResetEnabled)
 	updates[SettingKeyFrontendURL] = settings.FrontendURL
+	frontendURLAllowlistJSON, err := json.Marshal(settings.FrontendURLAllowlist)
+	if err != nil {
+		return nil, fmt.Errorf("marshal frontend URL allowlist: %w", err)
+	}
+	updates[SettingKeyFrontendURLAllowlist] = string(frontendURLAllowlistJSON)
 	updates[SettingKeyInvitationCodeEnabled] = strconv.FormatBool(settings.InvitationCodeEnabled)
 	updates[SettingKeyTotpEnabled] = strconv.FormatBool(settings.TotpEnabled)
 	updates[SettingKeyPasskeyEnabled] = strconv.FormatBool(settings.PasskeyEnabled)
@@ -3766,6 +3798,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		PromoCodeEnabled:                    settings[SettingKeyPromoCodeEnabled] != "false", // 默认启用
 		PasswordResetEnabled:                emailVerifyEnabled && settings[SettingKeyPasswordResetEnabled] == "true",
 		FrontendURL:                         settings[SettingKeyFrontendURL],
+		FrontendURLAllowlist:                parseFrontendURLAllowlistOrConfig(settings[SettingKeyFrontendURLAllowlist], s.cfg),
 		InvitationCodeEnabled:               settings[SettingKeyInvitationCodeEnabled] == "true",
 		TotpEnabled:                         settings[SettingKeyTotpEnabled] == "true",
 		PasskeyEnabled:                      settings[SettingKeyPasskeyEnabled] == "true",

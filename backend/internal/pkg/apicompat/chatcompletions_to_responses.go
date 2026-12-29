@@ -22,6 +22,16 @@ func ChatCompletionsToResponses(req *ChatCompletionsRequest) (*ResponsesRequest,
 }
 
 func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	if req != nil && req.ambiguousInputAudio {
+		return nil, newInputAudioValidationError("input_audio is not supported on this conversion route")
+	}
+	if req != nil {
+		for _, message := range req.Messages {
+			if hasAudio, _ := chatContentAudioStatus(message.Content); hasAudio {
+				return nil, newInputAudioValidationError("input_audio is not supported on this conversion route")
+			}
+		}
+	}
 	if minOutputTokens < 16 {
 		minOutputTokens = DefaultMinMaxOutputTokens
 	}
@@ -31,7 +41,7 @@ func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, 
 	if err := openai.ValidateGPT61SolModelRequest(req.Model, req.ReasoningEffort); err != nil {
 		return nil, err
 	}
-	input, err := convertChatMessagesToResponsesInput(req.Messages)
+	input, err := convertChatMessagesToResponsesInputWithThinkingScope(req.Messages, req.ThinkingScope)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +52,7 @@ func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, 
 	}
 
 	out := &ResponsesRequest{
+		ThinkingScope:     req.ThinkingScope,
 		Model:             req.Model,
 		Instructions:      req.Instructions,
 		Input:             inputJSON,
@@ -118,9 +129,64 @@ func ChatCompletionsToResponsesWithMinOutputTokens(req *ChatCompletionsRequest, 
 	return out, nil
 }
 
+// ChatCompletionsToResponsesForGemini converts the supported Chat input_audio
+// schema to Gemini-compatible file input while keeping ordinary routes closed.
+func ChatCompletionsToResponsesForGemini(req *ChatCompletionsRequest) (*ResponsesRequest, error) {
+	return ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req, DefaultMinMaxOutputTokens)
+}
+
+func ChatCompletionsToResponsesForGeminiWithMinOutputTokens(req *ChatCompletionsRequest, minOutputTokens int) (*ResponsesRequest, error) {
+	converted, err := prepareGeminiChatAudio(req)
+	if err != nil {
+		return nil, err
+	}
+	return ChatCompletionsToResponsesWithMinOutputTokens(converted, minOutputTokens)
+}
+
+func validateChatAudioParts(parts []json.RawMessage) error {
+	for _, raw := range parts {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return fmt.Errorf("expected content part object")
+		}
+		var part ChatContentPart
+		if err := json.Unmarshal(raw, &part); err != nil {
+			return err
+		}
+		switch part.Type {
+		case "input_audio":
+			for key := range fields {
+				if !strings.EqualFold(key, "type") && !strings.EqualFold(key, "input_audio") {
+					return fmt.Errorf("unsupported input_audio content field %q", key)
+				}
+			}
+		case "text":
+			var text *string
+			if err := json.Unmarshal(fields["text"], &text); err != nil || text == nil {
+				return fmt.Errorf("expected text string")
+			}
+		case "image_url":
+			if part.ImageURL == nil || part.ImageURL.URL == "" || isEmptyBase64DataURI(part.ImageURL.URL) {
+				return fmt.Errorf("expected non-empty image_url")
+			}
+		case "file":
+			if part.File == nil || (part.File.FileData == "" && part.File.FileID == "") {
+				return fmt.Errorf("expected file_data or file_id")
+			}
+		default:
+			return fmt.Errorf("unsupported content part type %q", part.Type)
+		}
+	}
+	return nil
+}
+
 // convertChatMessagesToResponsesInput converts the Chat Completions messages
 // array into a Responses API input items array.
 func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputItem, error) {
+	return convertChatMessagesToResponsesInputWithThinkingScope(msgs, "")
+}
+
+func convertChatMessagesToResponsesInputWithThinkingScope(msgs []ChatMessage, thinkingScope string) ([]ResponsesInputItem, error) {
 	var out []ResponsesInputItem
 	var used map[string]bool
 	var pending map[string][]string
@@ -144,7 +210,7 @@ func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputIt
 	}
 	next := 0
 	for _, m := range msgs {
-		items, err := chatMessageToResponsesItems(m)
+		items, err := chatMessageToResponsesItemsWithThinkingScope(m, thinkingScope)
 		if err != nil {
 			return nil, err
 		}
@@ -176,13 +242,17 @@ func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputIt
 // chatMessageToResponsesItems converts a single ChatMessage into one or more
 // ResponsesInputItem values.
 func chatMessageToResponsesItems(m ChatMessage) ([]ResponsesInputItem, error) {
+	return chatMessageToResponsesItemsWithThinkingScope(m, "")
+}
+
+func chatMessageToResponsesItemsWithThinkingScope(m ChatMessage, thinkingScope string) ([]ResponsesInputItem, error) {
 	switch m.Role {
 	case "system", "developer":
 		return chatSystemToResponses(m)
 	case "user":
 		return chatUserToResponses(m)
 	case "assistant":
-		return chatAssistantToResponses(m)
+		return chatAssistantToResponsesWithThinkingScope(m, thinkingScope)
 	case "tool":
 		return chatToolToResponses(m)
 	case "function":
@@ -224,10 +294,42 @@ func chatUserToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
 // first, then each tool_call becomes a function_call item. If the content is
 // empty/nil and there are tool_calls, only function_call items are emitted.
 func chatAssistantToResponses(m ChatMessage) ([]ResponsesInputItem, error) {
+	return chatAssistantToResponsesWithThinkingScope(m, "")
+}
+
+func chatAssistantToResponsesWithThinkingScope(m ChatMessage, thinkingScope string) ([]ResponsesInputItem, error) {
 	var items []ResponsesInputItem
 	content := ""
+	var verifiedThinkingText strings.Builder
+	verifiedThinkingDetails := 0
+	if thinkingScope != "" {
+		for _, detail := range m.ReasoningDetails {
+			if detail.Type != "anthropic_signed_thinking" || strings.TrimSpace(detail.ID) == "" || detail.Data == "" {
+				continue
+			}
+			envelope, err := openAnthropicThinkingFromChat(detail.Data, thinkingScope, detail.ID)
+			if err != nil {
+				continue
+			}
+			block, err := decodeAnthropicThinking(envelope, thinkingScope, detail.ID)
+			if err != nil {
+				continue
+			}
+			verifiedThinkingDetails++
+			verifiedThinkingText.WriteString(block.Thinking)
+			items = append(items, ResponsesInputItem{
+				Type:             "reasoning",
+				ID:               detail.ID,
+				EncryptedContent: envelope,
+			})
+		}
+	}
 
-	if reasoning := m.reasoningText(); reasoning != "" {
+	reasoning := m.reasoningText()
+	if verifiedThinkingDetails > 0 && reasoning == verifiedThinkingText.String() {
+		reasoning = ""
+	}
+	if reasoning != "" {
 		content = "<thinking>" + reasoning + "</thinking>"
 	}
 

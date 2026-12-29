@@ -6929,6 +6929,10 @@ export default {
         frontendUrl: '前端地址',
         frontendUrlPlaceholder: 'https://example.com',
         frontendUrlHint: '用于生成邮件中的密码重置链接，例如 https://example.com',
+        frontendUrlAllowlist: '密码重置链接来源白名单',
+        frontendUrlAllowlistPlaceholder: 'https://app.example.com\nhttps://admin.example.com',
+        frontendUrlAllowlistHint: '每行填写一个前端基础地址。请求 Origin 必须与协议、主机和端口精确匹配；不匹配时使用上方固定前端地址。',
+        frontendUrlAllowlistInvalid: '请输入有效的 HTTP(S) 前端基础地址和来源白名单，不能包含账号密码、查询参数或片段。',
         totp: '双因素认证 (2FA)',
         totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
         totpKeyNotConfigured:

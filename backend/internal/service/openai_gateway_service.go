@@ -6948,6 +6948,9 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 	if errType == "" {
 		errType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
 	}
+	if isOpenAIUsageLimitErrorType(errType, code) {
+		return http.StatusTooManyRequests
+	}
 	combined := strings.TrimSpace(errType + " " + code + " " + strings.ToLower(strings.TrimSpace(message)))
 	switch {
 	case strings.Contains(combined, "rate_limit"):
@@ -6962,6 +6965,22 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusBadGateway
+	}
+}
+
+// Usage-limit failures are explicit provider rejections in the OpenAI error
+// envelope. Match protocol fields exactly and never infer this status from
+// free-form message text.
+func isOpenAIUsageLimitErrorType(errType, code string) bool {
+	switch strings.ToLower(strings.TrimSpace(errType)) {
+	case "usage_limit_reached", "usage_limit_exceeded":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "usage_limit_reached", "usage_limit_exceeded", "insufficient_quota":
+		return true
+	default:
+		return false
 	}
 }
 

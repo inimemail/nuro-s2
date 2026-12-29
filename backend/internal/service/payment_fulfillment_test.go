@@ -411,10 +411,14 @@ func TestValidateProviderNotificationMetadataRejectsStripeCurrencyMismatch(t *te
 	assert.ErrorContains(t, err, "stripe currency mismatch")
 }
 
-func TestPaymentAmountToleranceForThreeDecimalCurrency(t *testing.T) {
+func TestPaymentAmountToleranceForCurrencyUsesExactDecimalComparison(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, amountToleranceCNY, paymentAmountToleranceForCurrency("CNY"))
-	assert.Equal(t, amountToleranceCNY, paymentAmountToleranceForCurrency("JPY"))
-	assert.InDelta(t, 0.0005, paymentAmountToleranceForCurrency("KWD"), 1e-12)
+	assert.InDelta(t, amountToleranceCNY, paymentAmountToleranceDecimalForCurrency("CNY").InexactFloat64(), 1e-12)
+	assert.InDelta(t, amountToleranceCNY, paymentAmountToleranceDecimalForCurrency("JPY").InexactFloat64(), 1e-12)
+	assert.InDelta(t, 0.0005, paymentAmountToleranceDecimalForCurrency("KWD").InexactFloat64(), 1e-12)
+	assert.False(t, paymentAmountDiffExceedsTolerance(10.0005, 10, "KWD"))
+	assert.True(t, paymentAmountDiffExceedsTolerance(10.0006, 10, "KWD"))
+	assert.True(t, paymentAmountDiffExceedsTolerance(math.NaN(), 10, "USD"))
+	assert.True(t, paymentAmountExceedsByMoreThanTolerance(math.Inf(1), 10, "USD"))
 }

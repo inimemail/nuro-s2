@@ -364,6 +364,7 @@ const baseSettingsResponse = {
   custom_menu_items: [],
   custom_endpoints: [],
   frontend_url: "",
+  frontend_url_allowlist: [],
   smtp_host: "",
   smtp_port: 587,
   smtp_username: "",
@@ -635,6 +636,68 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(wrapper.text()).not.toContain("支付来源");
   });
 
+  it("loads and saves password reset frontend origins as a normalized list", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+      frontend_url: "https://fixed.example.com",
+      frontend_url_allowlist: ["https://app.example.com"],
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    const allowlist = wrapper.find(
+      'textarea[placeholder="admin.settings.registration.frontendUrlAllowlistPlaceholder"]',
+    );
+    expect(allowlist.exists()).toBe(true);
+    expect((allowlist.element as HTMLTextAreaElement).value).toBe("https://app.example.com");
+    await allowlist.setValue("https://app.example.com/\nhttps://admin.example.com\nhttps://admin.example.com/");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledOnce();
+    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject({
+      frontend_url_allowlist: ["https://app.example.com", "https://admin.example.com"],
+    });
+    expect((allowlist.element as HTMLTextAreaElement).value).toBe("https://app.example.com\nhttps://admin.example.com");
+    await allowlist.setValue("");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings.mock.calls[1]?.[0]).toMatchObject({ frontend_url_allowlist: [] });
+  });
+
+  it("keeps an invalid fallback URL visible and prevents saving", async () => {
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, email_verify_enabled: true, password_reset_enabled: true });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    const field = wrapper.get("#reset-frontend-url");
+    await field.setValue("https://example.com/?");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalled();
+    expect((field.element as HTMLInputElement).value).toBe("https://example.com/?");
+  });
+
+  it("rejects unsafe password reset allowlist URLs before saving", async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      email_verify_enabled: true,
+      password_reset_enabled: true,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    await wrapper
+      .find('textarea[placeholder="admin.settings.registration.frontendUrlAllowlistPlaceholder"]')
+      .setValue("https://user:secret@example.com");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalled();
+  });
+
   it("does not render project GitHub payment guidance links", async () => {
     const wrapper = mountView();
 
@@ -658,7 +721,7 @@ describe("admin SettingsView payment visible method controls", () => {
     await flushPromises();
     expect(updateSettings).toHaveBeenCalledTimes(1);
     const payload = updateSettings.mock.calls[0][0];
-    for (const key of ["totp_enabled", "passkey_enabled", "session_binding_enabled"]) {
+    for (const key of ["totp_enabled", "passkey_enabled", "session_binding_enabled", "frontend_url", "frontend_url_allowlist"]) {
       expect(payload).not.toHaveProperty(key);
     }
   });

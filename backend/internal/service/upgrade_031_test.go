@@ -356,10 +356,48 @@ func TestUpgrade031GeminiSignals(t *testing.T) {
 	const model = "gemini-nano-banana-3"
 	require.Equal(t, 2, geminiNanoSearchCount(c, model))
 	require.Zero(t, geminiNanoSearchCount(c, "gemini-other"))
+	require.Equal(t, 2, geminiNanoSearchCount(c, "gemini-3.1-pro"))
+	require.Equal(t, 2, geminiNanoSearchCount(c, "projects/p/locations/us/models/gemini-3.5-flash"))
+	require.Zero(t, geminiNanoSearchCount(c, "gemini-2.5-pro"))
 	gateway := &GatewayService{billingService: new(BillingService)}
 	require.InDelta(t, .028, gateway.calculateNativeSearchSurcharge(&ForwardResult{UpstreamModel: model, SearchCount: 2}, nil, 1).TotalCost, 1e-10)
+	groupPrice := 10.0
+	require.InDelta(t, .02, gateway.calculateNativeSearchSurcharge(&ForwardResult{UpstreamModel: "gemini-3.1-pro", SearchCount: 2}, &groupPrice, 1).TotalCost, 1e-10)
 	resetGeminiResponseSignal(c)
 	require.Zero(t, geminiNanoSearchCount(c, model))
+}
+
+func TestGeminiGroundingQueryCountDeduplicatesCandidatesAndStreamFrames(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	observeGeminiQueries(c, []byte(`{"candidates":[{"groundingMetadata":{"webSearchQueries":[" alpha ","beta"]}},{"groundingMetadata":{"webSearchQueries":["beta","gamma"]}}]}`))
+	observeGeminiQueries(c, []byte(`{"response":{"candidates":[{"groundingMetadata":{"webSearchQueries":["gamma","delta"]}}]}}`))
+	require.Equal(t, 4, geminiNanoSearchCount(c, "gemini-3.0-pro"))
+	require.Equal(t, 2, geminiNanoSearchCount(c, "gemini-nano-banana-3"))
+	observeGeminiQueries(c, []byte(`{"candidates":[{"groundingMetadata":{"webSearchQueries":["alpha","alpha","beta"]}},{"groundingMetadata":{"webSearchQueries":["alpha","beta","gamma","delta"]}}]}`))
+	require.Equal(t, 3, geminiNanoSearchCount(c, "gemini-nano-banana-3"))
+	require.Equal(t, 4, geminiNanoSearchCount(c, "gemini-3.0-pro"))
+	require.Zero(t, geminiNanoSearchCount(c, "gemini-2.5-pro"))
+	resetGeminiResponseSignal(c)
+	require.Zero(t, geminiNanoSearchCount(c, "gemini-3.0-pro"))
+}
+
+func TestGeminiGroundingPriceRequiresGroupSetting(t *testing.T) {
+	gateway := &GatewayService{billingService: new(BillingService)}
+	result := &ForwardResult{UpstreamModel: "models/gemini-3.1-pro", SearchCount: 2}
+	zero, price := 0.0, 10.0
+	for _, configured := range []*float64{nil, &zero} {
+		cost := gateway.calculateNativeSearchSurcharge(result, configured, 1.5)
+		require.Zero(t, cost.TotalCost)
+		require.Zero(t, cost.ActualCost)
+	}
+	cost := gateway.calculateNativeSearchSurcharge(result, &price, 1.5)
+	require.InDelta(t, .02, cost.TotalCost, 1e-10)
+	require.InDelta(t, .03, cost.ActualCost, 1e-10)
+	result.UpstreamModel = "grok-4"
+	require.InDelta(t, .01, gateway.calculateNativeSearchSurcharge(result, nil, 1).TotalCost, 1e-10)
+	result.UpstreamModel = "gemini-nano-banana-3"
+	require.InDelta(t, .028, gateway.calculateNativeSearchSurcharge(result, nil, 1).TotalCost, 1e-10)
 }
 
 func TestUpgrade031SystemOne(t *testing.T) {

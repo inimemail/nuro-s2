@@ -17,6 +17,19 @@ import (
 // Completions response. Text output items are concatenated into
 // choices[0].message.content; function_call items become tool_calls.
 func ResponsesToChatCompletions(resp *ResponsesResponse, model string, grok ...bool) *ChatCompletionsResponse {
+	return responsesToChatCompletions(resp, model, "", grok...)
+}
+
+// ResponsesToChatCompletionsWithAnthropicThinking preserves only a verified
+// project envelope. All other callers keep the standard Chat response shape.
+func ResponsesToChatCompletionsWithAnthropicThinking(resp *ResponsesResponse, model, thinkingScope string) *ChatCompletionsResponse {
+	if strings.TrimSpace(thinkingScope) == "" {
+		return ResponsesToChatCompletions(resp, model)
+	}
+	return responsesToChatCompletions(resp, model, thinkingScope)
+}
+
+func responsesToChatCompletions(resp *ResponsesResponse, model, thinkingScope string, grok ...bool) *ChatCompletionsResponse {
 	if len(grok) > 0 && grok[0] {
 		resp = withoutGrokServerSearch(resp)
 	}
@@ -36,6 +49,7 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string, grok ...b
 	var refusalText string
 	var reasoningText string
 	var toolCalls []ChatToolCall
+	var reasoningDetails []ChatReasoningDetail
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -66,6 +80,15 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string, grok ...b
 			})
 		case "reasoning":
 			reasoningText += responsesReasoningText(item)
+			if thinkingScope != "" && item.EncryptedContent != "" {
+				if sealed, err := sealAnthropicThinkingForChat(item.EncryptedContent, thinkingScope, item.ID); err == nil {
+					reasoningDetails = append(reasoningDetails, ChatReasoningDetail{
+						Type: "anthropic_signed_thinking",
+						ID:   item.ID,
+						Data: sealed,
+					})
+				}
+			}
 		case "web_search_call":
 			// silently consumed — results already incorporated into text output
 		}
@@ -73,6 +96,9 @@ func ResponsesToChatCompletions(resp *ResponsesResponse, model string, grok ...b
 
 	msg := ChatMessage{Role: "assistant"}
 	msg.Refusal = refusalText
+	if len(reasoningDetails) > 0 {
+		msg.ReasoningDetails = reasoningDetails
+	}
 	if len(toolCalls) > 0 {
 		msg.ToolCalls = toolCalls
 	}
@@ -129,6 +155,7 @@ func responsesStatusToChatFinishReason(status string, details *ResponsesIncomple
 // ResponsesEventToChatState tracks state for converting a sequence of Responses
 // SSE events into Chat Completions SSE chunks.
 type ResponsesEventToChatState struct {
+	AnthropicThinkingScope string
 	GrokServerSideSearch   bool
 	ignoredServerSearch    map[int]bool
 	ID                     string
@@ -186,6 +213,8 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 		return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{Refusal: &evt.Refusal})}
 	case "response.output_item.added":
 		return resToChatHandleOutputItemAdded(evt, state)
+	case "response.output_item.done":
+		return resToChatHandleOutputItemDone(evt, state)
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
 		return resToChatHandleFuncArgsDelta(evt, state)
 	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
@@ -201,6 +230,18 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 	default:
 		return nil
 	}
+}
+
+func resToChatHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEventToChatState) []ChatCompletionsChunk {
+	if evt.Item == nil || evt.Item.Type != "reasoning" || state.AnthropicThinkingScope == "" || evt.Item.EncryptedContent == "" {
+		return nil
+	}
+	sealed, err := sealAnthropicThinkingForChat(evt.Item.EncryptedContent, state.AnthropicThinkingScope, evt.Item.ID)
+	if err != nil {
+		return nil
+	}
+	detail := ChatReasoningDetail{Type: "anthropic_signed_thinking", ID: evt.Item.ID, Data: sealed}
+	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{ReasoningDetails: []ChatReasoningDetail{detail}})}
 }
 
 // FinalizeResponsesChatStream emits a final chunk with finish_reason if the

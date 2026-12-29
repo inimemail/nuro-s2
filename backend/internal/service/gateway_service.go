@@ -13190,9 +13190,16 @@ func anthropicPassthroughRetryStatus(payload []byte) int {
 }
 
 func (s *GatewayService) calculateNativeSearchSurcharge(result *ForwardResult, override *float64, multiplier float64) *CostBreakdown {
-	if override == nil && isGeminiNanoBanana3Model(result.UpstreamModel) {
-		perThousand := 14.0
-		override = &perThousand
+	if override == nil {
+		switch {
+		case isGeminiNanoBanana3Model(result.UpstreamModel):
+			perThousand := 14.0
+			override = &perThousand
+		case geminiPerQueryGroundingModel(result.UpstreamModel):
+			// Gemini grounding is opt-in by group price. The generic default
+			// belongs to other search providers.
+			return &CostBreakdown{}
+		}
 	}
 	return s.billingService.CalculateSearchCost(result.SearchCount, override, multiplier)
 }

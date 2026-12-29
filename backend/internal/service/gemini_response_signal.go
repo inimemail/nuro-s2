@@ -2,8 +2,10 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -358,6 +360,7 @@ func resetGeminiResponseSignal(c *gin.Context) {
 		if c.GetInt(geminiNanoQueriesKey) > 0 {
 			c.Set(geminiNanoQueriesKey, 0)
 		}
+		c.Set(geminiGroundingQueriesKey, nil)
 		if _, observed := c.Get(geminiImageObservationKey); observed {
 			c.Set(geminiObservedImageCountKey, 0)
 			c.Set(geminiImageObservationKey, nil)
@@ -447,6 +450,7 @@ func (s *GeminiMessagesCompatService) finalizeGeminiSSESignal(c *gin.Context, ac
 }
 
 const geminiNanoQueriesKey = "gemini.nano.search.queries"
+const geminiGroundingQueriesKey = "gemini.grounding.search.queries"
 
 // Grounding metadata is cumulative. Count only reported queries, never requested tools.
 func observeGeminiQueries(c *gin.Context, body []byte) {
@@ -470,26 +474,79 @@ func observeGeminiQuerySnapshot(c *gin.Context, root gjson.Result) {
 	if response := root.Get("response"); response.IsObject() {
 		root = response
 	}
-	for _, path := range []string{"candidates.0.groundingMetadata.webSearchQueries", "candidates.0.grounding_metadata.web_search_queries", "interaction.grounding_metadata.web_search_queries", "grounding_metadata.web_search_queries", "interaction.groundingMetadata.webSearchQueries", "groundingMetadata.webSearchQueries"} {
-		queries := root.Get(path)
-		if !queries.IsArray() {
-			continue
+	queries, _ := c.Get(geminiGroundingQueriesKey)
+	// A gjson string can retain the entire SSE frame. Keep only fixed-size keys.
+	querySet, _ := queries.(map[[sha256.Size]byte]struct{})
+	if querySet == nil {
+		querySet = make(map[[sha256.Size]byte]struct{})
+	}
+	observe := func(value gjson.Result, nanoSnapshot bool) {
+		if !value.IsArray() {
+			return
 		}
 		n := 0
-		queries.ForEach(func(_, q gjson.Result) bool {
-			if q.Type == gjson.String && strings.TrimSpace(q.Str) != "" {
-				n++
+		value.ForEach(func(_, q gjson.Result) bool {
+			if q.Type == gjson.String {
+				text := strings.TrimSpace(q.Str)
+				if text != "" {
+					n++
+					if len(querySet) < 1024 {
+						querySet[sha256.Sum256([]byte(text))] = struct{}{}
+					}
+				}
 			}
-			return n <= 1024
+			return len(querySet) < 1024 || (nanoSnapshot && n <= 1024)
 		})
-		if n <= 1024 && n > c.GetInt(geminiNanoQueriesKey) {
+		// Nano Banana bills the largest cumulative snapshot, first candidate only.
+		if nanoSnapshot && n <= 1024 && n > c.GetInt(geminiNanoQueriesKey) {
 			c.Set(geminiNanoQueriesKey, n)
 		}
 	}
+	if candidates := root.Get("candidates"); candidates.IsArray() {
+		candidates.ForEach(func(index, candidate gjson.Result) bool {
+			observe(candidate.Get("groundingMetadata.webSearchQueries"), index.Int() == 0)
+			observe(candidate.Get("grounding_metadata.web_search_queries"), index.Int() == 0)
+			return len(querySet) < 1024
+		})
+	}
+	for _, path := range []string{"interaction.grounding_metadata.web_search_queries", "grounding_metadata.web_search_queries", "interaction.groundingMetadata.webSearchQueries", "groundingMetadata.webSearchQueries"} {
+		observe(root.Get(path), true)
+	}
+	if len(querySet) > 0 {
+		c.Set(geminiGroundingQueriesKey, querySet)
+	}
 }
+
 func geminiNanoSearchCount(c *gin.Context, model string) int {
-	if c != nil && isGeminiNanoBanana3Model(model) {
+	if c == nil {
+		return 0
+	}
+	if isGeminiNanoBanana3Model(model) {
 		return c.GetInt(geminiNanoQueriesKey)
 	}
-	return 0
+	if !geminiPerQueryGroundingModel(model) {
+		return 0
+	}
+	queries, _ := c.Get(geminiGroundingQueriesKey)
+	querySet, _ := queries.(map[[sha256.Size]byte]struct{})
+	return len(querySet)
+}
+
+// Gemini 3 and newer charge native Google Search grounding per returned query.
+// Keep the family check strict so older Gemini models retain their prior pricing.
+func geminiPerQueryGroundingModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if slash := strings.LastIndexByte(model, '/'); slash >= 0 {
+		model = model[slash+1:]
+	}
+	version, ok := strings.CutPrefix(model, "gemini-")
+	if !ok {
+		return false
+	}
+	end := strings.IndexAny(version, ".-")
+	if end < 0 {
+		end = len(version)
+	}
+	major, err := strconv.Atoi(version[:end])
+	return err == nil && major >= 3
 }

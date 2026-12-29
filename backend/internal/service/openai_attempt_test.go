@@ -124,6 +124,33 @@ func TestOpenAIStreamExplicitRateLimitAfterRequestWriteRemainsKnown(t *testing.T
 	require.False(t, failoverErr.ExecutionUnknown)
 }
 
+func TestOpenAIStreamUsageLimitEventIsExplicit429AndRemainsKnown(t *testing.T) {
+	attempt := newOpenAIUpstreamAttempt()
+	attempt.markBodyWriteStarted()
+	ctx := withOpenAIUpstreamAttempt(context.Background(), attempt)
+	payload := []byte(`{"type":"error","error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)
+
+	require.Equal(t, http.StatusTooManyRequests, openAIStreamFailedEventSemanticStatus(payload, ""))
+	require.True(t, openAIStreamFailedEventShouldFailover(payload, ""))
+	failoverErr := (&OpenAIGatewayService{}).newOpenAIStreamFailoverErrorWithContext(
+		ctx,
+		nil,
+		&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		false,
+		"request-usage-limit",
+		payload,
+		"The usage limit has been reached",
+	)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.True(t, failoverErr.UpstreamRequestBodyStarted)
+	require.False(t, failoverErr.ExecutionUnknown, "the explicit provider rejection is a known result")
+}
+
+func TestOpenAIStreamUsageLimitIsNotInferredFromMessageText(t *testing.T) {
+	payload := []byte(`{"type":"error","error":{"type":"server_error","message":"The usage limit has been reached"}}`)
+	require.Equal(t, http.StatusBadGateway, openAIStreamFailedEventSemanticStatus(payload, "The usage limit has been reached"))
+}
+
 func TestOpenAIStreamFailureTrackingDoesNotAffectOtherPlatforms(t *testing.T) {
 	attempt := newOpenAIUpstreamAttempt()
 	attempt.markBodyWriteStarted()

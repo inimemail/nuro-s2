@@ -4192,13 +4192,16 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							}
 						}
 					}
-				case "image", "document":
+				case "image", "document", "audio":
 					if src, ok := bm["source"].(map[string]any); ok {
 						if srcType, _ := src["type"].(string); srcType == "base64" {
 							mediaType, _ := src["media_type"].(string)
 							data, _ := src["data"].(string)
 							if bt == "document" && (mediaType != "application/pdf" || len(data) > 16<<20 || !isValidGeminiInlineBase64(data)) {
 								return nil, fmt.Errorf("invalid Gemini PDF document")
+							}
+							if bt == "audio" && (!isGeminiInlineAudioMIMEType(mediaType) || len(data) > 24<<20 || !isValidGeminiInlineBase64(data)) {
+								return nil, fmt.Errorf("invalid Gemini inline audio")
 							}
 							if mediaType != "" && data != "" {
 								parts = append(parts, map[string]any{
@@ -4247,6 +4250,15 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 		}
 	}
 	return out, nil
+}
+
+func isGeminiInlineAudioMIMEType(mediaType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mp4":
+		return true
+	default:
+		return false
+	}
 }
 
 func extractClaudeContentText(v any) string {

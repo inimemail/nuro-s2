@@ -3,6 +3,7 @@
 package antigravity
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,6 +71,48 @@ func TestNewAPIRequestWithURL_流式请求(t *testing.T) {
 	expectedURL := "https://example.com/v1internal:streamGenerateContent?alt=sse"
 	if req.URL.String() != expectedURL {
 		t.Errorf("URL 不匹配: got %s, want %s", req.URL.String(), expectedURL)
+	}
+}
+
+func TestNewAPIRequestWithURL_GzipOnlyForAllowlistedStreamEndpoint(t *testing.T) {
+	body := []byte(`{"contents":[{"parts":[{"text":"hello"}]}]}`)
+	req, err := NewAPIRequestWithURL(context.Background(), "https://cloudcode-pa.googleapis.com", "streamGenerateContent", "tok", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	reader, err := gzip.NewReader(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded) != string(body) {
+		t.Fatalf("decoded body = %q, want %q", decoded, body)
+	}
+
+	for _, tc := range []struct{ baseURL, action string }{
+		{"https://example.com", "streamGenerateContent"},
+		{"https://cloudcode-pa.googleapis.com", "generateContent"},
+		{"http://cloudcode-pa.googleapis.com", "streamGenerateContent"},
+		{"https://cloudcode-pa.googleapis.com.evil.test", "streamGenerateContent"},
+	} {
+		req, err := NewAPIRequestWithURL(context.Background(), tc.baseURL, tc.action, "tok", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := req.Header.Get("Content-Encoding"); got != "" {
+			t.Fatalf("unexpected gzip for %s %s: %q", tc.baseURL, tc.action, got)
+		}
+		decoded, err := io.ReadAll(req.Body)
+		if err != nil || string(decoded) != string(body) {
+			t.Fatalf("unexpected request body for %s %s: %q, err=%v", tc.baseURL, tc.action, decoded, err)
+		}
 	}
 }
 
