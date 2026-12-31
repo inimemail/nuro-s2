@@ -64,6 +64,7 @@ services:
       - JWT_SECRET=${JWT_SECRET:-}
       - TOTP_ENCRYPTION_KEY=${TOTP_ENCRYPTION_KEY:-}
       - TZ=${TZ:-Asia/Shanghai}
+      - OPENAI_LEGACY_MODEL_LIST=${OPENAI_LEGACY_MODEL_LIST:-0}
       - OPENAI_CODEX_INVITE_URL=${OPENAI_CODEX_INVITE_URL:-https://chatgpt.com/backend-api/wham/referrals/invite}
       - OPENAI_CODEX_INVITE_METHOD=${OPENAI_CODEX_INVITE_METHOD:-POST}
       - OPENAI_CODEX_INVITE_REFERRAL_KEY=${OPENAI_CODEX_INVITE_REFERRAL_KEY:-codex_referral_persistent_invite}

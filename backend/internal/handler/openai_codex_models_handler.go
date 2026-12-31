@@ -30,6 +30,9 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "invalid_request_error", "API key group is required")
 		return
 	}
+	if h.handleModelCatalog(c, false, true) {
+		return
+	}
 	if apiKey.Group.Platform == service.PlatformComposite {
 		models := h.gatewayService.CompositeCodexCatalogModels(c.Request.Context(), apiKey.Group)
 		body, err := service.BuildCompositeCodexManifest(models)

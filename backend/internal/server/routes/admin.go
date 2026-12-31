@@ -2,6 +2,8 @@
 package routes
 
 import (
+	"strings"
+
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 
@@ -26,6 +28,18 @@ func RegisterAdminRoutes(
 	admin.Use(panelRateLimiter.Global())
 	admin.Use(gin.HandlerFunc(auditLog))
 	admin.Use(h.Gateway.GeminiCachePermissionBarrier)
+	if catalog := h.OpenAIGateway.ModelCatalog(); catalog != nil {
+		admin.Use(func(c *gin.Context) {
+			c.Next()
+			if c.Writer.Status() >= 400 || c.Request.Method == "GET" || c.Request.Method == "HEAD" {
+				return
+			}
+			path := c.FullPath()
+			if changesCatalogSource(c.Request.Method, path) {
+				catalog.Invalidate()
+			}
+		})
+	}
 	if h.Admin.ScopedAdmin != nil {
 		admin.Use(h.Admin.ScopedAdmin.Intercept)
 		keys := admin.Group("/settings/scoped-admin-keys")
@@ -338,6 +352,9 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUp mid
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
 		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/models-list-candidates", h.Admin.Group.GetModelsListCandidates)
+		catalog := h.Admin.Group.ModelCatalog(h.OpenAIGateway.ModelCatalog())
+		groups.GET("/:id/model-catalog", catalog)
+		groups.POST("/:id/model-catalog", catalog)
 		groups.GET("/:id", h.Admin.Group.GetByID)
 		groups.POST("", h.Admin.Group.Create)
 		groups.POST("/:id/duplicate", h.Admin.Group.Duplicate)
@@ -793,4 +810,32 @@ func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 			users.DELETE("/:user_id", h.Admin.Affiliate.ClearUserSettings)
 		}
 	}
+}
+
+// Some read-only batch statistics and previews use POST. They must not
+// interrupt a running discovery or evict group caches.
+func changesCatalogSource(method, path string) bool {
+	_, resource, ok := strings.Cut(path, "/admin/")
+	if !ok {
+		return false
+	}
+	domain, action, _ := strings.Cut(resource, "/")
+	switch domain {
+	case "openai":
+		return method == "POST" && (action == "create-from-oauth" || action == "accounts/:id/refresh" || action == "accounts/:id/reset-quota")
+	case "groups", "accounts", "proxies", "channels":
+	default:
+		return false
+	}
+	switch method {
+	case "PATCH", "PUT", "DELETE":
+		return true
+	case "POST":
+		switch action {
+		case "", ":id/duplicate", "batch", "data", "batch-delete", "bulk-update", "batch-update-credentials", "batch-clear-error", "batch-refresh", "sync/crs", "import/codex-session",
+			":id/refresh", ":id/codex/reset-credit", ":id/shadow", ":id/schedulable", ":id/recover-state", ":id/clear-error", ":id/clear-rate-limit", ":id/reset-quota", ":id/apply-oauth-credentials", ":id/revert-proxy-fallback", ":id/models/sync-upstream":
+			return true
+		}
+	}
+	return false
 }

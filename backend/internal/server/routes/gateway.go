@@ -145,7 +145,15 @@ func RegisterGatewayRoutes(
 			h.Gateway.CountTokens(c)
 		}
 	}
+	modelHandler := func(c *gin.Context) {
+		if !h.OpenAIGateway.HandleCatalog(c, true) {
+			h.Gateway.Model(c)
+		}
+	}
 	modelsHandler := func(c *gin.Context) {
+		if h.OpenAIGateway.HandleCatalog(c, false) {
+			return
+		}
 		if (isOpenAIGatewayPlatform(c) || getGroupPlatform(c) == service.PlatformComposite || getGroupPlatform(c) == service.PlatformCommandCode || getGroupPlatform(c) == service.PlatformMiniMax) && c.Query("client_version") != "" {
 			h.OpenAIGateway.CodexModels(c)
 			return
@@ -290,7 +298,7 @@ func RegisterGatewayRoutes(
 		// and Anthropic-compatible platforms retain their existing path.
 		gateway.POST("/messages/count_tokens", countTokensHandler)
 		gateway.GET("/models", modelsHandler)
-		gateway.GET("/models/*model", h.Gateway.Model)
+		gateway.GET("/models/*model", modelHandler)
 		gateway.GET("/usage", h.Gateway.Usage)
 		gateway.POST("/live", h.OpenAIGateway.Live)
 		gateway.GET("/live/:call_id", h.OpenAIGateway.LiveSideband)
@@ -440,7 +448,7 @@ func RegisterGatewayRoutes(
 	r.POST("/alpha/search", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, requireGroupAnthropic, h.OpenAIGateway.AlphaSearch)
 	r.GET("/responses", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic, h.OpenAIGateway.ResponsesWebSocket)
 	r.GET("/models", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, modelsHandler)
-	r.GET("/models/*model", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.Gateway.Model)
+	r.GET("/models/*model", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, modelHandler)
 	codexDirect := r.Group("/backend-api/codex")
 	codexDirect.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), fieldCheck, compositeTarget, requireGroupAnthropic)
 	{

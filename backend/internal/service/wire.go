@@ -284,6 +284,7 @@ func ProvideOpenAIGatewayService(
 		userPlatformQuotaRepo,
 	)
 	svc.ConfigureVideoStore(db, redisClient, videoFactory)
+	svc.modelCatalog = NewOpenAIModelCatalog(svc, redisClient)
 	svc.SetGrokTokenProvider(grokTokenProvider)
 	svc.SetOpenAIFirstTokenTimeoutPlaceholderGuardRedisClient(redisClient)
 	svc.SetOpenAIAccountHealthRedisClient(redisClient)

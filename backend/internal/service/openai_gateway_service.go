@@ -443,6 +443,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available OpenAI accounts sup
 
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
+	modelCatalog          *OpenAIModelCatalog
 	accountRepo           AccountRepository
 	usageLogRepo          UsageLogRepository
 	usageBillingRepo      UsageBillingRepository
@@ -765,6 +766,9 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 	if s == nil {
 		return
+	}
+	if s.modelCatalog != nil {
+		s.modelCatalog.cancel()
 	}
 	if s.openaiWSPool != nil {
 		s.openaiWSPool.Close()

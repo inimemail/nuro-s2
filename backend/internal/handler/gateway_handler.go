@@ -1432,31 +1432,27 @@ func grokModelSupportsConfigurableReasoning(modelID string) bool {
 	}
 }
 
-func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
-	defaultsByID := make(map[string]openai.Model, len(openai.DefaultModels))
+var openAIListDefaults = func() map[string]openai.Model {
+	defaults := make(map[string]openai.Model, len(openai.DefaultModels))
 	for _, model := range openai.DefaultModels {
-		defaultsByID[model.ID] = model
+		defaults[model.ID] = model
 	}
+	return defaults
+}()
 
-	models := make([]openai.Model, 0, len(modelIDs))
-	for _, modelID := range modelIDs {
-		if model, ok := defaultsByID[modelID]; ok {
-			models = append(models, model)
-			continue
-		}
-		models = append(models, openai.Model{
-			ID:          modelID,
-			Object:      "model",
-			Created:     1704067200,
-			OwnedBy:     "openai",
-			Type:        "model",
-			DisplayName: modelID,
-		})
+func openAIListModel(id string) openai.Model {
+	if model, ok := openAIListDefaults[id]; ok {
+		return model
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"object": "list",
-		"data":   models,
-	})
+	return openai.Model{ID: id, Object: "model", Created: 1704067200, OwnedBy: "openai", Type: "model", DisplayName: id}
+}
+
+func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
+	models := make([]openai.Model, 0, len(modelIDs))
+	for _, id := range modelIDs {
+		models = append(models, openAIListModel(id))
+	}
+	c.JSON(http.StatusOK, gin.H{"object": "list", "data": models})
 }
 
 func filterModelsByCustomList(availableModels, fallbackModels, selectedModels []string) []string {

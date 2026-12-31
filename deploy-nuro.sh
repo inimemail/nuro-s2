@@ -1065,6 +1065,7 @@ services:
       - ./data:/app/data:Z
     environment:
       - AUTO_SETUP=true
+      - OPENAI_LEGACY_MODEL_LIST=\${OPENAI_LEGACY_MODEL_LIST:-0}
       - SERVER_HOST=0.0.0.0
       - SERVER_PORT=8080
       - SERVER_MODE=\${SERVER_MODE:-release}

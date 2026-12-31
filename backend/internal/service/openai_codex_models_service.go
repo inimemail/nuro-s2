@@ -124,6 +124,7 @@ func isRetryableCodexModelsManifestTransportError(err error) bool {
 }
 
 type codexModelsManifestRequest struct {
+	discovery           bool
 	url                 string
 	headers             http.Header
 	proxyURL            string
@@ -365,6 +366,10 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 	if err != nil || manifest == nil {
 		return manifest, err
 	}
+	return s.projectCatalogManifest(ctx, account, group, manifest, ifNoneMatch, true)
+}
+
+func (s *OpenAIGatewayService) projectCatalogManifest(ctx context.Context, account *Account, group *Group, manifest *CodexModelsManifest, ifNoneMatch string, filterChannel bool) (*CodexModelsManifest, error) {
 	body, err := projectCodexManifestForAccount(manifest.Body, account)
 	if err == nil && account.IsOpenAIApiKey() && len(account.GetModelMapping()) > 0 {
 		body, err = adjustAPIKeyCodexModelsManifest(body, account)
@@ -378,9 +383,11 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 	if body, _, err = filterRetiredOpenAIPublicModelsBody(body, []Account{*account}, true); err != nil {
 		return nil, err
 	}
-	body, err = s.filterChannelManifest(ctx, group, account, body)
-	if err != nil {
-		return nil, err
+	if filterChannel {
+		body, err = s.filterChannelManifest(ctx, group, account, body)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if account.Platform == PlatformOpenAI && account.IsOpenAIApiKey() {
 		body = projectMiniMaxImages(body, []Account{*account}, false)
@@ -401,11 +408,17 @@ func (s *OpenAIGatewayService) fetchRawCodexModelsManifest(ctx context.Context, 
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_CREDENTIALS_FAILED", "resolve credential account: %v", err)
 	}
+	return s.fetchCodexFromCredential(ctx, account, credAccount, clientVersion, ifNoneMatch, false)
+}
+
+// Discovery has its own bounded cache and never invokes scheduler failure handling.
+func (s *OpenAIGatewayService) fetchCodexFromCredential(ctx context.Context, account, credAccount *Account, clientVersion, ifNoneMatch string, discovery bool) (*CodexModelsManifest, error) {
 	clientVersion = strings.TrimSpace(clientVersion)
 	if clientVersion == "" {
 		clientVersion = openAICodexProbeVersion
 	}
 
+	var err error
 	requestEndpoint := chatgptCodexModelsURL
 	authToken := ""
 	useAPIKeyUpstream := false
@@ -453,12 +466,31 @@ func (s *OpenAIGatewayService) fetchRawCodexModelsManifest(ctx context.Context, 
 	}
 
 	headers := make(http.Header)
+	var taskRepo *catalogAgentTaskRepo
 	if useAPIKeyUpstream {
 		headers.Set("Authorization", "Bearer "+authToken)
 		credAccount.ApplyHeaderOverrides(headers)
 	} else {
-		authHeaders, authErr := s.buildOpenAIAuthenticationHeaders(ctx, credAccount, authToken)
-		if authErr != nil {
+		var authHeaders http.Header
+		if discovery && credAccount.IsOpenAIAgentIdentity() {
+			if s.accountRepo == nil {
+				return nil, errCatalogUnavailable
+			}
+			// A refresh can overlap a preview reading this account or a sibling
+			// using the same parent. Task registration replaces Credentials.
+			// Keep the shared registration lock and persistence, but never
+			// clear the live conversation pool from a catalog request.
+			local := *credAccount
+			credAccount = &local
+			taskRepo = &catalogAgentTaskRepo{
+				AccountRepository: s.accountRepo, accountID: local.ID,
+				expected: local.Credentials, proxyID: local.ProxyID,
+			}
+			authHeaders, err = buildAgentIdentityAuthenticationHeaders(ctx, taskRepo, nil, &s.agentIdentityTaskMu, credAccount)
+		} else {
+			authHeaders, err = s.buildOpenAIAuthenticationHeaders(ctx, credAccount, authToken)
+		}
+		if err != nil {
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_AUTH_FAILED", "failed to build Codex models authentication")
 		}
 		for key, values := range authHeaders {
@@ -481,20 +513,23 @@ func (s *OpenAIGatewayService) fetchRawCodexModelsManifest(ctx context.Context, 
 		}
 	}
 	request := codexModelsManifestRequest{
-		url: requestURL.String(), headers: headers, proxyURL: proxyURL,
+		discovery: discovery,
+		url:       requestURL.String(), headers: headers, proxyURL: proxyURL,
 		accountID: account.ID, credentialAccountID: credAccount.ID,
 		credentialAccount: credAccount, accountConcurrency: account.Concurrency,
 		useAPIKeyUpstream: useAPIKeyUpstream,
 	}
-	if useAPIKeyUpstream {
+	if useAPIKeyUpstream && !discovery {
 		return s.fetchCachedAPIKeyCodexModelsManifest(ctx, request, ifNoneMatch)
 	}
 	manifest, fetchErr := s.fetchCodexModelsManifestUpstream(ctx, request, ifNoneMatch)
-	if fetchErr == nil && account.IsOpenAIOAuth() && !account.IsCredentialShadow() && !account.IsOpenAIAgentIdentity() && authToken != "" {
+	// Only a real Codex request may warm the existing Messages ToolSearch
+	// cache. Ordinary list discovery (including admin refresh) must not.
+	if !discovery && fetchErr == nil && account.IsOpenAIOAuth() && !account.IsCredentialShadow() && !account.IsOpenAIAgentIdentity() && authToken != "" {
 		s.codexToolSearchCache.store(account.ID, authToken, manifest, time.Now())
 	}
 	var upstreamErr *codexModelsManifestUpstreamError
-	if errors.As(fetchErr, &upstreamErr) && upstreamErr.statusCode == http.StatusUnauthorized && !credAccount.IsOpenAIAgentIdentity() {
+	if !discovery && errors.As(fetchErr, &upstreamErr) && upstreamErr.statusCode == http.StatusUnauthorized && !credAccount.IsOpenAIAgentIdentity() {
 		s.handleOpenAIAccountUpstreamError(ctx, account, upstreamErr.statusCode, upstreamErr.headers, upstreamErr.body)
 	}
 	if !credAccount.IsOpenAIAgentIdentity() || agentIdentityTaskRecoveryWasTried(ctx) ||
@@ -502,6 +537,12 @@ func (s *OpenAIGatewayService) fetchRawCodexModelsManifest(ctx context.Context, 
 		return manifest, fetchErr
 	}
 	expectedTaskID := credAccount.GetCredential("task_id")
+	if taskRepo != nil {
+		if err := ensureAgentIdentityTaskForAccount(ctx, taskRepo, nil, &s.agentIdentityTaskMu, credAccount, expectedTaskID); err != nil {
+			return nil, fetchErr
+		}
+		return s.fetchCodexFromCredential(markAgentIdentityTaskRecoveryTried(ctx), account, credAccount, clientVersion, ifNoneMatch, true)
+	}
 	if recoveryErr := s.recoverAgentIdentityTask(ctx, credAccount, expectedTaskID); recoveryErr != nil {
 		return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_AUTH_FAILED", "Agent Identity task recovery failed")
 	}
@@ -642,6 +683,9 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 	if err != nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_REQUEST_FAILED", "create Codex models request failed")
 	}
+	if request.discovery {
+		req = req.WithContext(WithHTTPUpstreamRedirectsDisabled(req.Context()))
+	}
 	req.Header = request.headers.Clone()
 	if ifNoneMatch = strings.TrimSpace(ifNoneMatch); ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
@@ -661,6 +705,11 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 		})
 		if clientErr != nil {
 			return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_PROXY_INVALID", "invalid proxy configuration")
+		}
+		if request.discovery {
+			local := *client
+			local.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &local
 		}
 		resp, err = client.Do(req)
 	}
@@ -713,7 +762,14 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 	}
 	upstreamBody := body
 	if request.useAPIKeyUpstream {
-		body = convertOpenAIModelListToCodexManifest(body)
+		if request.discovery {
+			body, err = convertCatalogCodexList(body)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			body = convertOpenAIModelListToCodexManifest(body)
+		}
 		body = applyAccountImageInputCatalog(body, request.url, request.credentialAccount)
 	}
 	if err := validateCodexModelsManifestEnvelope(body); err != nil {

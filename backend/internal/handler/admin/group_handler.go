@@ -854,3 +854,42 @@ func (h *GroupHandler) UpdateSortOrder(c *gin.Context) {
 
 	response.Success(c, gin.H{"message": "Sort order updated successfully"})
 }
+
+// ModelCatalog only exposes the saved group configuration to administrators.
+func (h *GroupHandler) ModelCatalog(catalog *service.OpenAIModelCatalog) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if catalog == nil {
+			response.Success(c, gin.H{"legacy": true})
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "Invalid group ID")
+			return
+		}
+		g, err := h.adminService.GetGroup(c.Request.Context(), id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if g == nil || g.Platform != service.PlatformOpenAI {
+			response.BadRequest(c, "OpenAI group required")
+			return
+		}
+		var accountID int64
+		if raw := c.Query("account_id"); raw != "" {
+			accountID, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || accountID <= 0 {
+				response.BadRequest(c, "Invalid account ID")
+				return
+			}
+		}
+		result, err := catalog.List(c.Request.Context(), g, "", c.Request.Method == "POST", accountID)
+		if err != nil {
+			response.Error(c, 503, "Model catalog temporarily unavailable")
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		response.Success(c, result)
+	}
+}

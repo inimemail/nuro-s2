@@ -12,6 +12,8 @@
       <button
         type="button"
         data-testid="codex-manifest-toggle"
+        role="switch"
+        :aria-checked="config.enabled"
         :class="[
           'relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors',
           config.enabled ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600',
@@ -44,9 +46,9 @@
         <span
           v-for="id in config.account_ids"
           :key="id"
-          class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+          class="inline-flex max-w-full items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
         >
-          {{ accountLabel(id) }}
+          <span class="truncate" :title="accountLabel(id)">{{ accountLabel(id) }}</span>
           <button
             type="button"
             class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
@@ -58,24 +60,43 @@
         </span>
       </div>
 
-      <div class="relative" ref="searchContainerRef">
+      <p v-if="config.account_ids.length >= 10" class="text-xs text-gray-500">{{ t("admin.groups.catalog.limit") }}</p>
+      <div v-else class="relative" ref="searchContainerRef">
         <input
           v-model="searchKeyword"
           type="text"
           class="input text-sm"
           data-testid="codex-manifest-search"
           :placeholder="t('admin.groups.codexModelsManifest.searchPlaceholder')"
+          :aria-label="t('admin.groups.codexModelsManifest.accounts')"
+          :aria-busy="searching"
+          @keydown.enter.prevent
           @input="searchAccounts"
           @focus="onSearchFocus"
         />
         <div
-          v-if="showDropdown && (searchResults.length > 0 || searchKeyword.trim() !== '')"
+          v-if="showDropdown"
           class="absolute z-50 mt-1 max-h-48 w-full overflow-auto rounded-lg border bg-white shadow-lg dark:border-dark-600 dark:bg-dark-800"
           data-testid="codex-manifest-dropdown"
         >
           <p
-            v-if="searchResults.length === 0"
-            class="px-3 py-2 text-sm text-gray-400"
+            v-if="searching"
+            role="status"
+            class="flex items-center gap-2 px-3 py-2.5 text-sm text-gray-500 dark:text-gray-400"
+          >
+            <Icon name="refresh" size="sm" class="motion-safe:animate-spin" />
+            {{ t("admin.groups.codexModelsManifest.searching") }}
+          </p>
+          <div v-else-if="searchFailed" class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+            <span role="alert" class="text-red-600 dark:text-red-400">{{ t("admin.groups.codexModelsManifest.searchFailed") }}</span>
+            <button type="button" class="btn btn-secondary btn-sm shrink-0" @click="searchAccounts">
+              {{ t("admin.groups.catalog.reload") }}
+            </button>
+          </div>
+          <p
+            v-else-if="searchResults.length === 0"
+            role="status"
+            class="px-3 py-2 text-sm text-gray-500 dark:text-gray-400"
             data-testid="codex-manifest-search-empty"
           >
             {{ t("admin.groups.codexModelsManifest.searchEmpty") }}
@@ -84,7 +105,7 @@
             v-for="account in searchResults"
             :key="account.id"
             type="button"
-            class="w-full px-3 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-dark-700"
+            class="w-full break-all px-3 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-dark-700"
             :class="{ 'opacity-50': config.account_ids.includes(account.id) }"
             :disabled="config.account_ids.includes(account.id)"
             @click="selectAccount(account)"
@@ -107,6 +128,8 @@
         <button
           type="button"
           data-testid="codex-manifest-fallback-toggle"
+          role="switch"
+          :aria-checked="config.fallback_to_scheduler"
           :class="[
             'relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors',
             config.fallback_to_scheduler ? 'bg-primary-500' : 'bg-gray-300 dark:bg-dark-600',
@@ -135,7 +158,7 @@
     <p v-else class="text-xs text-gray-500 dark:text-gray-400">
       {{ t("admin.groups.codexModelsManifest.disabledHint") }}
     </p>
-    <label class="flex items-start gap-3 border-t border-gray-200 pt-3 dark:border-dark-600">
+    <label class="mt-3 flex items-start gap-3 border-t border-gray-200 pt-3 dark:border-dark-600">
       <input
         type="checkbox"
         class="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-500 dark:bg-dark-700"
@@ -151,12 +174,14 @@
         </span>
       </span>
     </label>
+    <ModelCatalogPanel :key="groupId" :group-id="groupId" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import ModelCatalogPanel from "./ModelCatalogPanel.vue";
 import Icon from "@/components/icons/Icon.vue";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
 import { adminAPI } from "@/api/admin";
@@ -187,6 +212,8 @@ const accountLabel = (id: number) =>
 
 const searchKeyword = ref("");
 const searchResults = ref<SimpleAccount[]>([]);
+const searching = ref(false);
+const searchFailed = ref(false);
 const showDropdown = ref(false);
 const showValidationError = ref(false);
 const searchContainerRef = ref<HTMLElement | null>(null);
@@ -212,26 +239,48 @@ const searchRunner = useKeyedDebouncedSearch<SimpleAccount[]>({
     return res.items.map((account) => ({ id: account.id, name: account.name }));
   },
   onSuccess: (_key, result) => {
+    searching.value = false;
     searchResults.value = result;
   },
   onError: () => {
+    searching.value = false;
+    searchFailed.value = true;
     searchResults.value = [];
   },
 });
 
-const searchAccounts = () =>
+const resetSearch = () => {
+  searchRunner.clearAll();
+  searching.value = false;
+  searchFailed.value = false;
+  searchResults.value = [];
+  searchKeyword.value = "";
+  showDropdown.value = false;
+  showValidationError.value = false;
+};
+watch(() => props.groupId, () => {
+  resetSearch();
+  localNames.value = {};
+});
+watch(() => config.value.enabled, resetSearch);
+
+const searchAccounts = () => {
+  // Remove the previous keyword's selectable rows before the debounce starts.
+  searchResults.value = [];
+  searchFailed.value = false;
+  searching.value = true;
+  showDropdown.value = true;
   searchRunner.trigger("codex-manifest", searchKeyword.value);
+};
 const onSearchFocus = () => {
   showDropdown.value = true;
   if (searchResults.value.length === 0) searchAccounts();
 };
 const selectAccount = (account: SimpleAccount) => {
-  if (props.modelValue.account_ids.includes(account.id)) return;
+  if (props.modelValue.account_ids.length >= 10 || props.modelValue.account_ids.includes(account.id)) return;
   localNames.value[account.id] = account.name;
   emitUpdate({ account_ids: [...props.modelValue.account_ids, account.id] });
-  searchKeyword.value = "";
-  showDropdown.value = false;
-  showValidationError.value = false;
+  resetSearch();
 };
 const removeAccount = (id: number) =>
   emitUpdate({ account_ids: props.modelValue.account_ids.filter((item) => item !== id) });

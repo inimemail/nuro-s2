@@ -12,6 +12,37 @@ import type {
   PaginatedResponse
 } from '@/types'
 
+export interface CatalogAccount {
+  id: number
+  name: string
+  state: 'ok' | 'pending' | 'stale' | 'error' | 'declared'
+  status?: number
+  updated?: number
+  count: number
+  mappings?: Record<string, string>
+}
+
+export interface GroupCatalog {
+  legacy?: false
+  models: string[]
+  sources: Record<string, number[]>
+  accounts: CatalogAccount[]
+  ready: number
+  fallback: boolean
+  refreshing: boolean
+  updated: number
+}
+
+export async function getModelCatalog(id: number, refresh = false, accountId?: number, signal?: AbortSignal) {
+  const { data } = await apiClient.request<GroupCatalog | { legacy: true }>({
+    url: `/admin/groups/${id}/model-catalog`,
+    method: refresh ? 'POST' : 'GET',
+    params: accountId ? { account_id: accountId } : undefined,
+    signal
+  })
+  return data
+}
+
 export interface LiveCapability {
   supported: boolean
   reason?: string
@@ -364,6 +395,7 @@ export const groupsAPI = {
   getById,
   getCompositeRoutes,
   getModelsListCandidates,
+  getModelCatalog,
   create,
   duplicate,
   update,

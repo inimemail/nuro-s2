@@ -54,9 +54,9 @@ func TestCNBridgeNativeFailureNotSuccess(t *testing.T) {
 				case "responses_stream":
 					_, err = svc.handleResponsesStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), apicompat.ResponsesClientToolMapping{})
 				case "chat_buffer":
-					_, err = svc.handleCCBufferedFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now())
+					_, err = svc.handleCCBufferedFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), "")
 				case "chat_stream":
-					_, err = svc.handleCCStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), false)
+					_, err = svc.handleCCStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), false, "")
 				}
 				if err == nil {
 					t.Errorf("%s accepted as success: status=%d body=%s", kind, rec.Code, rec.Body.String())
@@ -239,9 +239,9 @@ func TestCNBridgeNativeToolSuccessAndUsage(t *testing.T) {
 				case "responses_stream":
 					result, err = svc.handleResponsesStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), apicompat.ResponsesClientToolMapping{})
 				case "chat_buffer":
-					result, err = svc.handleCCBufferedFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now())
+					result, err = svc.handleCCBufferedFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), "")
 				case "chat_stream":
-					result, err = svc.handleCCStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), true)
+					result, err = svc.handleCCStreamingFromNativeAnthropic(resp, c, "test", "test", "test", nil, time.Now(), true, "")
 				}
 				require.NoError(t, err)
 				require.Equal(t, 200, rec.Code)
