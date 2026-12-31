@@ -29,6 +29,10 @@ func TestContentModerationProviderAuditDoesNotCountTowardAutoBan(t *testing.T) {
 		}))
 	}
 
+	require.NoError(t, repo.CreateLog(ctx, &service.ContentModerationLog{
+		UserID: &user.ID, Action: "log_only", Flagged: true, Mode: service.ContentModerationModePreBlock,
+		HighestCategory: "openai_safety:invalid_prompt",
+	}))
 	count, err := repo.CountFlaggedByUserSince(ctx, user.ID, time.Now().Add(-time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, 1, count)

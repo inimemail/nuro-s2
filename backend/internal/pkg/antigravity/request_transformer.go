@@ -589,12 +589,16 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 
 			// 解析 content
 			resultContent := parseToolResultContent(block.Content, block.IsError)
+			responseKey := "result"
+			if allowDummyThought && block.IsError {
+				responseKey = "error"
+			}
 
 			toolResults = append(toolResults, GeminiPart{
 				FunctionResponse: &GeminiFunctionResponse{
 					Name: funcName,
 					Response: map[string]any{
-						"result": resultContent,
+						responseKey: resultContent,
 					},
 					ID: block.ToolUseID,
 				},

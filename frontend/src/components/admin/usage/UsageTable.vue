@@ -473,7 +473,10 @@ const isGeminiThinkingTierBaseResponse = (sent: string, response: string): boole
   const sentName = normalizeAuditModelName(sent)
   if (!sentName.startsWith('gemini-') || !GEMINI_THINKING_TIER_SUFFIX.test(sentName)) return false
   const base = sentName.replace(GEMINI_THINKING_TIER_SUFFIX, '')
-  return base !== 'gemini' && base === normalizeAuditModelName(response)
+  const observed = normalizeAuditModelName(response)
+  return (base !== 'gemini' && base === observed) ||
+    (base === 'gemini-helium' && observed === 'gemini-4-helium') ||
+    (base === 'gemini-4-helium' && observed === 'gemini-helium')
 }
 
 const auditMismatch = (row: { upstream_model_mismatch?: boolean | null, model?: string, upstream_model?: string | null, upstream_response_model?: string | null }) =>

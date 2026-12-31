@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,7 +61,10 @@ type ChannelMonitorRunner struct {
 	tasks   map[int64]*scheduledMonitor
 	wg      sync.WaitGroup
 	started bool
-	stopped bool
+	// Non-nil only while a startup query is in progress. Concurrent CRUD wins.
+	loadingChanges  map[int64]struct{}
+	loadingOverflow bool
+	stopped         bool
 
 	// inFlight 跟踪正在执行的 monitor.ID。fire 调度前会检查避免重复提交，
 	// 防止单次检测耗时 > interval 时同一 monitor 被并发执行。
@@ -102,6 +106,10 @@ func newChannelMonitorRunner(svc monitorRunnerSvc, settingService *SettingServic
 // Start 加载所有 enabled monitor 并为每个建立独立定时任务。
 // 调用方需保证只调一次（wire ProvideChannelMonitorRunner 内只调一次）。
 func (r *ChannelMonitorRunner) Start() {
+	r.startWithTimer(time.After)
+}
+
+func (r *ChannelMonitorRunner) startWithTimer(after func(time.Duration) <-chan time.Time) {
 	if r == nil || r.svc == nil {
 		return
 	}
@@ -111,19 +119,84 @@ func (r *ChannelMonitorRunner) Start() {
 		return
 	}
 	r.started = true
+	r.loadingChanges = make(map[int64]struct{})
+	r.wg.Add(1)
 	r.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), monitorStartupLoadTimeout)
-	defer cancel()
-	enabled, err := r.svc.ListEnabledMonitors(ctx)
-	if err != nil {
-		slog.Error("channel_monitor: load enabled monitors failed at startup", "error", err)
+	if r.loadStartup() {
+		r.wg.Done()
 		return
 	}
-	for _, m := range enabled {
-		r.Schedule(m)
+	go r.retryStartup(after)
+}
+
+func (r *ChannelMonitorRunner) retryStartup(after func(time.Duration) <-chan time.Time) {
+	defer r.wg.Done()
+	for delay := 5 * time.Second; ; delay = min(time.Minute, delay*2) {
+		wait := delay - rand.N(delay/10)
+		select {
+		case <-r.parentCtx.Done():
+			return
+		case <-after(wait):
+		}
+		r.mu.Lock()
+		if r.stopped {
+			r.mu.Unlock()
+			return
+		}
+		r.loadingChanges = make(map[int64]struct{})
+		r.loadingOverflow = false
+		r.mu.Unlock()
+		if r.loadStartup() {
+			return
+		}
 	}
-	slog.Info("channel_monitor: runner started", "scheduled_tasks", len(enabled))
+}
+
+func (r *ChannelMonitorRunner) loadStartup() bool {
+	ctx, cancel := context.WithTimeout(r.parentCtx, monitorStartupLoadTimeout)
+	enabled, err := r.svc.ListEnabledMonitors(ctx)
+	cancel()
+	r.mu.Lock()
+	changes := r.loadingChanges
+	r.loadingChanges = nil
+	if r.stopped {
+		r.mu.Unlock()
+		return true
+	}
+	if err != nil || r.loadingOverflow {
+		overflow := r.loadingOverflow
+		r.mu.Unlock()
+		slog.Warn("channel_monitor: startup load will retry", "error", err, "concurrent_change_limit", overflow)
+		return false
+	}
+	for _, m := range enabled {
+		if m == nil || !m.Enabled || m.IntervalSeconds <= 0 {
+			continue
+		}
+		if _, changed := changes[m.ID]; changed {
+			continue
+		}
+		interval := time.Duration(m.IntervalSeconds) * time.Second
+		if existing := r.tasks[m.ID]; existing != nil && existing.interval == interval && existing.name == m.Name {
+			continue
+		}
+		r.scheduleLocked(m, interval)
+	}
+	count := len(r.tasks)
+	r.mu.Unlock()
+	slog.Info("channel_monitor: startup load complete", "scheduled_tasks", count)
+	return true
+}
+
+func (r *ChannelMonitorRunner) noteStartupChangeLocked(id int64) {
+	if r.loadingChanges == nil {
+		return
+	}
+	if len(r.loadingChanges) >= 8192 {
+		r.loadingOverflow = true
+		return
+	}
+	r.loadingChanges[id] = struct{}{}
 }
 
 // Schedule 为指定监控创建（或重置）独立定时任务。
@@ -162,6 +235,11 @@ func (r *ChannelMonitorRunner) Schedule(m *ChannelMonitor) {
 			"monitor_id", m.ID, "name", m.Name)
 		return
 	}
+	r.noteStartupChangeLocked(m.ID)
+	r.scheduleLocked(m, interval)
+	r.mu.Unlock()
+}
+func (r *ChannelMonitorRunner) scheduleLocked(m *ChannelMonitor, interval time.Duration) {
 	if existing, ok := r.tasks[m.ID]; ok {
 		existing.cancel()
 	}
@@ -174,8 +252,6 @@ func (r *ChannelMonitorRunner) Schedule(m *ChannelMonitor) {
 	}
 	r.tasks[m.ID] = task
 	r.wg.Add(1)
-	r.mu.Unlock()
-
 	go r.runScheduled(ctx, task)
 }
 
@@ -186,6 +262,7 @@ func (r *ChannelMonitorRunner) Unschedule(id int64) {
 		return
 	}
 	r.mu.Lock()
+	r.noteStartupChangeLocked(id)
 	task, ok := r.tasks[id]
 	if ok {
 		delete(r.tasks, id)

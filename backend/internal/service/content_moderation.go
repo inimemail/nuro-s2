@@ -1365,6 +1365,9 @@ func (s *ContentModerationService) worker(id int) {
 					if task.refusalAction != "" {
 						action = task.refusalAction
 						category = action
+						if category == invalidPromptCategory {
+							action = "safety_refusal"
+						}
 					}
 					log := s.buildLog(task.input, cfg, action, false, category, 0, nil, "", nil, nil, "")
 					s.persistContentModerationLog(ctx, cfg, log, "", false, false)

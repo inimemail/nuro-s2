@@ -316,7 +316,7 @@ func isGeminiThinkingTierBaseResponse(sentModel, responseModel string) bool {
 		return false
 	}
 	response := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(responseModel)), "models/")
-	return response == base
+	return response == base || (base == "gemini-helium" && response == "gemini-4-helium") || (base == "gemini-4-helium" && response == "gemini-helium")
 }
 
 func upstreamModelMismatch(sentModel, responseModel string) *bool {

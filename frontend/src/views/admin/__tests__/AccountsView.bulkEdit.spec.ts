@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import AccountsView from '../AccountsView.vue'
 
 const {
+  getAvailableModels,
   listAccounts,
   listWithEtag,
   getBatchTodayStats,
@@ -16,6 +17,7 @@ const {
   showError,
   showSuccess
 } = vi.hoisted(() => ({
+  getAvailableModels: vi.fn(),
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
   getBatchTodayStats: vi.fn(),
@@ -32,6 +34,7 @@ const {
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
+      getAvailableModels,
       list: listAccounts,
       listWithEtag,
       getBatchTodayStats,
@@ -165,6 +168,7 @@ describe('admin AccountsView bulk edit scope', () => {
   beforeEach(() => {
     localStorage.clear()
 
+    getAvailableModels.mockReset()
     listAccounts.mockReset()
     listWithEtag.mockReset()
     getBatchTodayStats.mockReset()
@@ -195,6 +199,50 @@ describe('admin AccountsView bulk edit scope', () => {
     getUpstreamBillingProbeSettings.mockResolvedValue({ enabled: false, interval_seconds: 5 })
     updateUpstreamBillingProbeSettings.mockImplementation(async settings => settings)
     batchDelete.mockResolvedValue({ total: 0, success: 0, failed: 0 })
+  })
+
+  it('drops stale scheduled model responses after switching, reopening, or unmounting', async () => {
+    const requests: { resolve: (v: unknown) => void; reject: (e: Error) => void }[] = []
+    getAvailableModels.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })))
+    const wrapper = mountAccountsView()
+    await flushPromises()
+    const menu = wrapper.getComponent({ name: 'AccountActionMenu' })
+    const schedule = (id: number) => menu.vm.$emit('schedule', { id, platform: 'openai' })
+    schedule(1)
+    schedule(2)
+    schedule(1)
+    expect(getAvailableModels.mock.calls[0][1].signal.aborted).toBe(true)
+    requests[2].resolve([{ id: 'current' }])
+    requests[1].reject(new Error('late'))
+    requests[0].resolve([{ id: 'old' }])
+    await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.scheduleModelOptions).toEqual([{ label: 'current', value: 'current' }])
+    expect(vm.scheduleModelsFailed).toBe(false)
+    vm.closeSchedulePanel()
+    schedule(1)
+    wrapper.unmount()
+    expect(getAvailableModels.mock.calls[3][1].signal.aborted).toBe(true)
+    requests[3].resolve([{ id: 'after' }])
+    await flushPromises()
+    expect(vm.scheduleModelOptions).toEqual([])
+  })
+
+  it('loads the actual account probe from the account action menu without starting a test', async () => {
+    getAvailableModels.mockResolvedValue([{ id: 'photo', upstream_model: 'gpt-image-2' }])
+    const wrapper = mount(AccountsView, { global: { stubs: {
+      ...accountViewStubs, AccountTestModal: false, BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+      Select: true, TextArea: true
+    } } })
+    try {
+      await flushPromises()
+      wrapper.getComponent({ name: 'AccountActionMenu' }).vm.$emit('test', { id: 21, platform: 'openai', type: 'apikey', name: 'A', status: 'active' })
+      await vi.waitFor(() => expect(wrapper.text()).toContain('gpt-image-2'), { timeout: 5000 })
+      expect(getAvailableModels).toHaveBeenCalledWith(21, expect.objectContaining({ manual: true }))
+      expect(wrapper.text()).toContain('admin.accounts.imageTestMode')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('duplicates through the action menu once while pending and reloads the list', async () => {

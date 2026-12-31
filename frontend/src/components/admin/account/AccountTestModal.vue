@@ -41,19 +41,28 @@
         </span>
       </div>
 
-      <div v-if="grokNeedsModel || isTypeSafeAccount" class="space-y-1.5">
-        <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-          {{ t('admin.accounts.selectTestModel') }}
-        </label>
-        <Select
-          v-model="selectedModelId"
-          :options="testModelOptions"
-          :disabled="loadingModels || status === 'connecting'"
-          value-key="id"
-          label-key="display_name"
-          :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
-        />
-      </div>
+      <AccountTestModelFields
+        v-if="grokNeedsModel || isTypeSafeAccount"
+        :key="account?.id"
+        v-model="selectedModelId"
+        v-model:mode="testMode"
+        :models="testModelOptions"
+        :openAI="isOpenAIAccount"
+        :passthrough="isAccountTestPassthrough(account)"
+        :oauth="account?.type === 'oauth'"
+        :api-key="account?.type === 'apikey'"
+        :loading="loadingModels"
+        :busy="status === 'connecting'"
+        :error="modelLoadError"
+        :target="selectedTarget"
+        :image="supportsImageTest"
+        @retry="loadAvailableModels"
+      />
+      <SeedanceTaskTester
+        v-if="show && account?.platform === 'openai' && account.type === 'apikey' && isSeedanceEnabled(account.credentials)"
+        :key="account.id"
+        :model="selectedModelId"
+      />
 
       <div v-if="supportsImageTest || grokSupportsPrompt" class="space-y-1.5">
         <TextArea
@@ -186,7 +195,7 @@
       </Teleport>
 
       <!-- Test Info -->
-      <div class="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-gray-400">
+      <div v-if="!videoProbe" class="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-gray-400">
         <div class="flex items-center gap-3">
           <span class="flex items-center gap-1">
             <Icon name="grid" size="sm" :stroke-width="2" />
@@ -221,10 +230,10 @@
         </button>
         <button
           @click="startTest"
-          :disabled="status === 'connecting' || loadingModels || !grokCanStart"
+          :disabled="status === 'connecting' || !canTest"
           :class="[
             'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-all',
-            status === 'connecting' || loadingModels || !grokCanStart
+            status === 'connecting' || !canTest
               ? 'cursor-not-allowed bg-primary-400 text-white'
               : status === 'success'
                 ? 'bg-green-500 text-white hover:bg-green-600'
@@ -264,11 +273,14 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import { Icon } from '@/components/icons'
+import SeedanceTaskTester from '@/components/account/SeedanceTaskTester.vue'
+import { isSeedanceEnabled } from '@/utils/seedance'
 import { useClipboard } from '@/composables/useClipboard'
 import { adminAPI } from '@/api/admin'
 import { useGrokAccountTest, type AccountTestModel } from '@/composables/useGrokAccountTest'
 import type { Account } from '@/types'
-import { isOpenAIAccountTestImageModel, sortAccountTestModels } from '@/utils/accountTestModels'
+import AccountTestModelFields from '@/components/account/AccountTestModelFields.vue'
+import { type OpenAITestMode, isAccountTestPassthrough, isOpenAIAccountTestImageModel, previewAccountTestTarget, sortAccountTestModels } from '@/utils/accountTestModels'
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -317,7 +329,26 @@ const grokTestModeOptions = computed(() => [
   { value: 'stt', label: t('admin.accounts.grokModes.stt') }, { value: 'realtime', label: t('admin.accounts.grokModes.realtime') },
 ])
 const loadingModels = ref(false)
+const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
+const modelLoadError = ref('')
+const testMode = ref<OpenAITestMode>('default')
 let modelGeneration = 0
+let modelsRequest: AbortController | undefined
+function cancelModelLoad() {
+  modelGeneration++
+  modelsRequest?.abort()
+  modelsRequest = undefined
+}
+const modelIndex = computed(() => new Map(availableModels.value.map(item => [item.id, item])))
+const selectedTarget = computed(() => previewAccountTestTarget(props.account, selectedModelId.value, modelIndex.value.get(selectedModelId.value)))
+const videoProbe = computed(() => isOpenAIAccount.value && props.account?.type === 'oauth' && testMode.value === 'video_read')
+const canTest = computed(() => {
+  if (videoProbe.value) return true
+  if (loadingModels.value || !grokCanStart.value) return false
+  if (!isOpenAIAccount.value) return true
+  if (modelLoadError.value || !selectedModelId.value.trim()) return false
+  return testMode.value === 'default' || modelIndex.value.has(selectedModelId.value)
+})
 let abortController: AbortController | null = null
 const generatedImages = ref<PreviewImage[]>([])
 const generatedVideos = ref<string[]>([])
@@ -332,8 +363,7 @@ const supportsGeminiImageTest = computed(() => {
 
 const supportsOpenAIImageTest = computed(() => {
   if (props.account?.platform !== 'openai') return false
-  const model = availableModels.value.find(model => model.id === selectedModelId.value)
-  return isOpenAIAccountTestImageModel(model?.upstream_model || selectedModelId.value, props.account.type)
+  return testMode.value === 'default' && isOpenAIAccountTestImageModel(selectedTarget.value || selectedModelId.value, props.account.type)
 })
 
 const supportsImageTest = computed(() => supportsGeminiImageTest.value || supportsOpenAIImageTest.value)
@@ -341,7 +371,7 @@ const supportsImageTest = computed(() => supportsGeminiImageTest.value || suppor
 watch(
   () => [props.show, props.account?.id] as const,
   ([show]) => {
-    modelGeneration++
+    cancelModelLoad()
     abortStream()
     availableModels.value = []
     selectedModelId.value = ''
@@ -349,13 +379,22 @@ watch(
     testPrompt.value = ''
     clearGrokMedia()
     grokTestMode.value = 'text'
+    testMode.value = 'default'
+    modelLoadError.value = ''
     resetState()
     if (show && props.account) void loadAvailableModels()
   },
   { immediate: true }
 )
 
+watch(testMode, () => {
+  if (status.value !== 'connecting') resetState()
+  if (!videoProbe.value && testMode.value !== 'default' && !modelIndex.value.has(selectedModelId.value)) {
+    selectedModelId.value = availableModels.value[0]?.id || ''
+  }
+})
 watch(selectedModelId, () => {
+  if (isOpenAIAccount.value && !videoProbe.value && status.value !== 'connecting') resetState()
   if (supportsImageTest.value && !testPrompt.value.trim()) {
     testPrompt.value = t('admin.accounts.imagePromptDefault')
   }
@@ -365,11 +404,15 @@ async function loadAvailableModels() {
   const account = props.account
   if (!account) return
 
+  modelsRequest?.abort()
+  const request = new AbortController()
+  modelsRequest = request
   const generation = ++modelGeneration
   const current = () => props.show && props.account?.id === account.id && generation === modelGeneration
   loadingModels.value = true
+  modelLoadError.value = ''
   try {
-    const models = await adminAPI.accounts.getAvailableModels(account.id)
+    const models = await adminAPI.accounts.getAvailableModels(account.id, { signal: request.signal, manual: account.platform === 'openai' })
     if (!current()) return
     availableModels.value = sortAccountTestModels(models, account.platform)
     // Default selection by platform
@@ -378,7 +421,7 @@ async function loadAvailableModels() {
         selectedModelId.value = 'jev-latest'
       } else if (account.platform === 'grok') {
         selectedModelId.value = testModelOptions.value[0]?.id || ''
-      } else if (account.platform === 'gemini') {
+      } else if (account.platform === 'gemini' || account.platform === 'openai') {
         selectedModelId.value = availableModels.value[0].id
       } else {
         // Try to select Sonnet as default, otherwise use first model
@@ -386,9 +429,9 @@ async function loadAvailableModels() {
         selectedModelId.value = sonnetModel?.id || availableModels.value[0].id
       }
     }
-  } catch (error) {
+  } catch {
     if (!current()) return
-    console.error('Failed to load available models:', error)
+    modelLoadError.value = t('admin.accounts.testModelsFailed')
     // Fallback to empty list
     availableModels.value = []
     selectedModelId.value = ''
@@ -409,7 +452,7 @@ function resetState() {
 }
 
 const handleClose = () => {
-  modelGeneration++
+  cancelModelLoad()
   abortStream()
   emit('close')
 }
@@ -421,7 +464,7 @@ function abortStream() {
 }
 
 onBeforeUnmount(() => {
-  modelGeneration++
+  cancelModelLoad()
   abortStream()
 })
 
@@ -448,7 +491,7 @@ const scrollToBottom = async () => {
 
 const startTest = async () => {
   const account = props.account
-  if (!props.show || !account || loadingModels.value || !grokCanStart.value || status.value === 'connecting') return
+  if (!props.show || !account || !canTest.value || status.value === 'connecting') return
 
   resetState()
   status.value = 'connecting'
@@ -463,7 +506,7 @@ const startTest = async () => {
   const current = () => props.show && props.account?.id === account.id && abortController === controller
   let timedOut = false
   // Match the account modal's browser deadline for OpenAI text tests.
-  const timeout = account.platform === 'openai' && !supportsImageTest.value
+  const timeout = account.platform === 'openai' && !supportsImageTest.value && testMode.value === 'default'
     ? setTimeout(() => {
       if (!current()) return
       timedOut = true
@@ -485,9 +528,10 @@ const startTest = async () => {
       },
       body: JSON.stringify({
         ...grokRequestFields.value,
-        model_id: isGrokAccount.value ? grokRequestModel.value : selectedModelId.value,
+        expected_image: isOpenAIAccount.value && testMode.value === 'default' ? supportsOpenAIImageTest.value : undefined,
+        model_id: videoProbe.value ? '' : (isGrokAccount.value ? grokRequestModel.value : selectedModelId.value),
         prompt: isGrokAccount.value || supportsImageTest.value ? testPrompt.value.trim() : '',
-        mode: isGrokAccount.value ? grokTestMode.value : 'default'
+        mode: isGrokAccount.value ? grokTestMode.value : (isOpenAIAccount.value ? testMode.value : 'default')
       }),
       signal: controller.signal
     })

@@ -72,23 +72,46 @@ func NewIdentityService(cache IdentityCache) *IdentityService {
 	return &IdentityService{cache: cache}
 }
 
+var cliIdentityUA = regexp.MustCompile(`^claude-cli/[0-9]{1,3}\.[0-9]{1,6}\.[0-9]{1,6}( \((external|internal), (cli|sdk-cli|claude-vscode|claude-desktop)(, [a-zA-Z0-9._-]+)*\))?$`)
+
+// Do not persist another SDK's headers in a shared account fingerprint.
+func validCLIIdentity(ua, lang, version string) bool {
+	if len(ua) > 256 || lang != "" && lang != "js" || !cliIdentityUA.MatchString(ua) {
+		return false
+	}
+	major, _, _, ok := parseUserAgentVersion(ua)
+	current, _, _, known := parseUserAgentVersion("claude-cli/" + version)
+	return ok && major > 0 && known && major <= current+2
+}
+
 // GetOrCreateFingerprint 获取或创建账号的指纹
 // 如果缓存存在，检测user-agent版本，新版本则更新
 // 如果缓存不存在，生成随机ClientID并从请求头创建指纹，然后缓存
 func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID int64, headers http.Header) (*Fingerprint, error) {
 	// 尝试从缓存获取指纹
+	version := claudeCLIVersionForContext(ctx)
+	clientUA := headers.Get("User-Agent")
+	valid := validCLIIdentity(clientUA, headers.Get("X-Stainless-Lang"), version)
 	cached, err := s.cache.GetFingerprint(ctx, accountID)
 	if err == nil && cached != nil {
 		needWrite := false
 
 		// 检查客户端的user-agent是否是更新版本
-		clientUA := headers.Get("User-Agent")
-		if clientUA != "" && isNewerVersion(clientUA, cached.UserAgent) {
+		snapshot := *cached
+		cached = &snapshot
+		invalidCache := !validCLIIdentity(cached.UserAgent, cached.StainlessLang, version)
+		if invalidCache {
+			id, stamp := cached.ClientID, cached.UpdatedAt
+			*cached = defaultFingerprint
+			cached.UserAgent = "claude-cli/" + version + " (external, cli)"
+			cached.ClientID, cached.UpdatedAt = id, stamp
+		}
+		if valid && isNewerVersion(clientUA, cached.UserAgent) {
 			// 版本升级：merge 语义 — 仅更新请求中实际携带的字段，保留缓存值
 			// 避免缺失的头被硬编码默认值覆盖（如新 CLI 版本 + 旧 SDK 默认值的不一致）
 			mergeHeadersIntoFingerprint(cached, headers)
 			needWrite = true
-			logger.LegacyPrintf("service.identity", "Updated fingerprint for account %d: %s (merge update)", accountID, clientUA)
+			logger.LegacyPrintf("service.identity", "Updated fingerprint for account %d (merge update)", accountID)
 		} else if time.Since(time.Unix(cached.UpdatedAt, 0)) > 24*time.Hour {
 			// 距上次写入超过24小时，续期TTL
 			needWrite = true
@@ -104,8 +127,12 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 	}
 
 	// 缓存不存在或解析失败，创建新指纹
-	fp := s.createFingerprintFromHeaders(headers)
-	if headers.Get("User-Agent") == "" {
+	var fp *Fingerprint
+	if valid {
+		fp = s.createFingerprintFromHeaders(headers)
+	} else {
+		fallback := defaultFingerprint
+		fp = &fallback
 		fp.UserAgent = "claude-cli/" + claudeCLIVersionForContext(ctx) + " (external, cli)"
 	}
 
@@ -118,7 +145,7 @@ func (s *IdentityService) GetOrCreateFingerprint(ctx context.Context, accountID 
 		logger.LegacyPrintf("service.identity", "Warning: failed to cache fingerprint for account %d: %v", accountID, err)
 	}
 
-	logger.LegacyPrintf("service.identity", "Created new fingerprint for account %d with client_id: %s", accountID, fp.ClientID)
+	logger.LegacyPrintf("service.identity", "Created new fingerprint for account %d", accountID)
 	return fp, nil
 }
 

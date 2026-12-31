@@ -536,6 +536,9 @@ var (
 // ErrNoAvailableAccounts 表示没有可用的账号
 var ErrNoAvailableAccounts = errors.New("no available accounts")
 
+// Preserve the general selection error for existing fallback decisions.
+var ErrChannelModelRestricted = fmt.Errorf("%w: channel pricing restriction", ErrNoAvailableAccounts)
+
 // ErrClaudeCodeOnly 表示分组仅允许 Claude Code 客户端访问
 var ErrClaudeCodeOnly = errors.New("this group only allows Claude Code clients")
 
@@ -1789,7 +1792,7 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, ErrChannelModelRestricted
 	}
 
 	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
@@ -1840,7 +1843,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, ErrChannelModelRestricted
 	}
 
 	var stickyAccountID int64
@@ -2540,11 +2543,12 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 
 	if len(candidates) == 0 {
-		if channelRestrictedCount > 0 {
+		// A partially denied pool may also contain temporarily unavailable accounts.
+		if channelRestrictedCount > 0 && channelRestrictedCount == len(accounts) {
 			slog.Warn("channel pricing restriction blocked request",
 				"group_id", derefGroupID(groupID), "model", requestedModel,
 				"restricted_accounts", channelRestrictedCount, "total_accounts", len(accounts))
-			return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+			return nil, ErrChannelModelRestricted
 		}
 		return nil, ErrNoAvailableAccounts
 	}
@@ -2698,7 +2702,7 @@ func (s *GatewayService) SelectRequiredAccountWithLoadAwareness(
 	}
 	ctx = s.withGroupContext(ctx, group)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, ErrChannelModelRestricted
 	}
 
 	platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group)

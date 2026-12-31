@@ -6,6 +6,11 @@
     @close="emit('close')"
   >
     <div class="space-y-4">
+      <div v-if="modelsLoading || modelsFailed || !modelOptions.length" role="status"
+           class="flex items-center justify-between gap-3 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:bg-dark-700 dark:text-dark-200">
+        <span>{{ modelsLoading ? t('common.loading') : t(modelsFailed ? 'admin.accounts.testModelsFailed' : 'admin.accounts.testModelsEmpty') }}</span>
+        <button v-if="modelsFailed" class="btn btn-secondary btn-sm" @click="emit('retry-models')">{{ t('common.retry') }}</button>
+      </div>
       <!-- Add Plan Button -->
       <div class="flex items-center justify-between">
         <p class="text-sm text-gray-500 dark:text-gray-400">
@@ -35,6 +40,7 @@
             </label>
             <Select
               v-model="newPlan.model_id"
+              :disabled="modelsLoading || modelsFailed"
               :options="modelOptions"
               :placeholder="t('admin.scheduledTests.model')"
               :searchable="modelOptions.length > 5"
@@ -117,7 +123,7 @@
           </button>
           <button
             @click="handleCreate"
-            :disabled="!newPlan.model_id || !newPlan.cron_expression || creating"
+            :disabled="modelsLoading || modelsFailed || !newPlan.model_id || !newPlan.cron_expression || creating"
             class="flex items-center gap-1.5 rounded-lg bg-primary-500 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Icon v-if="creating" name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
@@ -247,7 +253,7 @@
                 <Select
                   v-model="editForm.model_id"
                   :options="modelOptions"
-                  :placeholder="t('admin.scheduledTests.model')"
+                  :placeholder="editForm.model_id || t('admin.scheduledTests.model')"
                   :searchable="modelOptions.length > 5"
                 />
               </div>
@@ -485,9 +491,12 @@ const props = defineProps<{
   show: boolean
   accountId: number | null
   modelOptions: SelectOption[]
+  modelsLoading?: boolean
+  modelsFailed?: boolean
 }>()
 
 const emit = defineEmits<{
+  (e: 'retry-models'): void
   (e: 'close'): void
 }>()
 
@@ -552,6 +561,8 @@ watch(
     expandedPlanId.value = null
     expandedResultIds.clear()
     editingPlanId.value = null
+    // Drafts belong to this dialog session, even if the next account has the same model.
+    resetNewPlan()
     deletingPlan.value = null
     showAddForm.value = false
     showDeleteConfirm.value = false
@@ -587,7 +598,7 @@ async function loadPlans() {
 }
 
 const handleCreate = async () => {
-  if (!props.accountId || !props.show || creating.value || !newPlan.model_id || !newPlan.cron_expression) return
+  if (!props.accountId || !props.show || disposed || props.modelsLoading || props.modelsFailed || creating.value || !newPlan.model_id || !newPlan.cron_expression) return
   const version = session
   const submittedForm = JSON.stringify(newPlan)
   creating.value = true

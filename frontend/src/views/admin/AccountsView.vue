@@ -472,7 +472,7 @@
     <ReAuthAccountModal v-if="showReAuth" :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal v-if="showTest" :show="showTest" :account="testingAcc" @close="closeTestModal" @account-updated="handleAccountUpdated" />
     <AccountStatsModal v-if="showStats" :show="showStats" :account="statsAcc" @close="closeStatsModal" />
-    <ScheduledTestsPanel v-if="showSchedulePanel" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
+    <ScheduledTestsPanel v-if="showSchedulePanel" :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" :models-loading="scheduleModelsLoading" :models-failed="scheduleModelsFailed" @retry-models="scheduleAcc && handleSchedule(scheduleAcc)" @close="closeSchedulePanel" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :position="menu.pos" :duplicating="menu.acc != null && duplicatingAccountIDs.has(menu.acc.id)" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @revert-proxy-fallback="handleRevertProxyFallback" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal v-if="showSync" :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal v-if="showImportData" :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
@@ -2462,19 +2462,37 @@ const closeStatsModal = () => { showStats.value = false; statsAcc.value = null }
 const closeReAuthModal = () => { showReAuth.value = false; reAuthAcc.value = null }
 const handleTest = (a: Account) => { warmAccountRowActionChunks(); testingAcc.value = a; showTest.value = true }
 const handleViewStats = (a: Account) => { warmAccountRowActionChunks(); statsAcc.value = a; showStats.value = true }
+let scheduleRequest: AbortController | undefined
+const scheduleModelsLoading = ref(false)
+const scheduleModelsFailed = ref(false)
 const handleSchedule = async (a: Account) => {
+  scheduleRequest?.abort()
+  const request = new AbortController()
+  scheduleRequest = request
+  const current = () => scheduleRequest === request && showSchedulePanel.value && scheduleAcc.value?.id === a.id
+  scheduleModelsLoading.value = true
+  scheduleModelsFailed.value = false
   warmAccountRowActionChunks()
   scheduleAcc.value = a
   scheduleModelOptions.value = []
   showSchedulePanel.value = true
   try {
-    const models = await adminAPI.accounts.getAvailableModels(a.id)
+    const models = await adminAPI.accounts.getAvailableModels(a.id, { signal: request.signal })
+    if (!current()) return
     scheduleModelOptions.value = models.map((m: ClaudeModel) => ({ value: m.id, label: m.display_name || m.id }))
   } catch {
-    scheduleModelOptions.value = []
+    if (current()) scheduleModelsFailed.value = true
+  } finally {
+    if (current()) scheduleModelsLoading.value = false
   }
 }
-const closeSchedulePanel = () => { showSchedulePanel.value = false; scheduleAcc.value = null; scheduleModelOptions.value = [] }
+const closeSchedulePanel = () => {
+  scheduleRequest?.abort()
+  scheduleRequest = undefined
+  showSchedulePanel.value = false
+  scheduleAcc.value = null
+  scheduleModelOptions.value = []
+}
 const handleReAuth = (a: Account) => { warmAccountRowActionChunks(); reAuthAcc.value = a; showReAuth.value = true }
 const duplicatingAccountIDs = ref(new Set<number>())
 const handleDuplicateAccount = async (a: Account) => {
@@ -2658,6 +2676,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  closeSchedulePanel()
   disposed = true
   resetAutoRefreshCache()
   cancelAccountEditorChunkWarmup()

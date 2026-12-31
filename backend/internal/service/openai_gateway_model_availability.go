@@ -42,11 +42,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 
 	diag := ModelAvailabilityDiagnosis{}
 	var earliest time.Duration
+	allLimited := true
 	for i := range accounts {
 		diag.HasAccountsInPool = true
 		if supportsOpenAIRequestModel(&accounts[i], requestedModel, false) {
 			diag.HasModelSupport = true
-			wait := persistedAccountCooldown(ctx, &accounts[i], requestedModel)
+			wait, limited := persistedAccountCooldown(ctx, &accounts[i], requestedModel)
+			allLimited = allLimited && limited && accounts[i].Platform == platform
 			if wait <= 0 {
 				return diag
 			}
@@ -56,6 +58,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		}
 	}
 	diag.RetryAfterSeconds = clientRetryAfterSeconds(earliest, s.cfg)
+	diag.AllRateLimited = diag.HasModelSupport && allLimited && diag.RetryAfterSeconds > 0
 	return diag
 }
 

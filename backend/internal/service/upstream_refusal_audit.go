@@ -8,6 +8,32 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const invalidPromptCategory = "openai_safety:invalid_prompt"
+
+func invalidPromptWarning(payload []byte) bool {
+	root := gjson.ParseBytes(payload)
+	objects := [3]gjson.Result{root.Get("error"), root.Get("response.error")}
+	if root.Get("type").String() == "error" {
+		objects[2] = root
+	}
+	for _, obj := range objects {
+		if !obj.IsObject() || obj.Get("code").String() != "invalid_prompt" {
+			continue
+		}
+		message := obj.Get("message")
+		if message.Type != gjson.String {
+			continue
+		}
+		msg := strings.ToLower(message.String())
+		for _, phrase := range []string{"flagged as potentially violating", "usage policy violation", "violating our usage policies", "violates our usage policies", "limited access to this content for safety reasons", "flagged by our safety system", "blocked by our safety system", "rejected by our safety system", "content policy violation", "violates our safety policy"} {
+			if strings.Contains(msg, phrase) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 const refusalActionKey = "moderation.refusal_action"
 
 // Use structured error metadata only. Never retain prompts, upstream text or credentials.
@@ -39,7 +65,10 @@ func observeUpstreamRefusal(c *gin.Context, a *Account, model string, payload []
 			action = "claude_safeguard"
 		}
 	}
-	if action != "" && (action == "claude_safeguard" || c.GetString(refusalActionKey) == "") {
+	if action == "" && a.IsOpenAI() && invalidPromptWarning(payload) {
+		action = invalidPromptCategory
+	}
+	if action != "" && (action == "claude_safeguard" || c.GetString(refusalActionKey) == "" || c.GetString(refusalActionKey) == invalidPromptCategory) {
 		c.Set(refusalActionKey, action)
 	}
 }
@@ -54,7 +83,7 @@ func (s *ContentModerationService) RecordUpstreamRefusal(c *gin.Context, input C
 		action = "cyber_policy"
 	}
 	switch action {
-	case "cyber_policy", "claude_safeguard", "safety_refusal":
+	case "cyber_policy", "claude_safeguard", "safety_refusal", invalidPromptCategory:
 	default:
 		return
 	}

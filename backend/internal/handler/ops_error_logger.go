@@ -432,7 +432,7 @@ func markOpsRoutingCapacityLimited(c *gin.Context) {
 }
 
 func markOpsRoutingCapacityLimitedIfNoAvailable(c *gin.Context, err error) {
-	if !isOpsNoAvailableAccountError(err) {
+	if errors.Is(err, service.ErrChannelModelRestricted) || !isOpsNoAvailableAccountError(err) {
 		return
 	}
 	markOpsRoutingCapacityLimited(c)

@@ -15,6 +15,30 @@ describe('scheduled test drafts', () => {
     api.listByAccount.mockResolvedValue([])
   })
 
+  it('clears unsaved model, schedule and recovery settings on account switch and reopen', async () => {
+    const wrapper = mount(ScheduledTestsPanel, {
+      props: { show: true, accountId: 1, modelOptions: [{ value: 'old', label: 'Old' }] },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Icon: true, HelpTooltip: true, Toggle: true, Select: input, Input: input } }
+    })
+    const vm = wrapper.vm as any
+    try {
+      for (const action of ['switch', 'reopen']) {
+        Object.assign(vm.newPlan, { model_id: 'old', cron_expression: '*/30 * * * *', max_results: '7', auto_recover: true })
+        if (action === 'switch') {
+          await wrapper.setProps({ accountId: 2, modelsLoading: true, modelOptions: [] })
+        } else {
+          await wrapper.setProps({ show: false })
+          await wrapper.setProps({ show: true })
+        }
+        expect(vm.newPlan).toMatchObject({ model_id: '', cron_expression: '', max_results: '100', auto_recover: false })
+        await vm.handleCreate()
+        expect(api.create).not.toHaveBeenCalled()
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a new plan draft typed while the previous plan is being created', async () => {
     let resolve!: () => void
     api.create.mockReturnValueOnce(new Promise<void>(done => { resolve = done }))

@@ -931,15 +931,33 @@ func summarizeOpenAIWSReadCloseError(err error) (status string, reason string) {
 		return "-", "-"
 	}
 	closeStatus := fmt.Sprintf("%d(%s)", int(statusCode), statusCode.String())
-	closeReason := "-"
-	var closeErr coderws.CloseError
-	if errors.As(err, &closeErr) {
-		reasonText := strings.TrimSpace(closeErr.Reason)
-		if reasonText != "" {
-			closeReason = normalizeOpenAIWSLogValue(reasonText)
-		}
+	return normalizeOpenAIWSLogValue(closeStatus), "peer_close"
+}
+
+// OpenAIWSErrorClassForLog never renders peer-supplied close reasons,
+// request URLs or wrapped provider error messages.
+func OpenAIWSErrorClassForLog(err error) string {
+	switch {
+	case err == nil:
+		return "-"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case coderws.CloseStatus(err) != -1:
+		return "peer_close"
+	case errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed):
+		return "connection_closed"
 	}
-	return normalizeOpenAIWSLogValue(closeStatus), closeReason
+	var dialErr *openAIWSDialError
+	if errors.As(err, &dialErr) && dialErr != nil {
+		return classifyOpenAIWSDialError(err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "network_timeout"
+	}
+	return "transport_error"
 }
 
 func unwrapOpenAIWSDialBaseError(err error) error {
@@ -2087,23 +2105,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if err != nil {
 		return nil, wrapOpenAIWSFallback("build_ws_url", err)
 	}
-	wsHost := "-"
-	wsPath := "-"
-	if parsed, parseErr := url.Parse(wsURL); parseErr == nil && parsed != nil {
-		if h := strings.TrimSpace(parsed.Host); h != "" {
-			wsHost = normalizeOpenAIWSLogValue(h)
-		}
-		if p := strings.TrimSpace(parsed.Path); p != "" {
-			wsPath = normalizeOpenAIWSLogValue(p)
-		}
-	}
-	logOpenAIWSModeDebug(
-		"dial_target account_id=%d account_type=%s ws_host=%s ws_path=%s",
-		account.ID,
-		account.Type,
-		wsHost,
-		wsPath,
-	)
+	logOpenAIWSModeDebug("dial_target account_id=%d account_type=%s", account.ID, account.Type)
 
 	// Resolve the fingerprint once per attempt and apply the same IDs to the
 	// WS payload and handshake headers. Re-stage on every failover attempt so a
@@ -2292,27 +2294,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}(),
 	})
 	if err != nil {
-		dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(err)
+		dialStatus, dialClass, dialCloseStatus, _, _, _, _, _ := summarizeOpenAIWSDialError(err)
 		logOpenAIWSModeInfo(
-			"acquire_fail account_id=%d account_type=%s transport=%s reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_new_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
-			account.ID,
-			account.Type,
-			normalizeOpenAIWSLogValue(string(decision.Transport)),
-			normalizeOpenAIWSLogValue(classifyOpenAIWSAcquireError(err)),
-			dialStatus,
-			dialClass,
-			dialCloseStatus,
-			truncateOpenAIWSLogValue(dialCloseReason, openAIWSHeaderValueMaxLen),
-			dialRespServer,
-			dialRespVia,
-			dialRespCFRay,
-			dialRespReqID,
-			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
-			truncateOpenAIWSLogValue(preferredConnID, openAIWSIDValueMaxLen),
-			forceNewConn,
-			wsHost,
-			wsPath,
-			account.ProxyID != nil && account.Proxy != nil,
+			"acquire_fail account_id=%d account_type=%s transport=%s reason=%s dial_status=%d dial_class=%s dial_close_status=%s force_new_conn=%v proxy_enabled=%v",
+			account.ID, account.Type, normalizeOpenAIWSLogValue(string(decision.Transport)),
+			classifyOpenAIWSAcquireError(err), dialStatus, dialClass, dialCloseStatus,
+			forceNewConn, account.ProxyID != nil && account.Proxy != nil,
 		)
 		var dialErr *openAIWSDialError
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && errors.As(err, &dialErr) && isAgentIdentityTaskInvalidWSDialError(dialErr) {
@@ -2418,7 +2405,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
 			account.ID,
 			connID,
-			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
+			OpenAIWSErrorClassForLog(err),
 			resolvePayloadBytes(),
 		)
 		return nil, wrapOpenAIWSFallback("write_request", err)
@@ -2654,7 +2641,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				wroteDownstream,
 				closeStatus,
 				closeReason,
-				truncateOpenAIWSLogValue(readErr.Error(), openAIWSLogValueMaxLen),
+				OpenAIWSErrorClassForLog(readErr),
 				eventCount,
 				tokenEventCount,
 				terminalEventCount,
@@ -3185,20 +3172,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	dedicatedMode := modeRouterV2Enabled && ingressMode == OpenAIWSIngressModeDedicated
 
 	wsURL := ""
-	wsHost := "-"
-	wsPath := "-"
-	if forceHTTPBridge {
-		wsHost = "xai-http-bridge"
-		wsPath = grokChatResponsesEndpoint
-	} else {
+	if !forceHTTPBridge {
 		var err error
 		wsURL, err = s.buildOpenAIResponsesWSURL(account)
 		if err != nil {
 			return fmt.Errorf("build ws url: %w", err)
-		}
-		if parsedURL, parseErr := url.Parse(wsURL); parseErr == nil && parsedURL != nil {
-			wsHost = normalizeOpenAIWSLogValue(parsedURL.Host)
-			wsPath = normalizeOpenAIWSLogValue(parsedURL.Path)
 		}
 	}
 	debugEnabled := isOpenAIWSModeDebugEnabled()
@@ -3787,12 +3765,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	logOpenAIWSModeInfo(
-		"ingress_ws_protocol_confirm account_id=%d account_type=%s transport=%s ws_host=%s ws_path=%s ws_mode=%s store_disabled=%v has_session_hash=%v has_previous_response_id=%v",
+		"ingress_ws_protocol_confirm account_id=%d account_type=%s transport=%s ws_mode=%s store_disabled=%v has_session_hash=%v has_previous_response_id=%v",
 		account.ID,
 		account.Type,
 		normalizeOpenAIWSLogValue(string(wsDecision.Transport)),
-		wsHost,
-		wsPath,
 		normalizeOpenAIWSLogValue(ingressMode),
 		storeDisabled,
 		sessionHash != "",
@@ -3801,11 +3777,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 	if debugEnabled {
 		logOpenAIWSModeDebug(
-			"ingress_ws_start account_id=%d account_type=%s transport=%s ws_host=%s preferred_conn_id=%s has_session_hash=%v has_previous_response_id=%v store_disabled=%v",
+			"ingress_ws_start account_id=%d account_type=%s transport=%s preferred_conn_id=%s has_session_hash=%v has_previous_response_id=%v store_disabled=%v",
 			account.ID,
 			account.Type,
 			normalizeOpenAIWSLogValue(string(wsDecision.Transport)),
-			wsHost,
 			truncateOpenAIWSLogValue(preferredConnID, openAIWSIDValueMaxLen),
 			sessionHash != "",
 			firstPayload.previousResponseID != "",
@@ -3848,27 +3823,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			lease, acquireErr := pool.Acquire(acquireCtx, req)
 			acquireCancel()
 			if acquireErr != nil {
-				dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(acquireErr)
-				logOpenAIWSModeInfo(
-					"ingress_ws_upstream_acquire_fail account_id=%d turn=%d reason=%s dial_status=%d dial_class=%s dial_close_status=%s dial_close_reason=%s dial_resp_server=%s dial_resp_via=%s dial_resp_cf_ray=%s dial_resp_x_request_id=%s cause=%s preferred_conn_id=%s force_preferred_conn=%v ws_host=%s ws_path=%s proxy_enabled=%v",
-					account.ID,
-					turn,
-					normalizeOpenAIWSLogValue(classifyOpenAIWSAcquireError(acquireErr)),
-					dialStatus,
-					dialClass,
-					dialCloseStatus,
-					truncateOpenAIWSLogValue(dialCloseReason, openAIWSHeaderValueMaxLen),
-					dialRespServer,
-					dialRespVia,
-					dialRespCFRay,
-					dialRespReqID,
-					truncateOpenAIWSLogValue(acquireErr.Error(), openAIWSLogValueMaxLen),
-					truncateOpenAIWSLogValue(preferred, openAIWSIDValueMaxLen),
-					forcePreferredConn,
-					wsHost,
-					wsPath,
-					account.ProxyID != nil && account.Proxy != nil,
-				)
+				dialStatus, dialClass, _, _, _, _, _, _ := summarizeOpenAIWSDialError(acquireErr)
+				logOpenAIWSModeDebug("ingress_ws_upstream_acquire_fail account_id=%d turn=%d reason=%s dial_status=%d dial_class=%s force_preferred_conn=%v", account.ID, turn, normalizeOpenAIWSLogValue(classifyOpenAIWSAcquireError(acquireErr)), dialStatus, dialClass, forcePreferredConn)
 				var dialErr *openAIWSDialError
 				if !agentIdentityTaskRecovered && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidWSDialResult(dialStatus, acquireErr) {
 					expectedTaskID := strings.TrimSpace(account.GetCredential("task_id"))
@@ -3903,6 +3859,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						"upstream websocket is busy, please retry later",
 						acquireErr,
 					)
+				}
+				if unsupportedWSHandshake(dialStatus) {
+					return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "upstream websocket protocol is unavailable", acquireErr)
 				}
 				return nil, acquireErr
 			}
@@ -4709,7 +4668,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					account.ID,
 					turn,
 					truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
-					truncateOpenAIWSLogValue(pingErr.Error(), openAIWSLogValueMaxLen),
+					OpenAIWSErrorClassForLog(pingErr),
 				)
 				if forcePreferredConn {
 					// 携带 function_call_output 的请求不能丢弃 previous_response_id：
@@ -5081,7 +5040,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 			"prewarm_write_fail account_id=%d conn_id=%s cause=%s",
 			account.ID,
 			connID,
-			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
+			OpenAIWSErrorClassForLog(err),
 		)
 		return wrapOpenAIWSFallback("prewarm_write", err)
 	}
@@ -5101,7 +5060,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 				connID,
 				closeStatus,
 				closeReason,
-				truncateOpenAIWSLogValue(readErr.Error(), openAIWSLogValueMaxLen),
+				OpenAIWSErrorClassForLog(readErr),
 				prewarmEventCount,
 			)
 			return wrapOpenAIWSFallback("prewarm_"+classifyOpenAIWSReadFallbackReason(readErr), readErr)
@@ -5670,4 +5629,12 @@ func (s *OpenAIGatewayService) clearOpenAIWSFallbackCooling(accountID int64) {
 		return
 	}
 	s.openaiWSFallbackUntil.Delete(accountID)
+}
+
+func unsupportedWSHandshake(status int) bool {
+	switch status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired, http.StatusNotImplemented:
+		return true
+	}
+	return false
 }

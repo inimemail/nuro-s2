@@ -193,6 +193,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	rulesTotal := len(rules)
 	rulesEnabled := 0
 	rulesEvaluated := 0
+	silenceErrors := 0
 	eventsCreated := 0
 	eventsResolved := 0
 	emailsSent := 0
@@ -246,13 +247,14 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 			}
 
 			// Scoped silencing: if a matching silence exists, skip creating a firing event.
-			if s.opsService != nil {
-				platform := strings.TrimSpace(scopePlatform)
-				region := scopeRegion
-				if platform != "" {
-					if ok, err := s.opsService.IsAlertSilenced(ctx, rule.ID, platform, scopeGroupID, region, now); err == nil && ok {
-						continue
-					}
+			if !validAlertScope(rule.Filters, scopeGroupID) {
+				silenceErrors++
+			} else if s.opsService != nil {
+				silenced, checkErr := s.opsService.IsAlertSilenced(ctx, rule.ID, scopePlatform, scopeGroupID, scopeRegion, now)
+				if checkErr != nil {
+					silenceErrors++
+				} else if silenced {
+					continue
 				}
 			}
 
@@ -307,6 +309,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		}
 	}
 
+	if silenceErrors > 0 {
+		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] silence lookups failed: %d", silenceErrors)
+	}
 	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }

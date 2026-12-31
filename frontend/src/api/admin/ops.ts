@@ -1209,6 +1209,14 @@ export async function updateAlertEventStatus(id: number, status: 'resolved' | 'm
   await apiClient.put(`/admin/ops/alert-events/${id}/status`, { status })
 }
 
+export interface AlertSilenceReceipt {
+  rule_id: number
+  platform: string
+  group_id?: number
+  region?: string
+  until: string
+}
+
 export async function createAlertSilence(payload: {
   rule_id: number
   platform: string
@@ -1216,8 +1224,9 @@ export async function createAlertSilence(payload: {
   region?: string | null
   until: string
   reason?: string
-}): Promise<void> {
-  await apiClient.post('/admin/ops/alert-silences', payload)
+}): Promise<AlertSilenceReceipt | undefined> {
+  const { data } = await apiClient.post<AlertSilenceReceipt | undefined>('/admin/ops/alert-silences', payload)
+  return data
 }
 
 // Email notification config

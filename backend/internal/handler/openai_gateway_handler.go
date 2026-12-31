@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -1547,14 +1549,19 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
-	reqModel := modelResult.String()
+	originalMessagesModel := modelResult.String()
+	originalMessagesBody := body
+	reqModel := h.gatewayService.MessagesSelectorModel(apiKey.Group, originalMessagesModel)
+	if reqModel != originalMessagesModel {
+		body = h.gatewayService.ReplaceModelInBody(body, reqModel)
+	}
 	routingModel := service.NormalizeOpenAICompatRequestedModel(reqModel)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c.Request.Context(), apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
 
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
-	setOpsRequestContext(c, reqModel, reqStream)
+	setOpsRequestContext(c, originalMessagesModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
 	if decision := h.checkContentModeration(c, reqLog, apiKey, subject, service.ContentModerationProtocolAnthropicMessages, reqModel, body); decision != nil && decision.Blocked {
@@ -1602,9 +1609,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	if channelMappingMsg.Mapped {
 		affinityModel = channelMappingMsg.MappedModel
 	}
-	sessionHash := h.gatewayService.GeneratePromptCacheBoostAffinitySessionHashForGroupWithMapped(c.Request.Context(), c, apiKey.GroupID, body, reqModel, affinityBody, affinityModel)
+	if reqModel != originalMessagesModel && !channelMappingMsg.Mapped {
+		affinityBody = originalMessagesBody
+		affinityModel = originalMessagesModel
+	}
+	sessionHash := h.gatewayService.GeneratePromptCacheBoostAffinitySessionHashForGroupWithMapped(c.Request.Context(), c, apiKey.GroupID, originalMessagesBody, originalMessagesModel, affinityBody, affinityModel)
 	if sessionHash == "" {
-		sessionHash = h.gatewayService.GenerateSessionHash(c, body)
+		sessionHash = h.gatewayService.GenerateSessionHash(c, originalMessagesBody)
 	}
 	if apiKey.Group != nil && requestPlatform == service.PlatformOpenAI {
 		c.Request = c.Request.WithContext(service.WithOpenAIReasoningEffortPolicyForMessages(c.Request.Context(), body, apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings, apiKey.Group.MaxReasoningEffortOverLimit))
@@ -2602,6 +2613,20 @@ func (h *OpenAIGatewayHandler) acquireResponsesAccountSlot(
 
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint
 // GET /openai/v1/responses (Upgrade: websocket)
+func isOpenAIWSClientEarlyDisconnect(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	switch coderws.CloseStatus(err) {
+	case coderws.StatusNormalClosure, coderws.StatusGoingAway:
+		return true
+	case -1:
+		return errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+	default:
+		return false
+	}
+}
+
 func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	if !isOpenAIWSUpgradeRequest(c.Request) {
 		h.errorResponse(c, http.StatusUpgradeRequired, "invalid_request_error", "WebSocket upgrade required (Upgrade: websocket)")
@@ -2667,9 +2692,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		"missing first response.create message",
 	)
 	if err != nil {
+		if isOpenAIWSClientEarlyDisconnect(err) {
+			reqLog.Debug("openai.websocket_client_closed_before_first_message", zap.Int("status", int(coderws.CloseStatus(err))))
+			if coderws.CloseStatus(err) == coderws.StatusNormalClosure {
+				closeOpenAIClientWS(wsConn, coderws.StatusNormalClosure, "")
+			}
+			return
+		}
 		closeStatus, closeReason := summarizeWSCloseErrorForLog(err)
 		reqLog.Warn("openai.websocket_read_first_message_failed",
-			zap.Error(err),
 			zap.String("client_ip", clientIP),
 			zap.String("close_status", closeStatus),
 			zap.String("close_reason", closeReason),
@@ -3186,7 +3217,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					reqLog.Warn("openai.websocket_partial_error_with_image_result",
 						zap.Int64("account_id", account.ID),
 						zap.Int("image_count", result.ImageCount),
-						zap.Error(turnErr),
+						zap.String("error_class", service.OpenAIWSErrorClassForLog(turnErr)),
 					)
 				}
 				if result == nil {
@@ -3360,7 +3391,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeStatus, closeReason := summarizeWSCloseErrorForLog(err)
 			reqLog.Warn("openai.websocket_proxy_failed",
 				zap.Int64("account_id", account.ID),
-				zap.Error(err),
 				zap.String("close_status", closeStatus),
 				zap.String("close_reason", closeReason),
 			)
@@ -4079,21 +4109,13 @@ func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, deci
 }
 
 func summarizeWSCloseErrorForLog(err error) (string, string) {
-	if err == nil {
-		return "-", "-"
-	}
 	statusCode := coderws.CloseStatus(err)
+	var local *service.OpenAIWSClientCloseError
+	if errors.As(err, &local) && local != nil {
+		statusCode = local.StatusCode()
+	}
 	if statusCode == -1 {
-		return "-", "-"
+		return "-", service.OpenAIWSErrorClassForLog(err)
 	}
-	closeStatus := fmt.Sprintf("%d(%s)", int(statusCode), statusCode.String())
-	closeReason := "-"
-	var closeErr coderws.CloseError
-	if errors.As(err, &closeErr) {
-		reason := strings.TrimSpace(closeErr.Reason)
-		if reason != "" {
-			closeReason = reason
-		}
-	}
-	return closeStatus, closeReason
+	return fmt.Sprintf("%d(%s)", int(statusCode), statusCode.String()), service.OpenAIWSErrorClassForLog(err)
 }

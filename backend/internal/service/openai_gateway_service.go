@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -669,8 +670,59 @@ func (s *OpenAIGatewayService) IsModelRestricted(ctx context.Context, groupID in
 	return s.channelService.IsModelRestricted(ctx, groupID, model)
 }
 
+// MessagesSelectorModel accepts Claude Code's suffix only for a known
+// OpenAI target. A cold channel snapshot or explicit alias wins over syntax.
+func (s *OpenAIGatewayService) MessagesSelectorModel(group *Group, raw string) string {
+	if group == nil || group.Platform != PlatformOpenAI || len(raw) <= 4 || !strings.EqualFold(raw[len(raw)-4:], "[1m]") {
+		return raw
+	}
+	base := raw
+	for len(base) >= 4 && strings.EqualFold(base[len(base)-4:], "[1m]") {
+		base = strings.TrimSpace(base[:len(base)-4])
+	}
+	if base == "" || strings.Contains(strings.ToLower(base), "[1m]") {
+		return raw
+	}
+	if _, ok := group.MessagesDispatchModelConfig.ExactModelMappings[raw]; ok {
+		return raw
+	}
+	if _, ok := group.ModelRouting[raw]; ok {
+		return raw
+	}
+	// A wildcard may address the suffixed model separately. A compatibility
+	// selector must never move that request to a different account list.
+	if route := group.GetRoutingAccountIDs(raw); len(route) > 0 && !slices.Equal(route, group.GetRoutingAccountIDs(base)) {
+		return raw
+	}
+	for _, name := range group.ModelsListConfig.Models {
+		if strings.EqualFold(name, raw) {
+			return raw
+		}
+	}
+	if s != nil && s.channelService != nil {
+		cache, _ := s.channelService.cache.Load().(*channelCache)
+		if cache == nil || time.Since(cache.loadedAt) >= channelCacheTTL {
+			return raw
+		}
+		if ch := cache.channelByGroupID[group.ID]; ch != nil && ch.IsActive() {
+			lk := &channelLookup{cache: cache, channel: ch, platform: PlatformOpenAI}
+			if resolveMapping(lk, group.ID, raw).Mapped || ch.RestrictModels {
+				return raw
+			}
+		}
+	}
+	if _, configured := group.MessagesDispatchModelConfig.ExactModelMappings[base]; configured {
+		return base
+	}
+	for _, model := range openai.DefaultModels {
+		if model.ID == base {
+			return base
+		}
+	}
+	return raw
+}
+
 // ResolveChannelMappingAndRestrict 解析渠道映射。
-// 模型限制检查已移至调度阶段，restricted 始终返回 false。
 func (s *OpenAIGatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, groupID *int64, model string) (ChannelMappingResult, bool) {
 	if s.channelService == nil {
 		return ChannelMappingResult{MappedModel: model}, false
@@ -2510,7 +2562,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, ErrChannelModelRestricted
 	}
 
 	adaptiveHealth := s.openAIGroupUsesHealthFirst(ctx, groupID)
@@ -2866,7 +2918,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, ErrChannelModelRestricted
 	}
 
 	cfg := s.schedulingConfig()
@@ -9352,7 +9404,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	writeError compatErrorWriter,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponseInternal(resp, c, account, writeError, true, requestedModel...)
+	return s.handleCompatErrorResponseInternal(resp, c, account, writeError, true, false, requestedModel...)
 }
 
 func (s *OpenAIGatewayService) handleCompatErrorResponseInternal(
@@ -9360,7 +9412,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponseInternal(
 	c *gin.Context,
 	account *Account,
 	writeError compatErrorWriter,
-	updateAccountState bool,
+	updateAccountState, messages bool,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -9518,7 +9570,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponseInternal(
 		errType = "api_error"
 	}
 
-	writeError(c, resp.StatusCode, errType, safeUpstreamErrorMessage)
+	code := ""
+	if messages && resp.StatusCode == http.StatusBadRequest && !c.Writer.Written() {
+		code = messagesCompatErrorCode(body)
+	}
+	if code != "" {
+		c.JSON(resp.StatusCode, gin.H{"type": "error", "error": gin.H{"type": errType, "message": safeUpstreamErrorMessage, "code": code}})
+	} else {
+		writeError(c, resp.StatusCode, errType, safeUpstreamErrorMessage)
+	}
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }
 

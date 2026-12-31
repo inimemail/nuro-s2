@@ -52,7 +52,8 @@ type OpsRepository interface {
 	UpdateAlertEventEmailSent(ctx context.Context, eventID int64, emailSent bool) error
 
 	// Alert silences
-	CreateAlertSilence(ctx context.Context, input *OpsAlertSilence) (*OpsAlertSilence, error)
+	GetAlertRuleScope(ctx context.Context, ruleID int64) (map[string]any, time.Time, error)
+	CreateAlertSilence(ctx context.Context, input *OpsAlertSilence, ruleVersion time.Time) (*OpsAlertSilence, error)
 	IsAlertSilenced(ctx context.Context, ruleID int64, platform string, groupID *int64, region *string, now time.Time) (bool, error)
 
 	// Pre-aggregation (hourly/daily) used for long-window dashboard performance.

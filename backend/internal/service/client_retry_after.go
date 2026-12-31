@@ -35,7 +35,7 @@ func retryAfterResponseHeaders(headers http.Header) http.Header {
 
 // SetClientRetryAfter writes only a downstream response hint.
 func SetClientRetryAfter(c *gin.Context, status int, headers http.Header, body []byte, cfg *config.Config) {
-	if c == nil || c.Writer.Written() || status != http.StatusTooManyRequests || isOpenAIUpstreamCapacityShedEvent(body) {
+	if c == nil || c.Writer.Written() || c.Writer.Header().Get("Retry-After") != "" || status != http.StatusTooManyRequests || isOpenAIUpstreamCapacityShedEvent(body) {
 		return
 	}
 	for _, hint := range []struct {

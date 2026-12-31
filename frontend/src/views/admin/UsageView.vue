@@ -623,6 +623,7 @@ const exportToExcel = async () => {
     let total = 0
     let exportedCount = 0
     const XLSX = await import('xlsx')
+    if (c.signal.aborted || exportAbortController !== c) return
     const headers = [
       t('usage.time'), t('admin.usage.user'), t('usage.apiKeyFilter'),
       t('admin.usage.account'), t('usage.model'), t('usage.upstreamModel'), t('usage.reasoningEffort'), t('admin.usage.group'),
@@ -670,7 +671,7 @@ const exportToExcel = async () => {
       if (exportedCount >= total || rows.length < (params.page_size ?? 100)) break
       p++
     }
-    if(!c.signal.aborted) {
+    if (!c.signal.aborted && exportAbortController === c) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
       saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${params.start_date}_to_${params.end_date}.xlsx`)
@@ -679,7 +680,7 @@ const exportToExcel = async () => {
   } catch (error) {
     if (!c.signal.aborted) {
       console.error('Failed to export:', error)
-      appStore.showError('Export Failed')
+      appStore.showError(t('usage.exportFailed'))
     }
   } finally {
     if (exportAbortController === c) {

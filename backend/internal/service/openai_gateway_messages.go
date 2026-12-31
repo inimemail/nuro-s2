@@ -750,7 +750,7 @@ func (s *OpenAIGatewayService) handleAnthropicErrorResponse(
 	account *Account,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponse(resp, c, account, writeAnthropicError, requestedModel...)
+	return s.handleCompatErrorResponseInternal(resp, c, account, writeAnthropicError, true, true, requestedModel...)
 }
 
 func (s *OpenAIGatewayService) handleAnthropicErrorResponseWithoutAccountState(
@@ -759,7 +759,7 @@ func (s *OpenAIGatewayService) handleAnthropicErrorResponseWithoutAccountState(
 	account *Account,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponseInternal(resp, c, account, writeAnthropicError, false, requestedModel...)
+	return s.handleCompatErrorResponseInternal(resp, c, account, writeAnthropicError, false, true, requestedModel...)
 }
 
 // handleAnthropicBufferedStreamingResponse reads all Responses SSE events from
@@ -1503,6 +1503,30 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			c.Writer.Flush()
 		}
 	}
+}
+
+func messagesCompatErrorCode(body []byte) string {
+	if !gjson.ValidBytes(body) {
+		return ""
+	}
+	code := gjson.GetBytes(body, "error.code")
+	if code.Type != gjson.String {
+		return ""
+	}
+	switch code.String() {
+	case "upstream_error", "invalid_function_parameters", "invalid_request_error", "invalid_argument", "invalid_type", "invalid_value", "invalid_json_schema", "missing_required_parameter", "unsupported_parameter", "unknown_parameter", "context_length_exceeded", "invalid_image_format":
+		// A relay may supply a generic outer code alongside a structured
+		// refusal in the original response. Never infer this from free text.
+		root := gjson.ParseBytes(body)
+		for _, path := range []string{"error.type", "response.error.type", "response.error.code", "incomplete_details.reason", "response.incomplete_details.reason", "stop_reason", "delta.stop_reason"} {
+			switch strings.ToLower(strings.TrimSpace(root.Get(path).String())) {
+			case "content_filter", "content_policy_violation", "moderation_blocked", "safety_violation", "safety_error", "invalid_prompt", "cyber_policy", "refusal", "safeguard", "safeguards", "claude_safeguard":
+				return ""
+			}
+		}
+		return code.String()
+	}
+	return ""
 }
 
 // writeAnthropicError writes an error response in Anthropic Messages API format.

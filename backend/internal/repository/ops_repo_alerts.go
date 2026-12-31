@@ -608,7 +608,14 @@ SET status = $2,
     resolved_at = $3
 WHERE id = $1`
 
-	_, err := r.db.ExecContext(ctx, q, eventID, strings.TrimSpace(status), opsNullTime(resolvedAt))
+	result, err := r.db.ExecContext(ctx, q, eventID, strings.TrimSpace(status), opsNullTime(resolvedAt))
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 
@@ -628,7 +635,23 @@ type opsAlertEventRow interface {
 	Scan(dest ...any) error
 }
 
-func (r *opsRepository) CreateAlertSilence(ctx context.Context, input *service.OpsAlertSilence) (*service.OpsAlertSilence, error) {
+func (r *opsRepository) GetAlertRuleScope(ctx context.Context, id int64) (map[string]any, time.Time, error) {
+	var raw []byte
+	var updated time.Time
+	if err := r.db.QueryRowContext(ctx, "SELECT filters, updated_at FROM ops_alert_rules WHERE id=$1", id).Scan(&raw, &updated); err != nil {
+		return nil, updated, err
+	}
+	var filters map[string]any
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &filters); err != nil {
+			return nil, updated, err
+		}
+	}
+	return filters, updated, nil
+}
+
+// Check the version while locking the matching row for the duration of the insert.
+func (r *opsRepository) CreateAlertSilence(ctx context.Context, input *service.OpsAlertSilence, ruleVersion time.Time) (*service.OpsAlertSilence, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
 	}
@@ -639,9 +662,6 @@ func (r *opsRepository) CreateAlertSilence(ctx context.Context, input *service.O
 		return nil, fmt.Errorf("invalid rule_id")
 	}
 	platform := strings.TrimSpace(input.Platform)
-	if platform == "" {
-		return nil, fmt.Errorf("invalid platform")
-	}
 	if input.Until.IsZero() {
 		return nil, fmt.Errorf("invalid until")
 	}
@@ -656,9 +676,9 @@ INSERT INTO ops_alert_silences (
   reason,
   created_by,
   created_at
-) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,NOW()
 )
+SELECT id, $2, $3, $4, $5, $6, $7, NOW()
+FROM (SELECT id FROM ops_alert_rules WHERE id=$1 AND updated_at=$8 FOR SHARE) AS matching_rule
 RETURNING id, rule_id, platform, group_id, region, until, COALESCE(reason,''), created_by, created_at`
 
 	row := r.db.QueryRowContext(
@@ -670,7 +690,7 @@ RETURNING id, rule_id, platform, group_id, region, until, COALESCE(reason,''), c
 		opsNullString(input.Region),
 		input.Until,
 		opsNullString(input.Reason),
-		opsNullInt64(input.CreatedBy),
+		opsNullInt64(input.CreatedBy), ruleVersion,
 	)
 
 	var out service.OpsAlertSilence
@@ -715,9 +735,6 @@ func (r *opsRepository) IsAlertSilenced(ctx context.Context, ruleID int64, platf
 		return false, fmt.Errorf("invalid rule id")
 	}
 	platform = strings.TrimSpace(platform)
-	if platform == "" {
-		return false, nil
-	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}

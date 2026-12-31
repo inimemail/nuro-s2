@@ -293,11 +293,35 @@ func countGeminiImageOutputs(payload []byte) int {
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		rasterCount := 0
 		svgCount := 0
+		// Borrow substrings only for this candidate. Ordinary inline outputs
+		// need no additional image-sized copy.
+		type pairKey struct{ mime, data string }
+		var pairs map[pairKey]int
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
 			if part.Get("thought").Bool() {
 				return true
 			}
-			switch geminiPartImageKind(part) {
+			kind, mime, content, file := geminiPartImageInfo(part)
+			if kind != geminiImagePartNone {
+				if value, ok := geminiImageIdentity(mime, content, file); ok {
+					if pairs == nil {
+						pairs = make(map[pairKey]int)
+					}
+					key := pairKey{mime, value}
+					if len(pairs) < geminiImageObservationLimit || pairs[key] != 0 {
+						sign := 1
+						if file {
+							sign = -1
+						}
+						mirror := pairs[key]*sign < 0
+						pairs[key] += sign
+						if mirror {
+							return true
+						}
+					}
+				}
+			}
+			switch kind {
 			case geminiImagePartRaster:
 				rasterCount++
 			case geminiImagePartSVG:
@@ -320,6 +344,10 @@ const (
 )
 
 func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
+	kind, _, _, _ := geminiPartImageInfo(part)
+	return kind
+}
+func geminiPartImageInfo(part gjson.Result) (geminiImagePartKind, string, string, bool) {
 	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
 		image := part.Get(key)
 		mimeType := image.Get("mimeType")
@@ -340,10 +368,10 @@ func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
 		}
 		// 只认带有实际数据或 URI 的图片 part；同一个 part 最多计费一次。
 		if data.Type == gjson.String && strings.TrimSpace(data.String()) != "" {
-			return kind
+			return kind, normalizedMIME, data.Str, key == "fileData" || key == "file_data"
 		}
 	}
-	return geminiImagePartNone
+	return geminiImagePartNone, "", "", false
 }
 
 func geminiImageMediaType(value string) string {

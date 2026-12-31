@@ -268,6 +268,29 @@ type coderOpenAIWSClientConn struct {
 
 var _ openaiwsv2.FrameConn = (*coderOpenAIWSClientConn)(nil)
 
+// The websocket writer retains its last context while idle. Drop the parent
+// after the synchronous write, without changing cancellation during the write.
+type wsWriteScope struct {
+	parent atomic.Pointer[context.Context]
+}
+
+func newWSWriteScope(ctx context.Context) *wsWriteScope {
+	s := new(wsWriteScope)
+	s.parent.Store(&ctx)
+	return s
+}
+func (s *wsWriteScope) release() { s.parent.Store(nil) }
+func (s *wsWriteScope) current() context.Context {
+	if p := s.parent.Load(); p != nil {
+		return *p
+	}
+	return context.Background()
+}
+func (s *wsWriteScope) Deadline() (time.Time, bool) { return s.current().Deadline() }
+func (s *wsWriteScope) Done() <-chan struct{}       { return s.current().Done() }
+func (s *wsWriteScope) Err() error                  { return s.current().Err() }
+func (s *wsWriteScope) Value(k any) any             { return s.current().Value(k) }
+
 func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) error {
 	if c == nil || c.conn == nil {
 		return errOpenAIWSConnClosed
@@ -275,7 +298,9 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return wsjson.Write(ctx, c.conn, value)
+	scope := newWSWriteScope(ctx)
+	defer scope.release()
+	return wsjson.Write(scope, c.conn, value)
 }
 
 func (c *coderOpenAIWSClientConn) ReadMessage(ctx context.Context) ([]byte, error) {
@@ -319,7 +344,9 @@ func (c *coderOpenAIWSClientConn) WriteFrame(ctx context.Context, msgType coderw
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return c.conn.Write(ctx, msgType, payload)
+	scope := newWSWriteScope(ctx)
+	defer scope.release()
+	return c.conn.Write(scope, msgType, payload)
 }
 
 func (c *coderOpenAIWSClientConn) Ping(ctx context.Context) error {

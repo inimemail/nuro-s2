@@ -72,6 +72,27 @@ func (m *openAITokenRuntimeMetricsStore) touchNow() {
 	m.lastObservedUnixMs.Store(time.Now().UnixMilli())
 }
 
+func isOnlyCacheCancellation(err error) bool {
+	for err != nil {
+		if err == context.Canceled {
+			return true
+		}
+		if _, joined := err.(interface{ Unwrap() []error }); joined {
+			return false
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
+}
+
+func logOpenAICacheError(ctx context.Context, err error, msg string, attrs ...any) {
+	if ctx != nil && ctx.Err() == context.Canceled && isOnlyCacheCancellation(err) {
+		slog.Debug(msg, attrs...)
+		return
+	}
+	slog.Warn(msg, attrs...)
+}
+
 // OpenAITokenCache token cache interface.
 type OpenAITokenCache = GeminiTokenCache
 
@@ -145,7 +166,7 @@ func (p *OpenAITokenProvider) ForceRefresh(ctx context.Context, account *Account
 	oldToken := strings.TrimSpace(credentialAccount.GetOpenAIAccessToken())
 	if p.tokenCache != nil {
 		if err := p.tokenCache.DeleteAccessToken(ctx, cacheKey); err != nil {
-			slog.Warn("openai_force_refresh_cache_delete_failed", "account_id", credentialAccount.ID, "request_account_id", account.ID, "error", err)
+			logOpenAICacheError(ctx, err, "openai_force_refresh_cache_delete_failed", "account_id", credentialAccount.ID, "request_account_id", account.ID, "error", err)
 		}
 	}
 
@@ -213,7 +234,7 @@ func (p *OpenAITokenProvider) ForceRefresh(ctx context.Context, account *Account
 			}
 		}
 		if err := p.tokenCache.SetAccessToken(ctx, cacheKey, token, ttl); err != nil {
-			slog.Warn("openai_force_refresh_cache_set_failed", "account_id", credentialAccount.ID, "request_account_id", account.ID, "error", err)
+			logOpenAICacheError(ctx, err, "openai_force_refresh_cache_set_failed", "account_id", credentialAccount.ID, "request_account_id", account.ID, "error", err)
 		}
 	}
 	return refreshedAccount, token, nil
@@ -260,7 +281,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 			slog.Debug("openai_token_cache_hit", "account_id", account.ID, "request_account_id", requestAccountID)
 			return token, nil
 		} else if err != nil {
-			slog.Warn("openai_token_cache_get_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", err)
+			logOpenAICacheError(ctx, err, "openai_token_cache_get_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", err)
 		}
 	}
 
@@ -331,7 +352,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 		} else if lockErr != nil {
 			p.metrics.lockAcquireFailure.Add(1)
 			p.metrics.touchNow()
-			slog.Warn("openai_token_lock_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", lockErr)
+			logOpenAICacheError(ctx, lockErr, "openai_token_lock_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", lockErr)
 		} else {
 			p.metrics.lockContention.Add(1)
 			p.metrics.touchNow()
@@ -381,7 +402,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 				}
 			}
 			if err := p.tokenCache.SetAccessToken(ctx, cacheKey, accessToken, ttl); err != nil {
-				slog.Warn("openai_token_cache_set_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", err)
+				logOpenAICacheError(ctx, err, "openai_token_cache_set_failed", "account_id", account.ID, "request_account_id", requestAccountID, "error", err)
 			}
 		}
 	}

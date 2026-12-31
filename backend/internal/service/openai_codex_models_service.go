@@ -20,6 +20,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/tidwall/gjson"
 	"golang.org/x/net/http2"
 	"golang.org/x/sync/singleflight"
 )
@@ -371,6 +372,9 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifestForGroup(ctx context.Cont
 
 func (s *OpenAIGatewayService) projectCatalogManifest(ctx context.Context, account *Account, group *Group, manifest *CodexModelsManifest, ifNoneMatch string, filterChannel bool) (*CodexModelsManifest, error) {
 	body, err := projectCodexManifestForAccount(manifest.Body, account)
+	// Apply the optional passthrough whitelist above before dropping saved
+	// targets for capabilities, retirement and channel listing, as in multi-source catalogs.
+	account = catalogPassthroughView(account)
 	if err == nil && account.IsOpenAIApiKey() && len(account.GetModelMapping()) > 0 {
 		body, err = adjustAPIKeyCodexModelsManifest(body, account)
 	}
@@ -828,6 +832,7 @@ func adjustAPIKeyCodexModelsManifest(body []byte, accounts ...*Account) ([]byte,
 	if err := json.Unmarshal(envelope["models"], &models); err != nil {
 		return nil, fmt.Errorf("decode top-level models array: %w", err)
 	}
+	remaining := (16 << 20) - len(body)
 	changed := false
 	for i, rawModel := range models {
 		var model map[string]json.RawMessage
@@ -849,6 +854,11 @@ func adjustAPIKeyCodexModelsManifest(body []byte, accounts ...*Account) ([]byte,
 			if err != nil {
 				return nil, fmt.Errorf("complete Astra relay descriptor %q: %w", slug, err)
 			}
+			added, err := completeCatalogInstructions(model, remaining)
+			if err != nil {
+				return nil, err
+			}
+			modelChanged = modelChanged || added
 		}
 		_, existingTarget := apiKeyCodexModelsWithoutResponsesLite[slug]
 		if (existingTarget || openai.GPT63ModelID(target) != "") && bytes.Equal(bytes.TrimSpace(model["use_responses_lite"]), []byte("true")) {
@@ -862,6 +872,10 @@ func adjustAPIKeyCodexModelsManifest(body []byte, accounts ...*Account) ([]byte,
 		if err != nil {
 			return nil, fmt.Errorf("encode model %q: %w", slug, err)
 		}
+		remaining -= len(adjusted) - len(rawModel)
+		if remaining < 0 {
+			return nil, errCatalogInvalid
+		}
 		models[i] = adjusted
 		changed = true
 	}
@@ -873,7 +887,28 @@ func adjustAPIKeyCodexModelsManifest(body []byte, accounts ...*Account) ([]byte,
 		return nil, fmt.Errorf("encode top-level models array: %w", err)
 	}
 	envelope["models"] = adjustedModels
-	return json.Marshal(envelope)
+	encoded, err := json.Marshal(envelope)
+	if err == nil && len(encoded) > 16<<20 {
+		return nil, errCatalogInvalid
+	}
+	return encoded, err
+}
+
+// Only complement a locally generated descriptor. Provider fields, including
+// explicit empty strings, remain authoritative.
+func completeCatalogInstructions(model map[string]json.RawMessage, remaining int) (bool, error) {
+	if _, exists := model["base_instructions"]; exists {
+		return false, nil
+	}
+	template := gjson.GetBytes(model["model_messages"], "instructions_template")
+	if template.Type != gjson.String || strings.TrimSpace(template.String()) == "" {
+		return false, nil
+	}
+	if len(template.Raw)+len(`,"base_instructions":`) > remaining {
+		return false, errCatalogInvalid
+	}
+	model["base_instructions"] = json.RawMessage(template.Raw)
+	return true, nil
 }
 
 func completeAstraRelayDescriptor(model map[string]json.RawMessage, target string) (bool, error) {
@@ -956,6 +991,11 @@ func convertOpenAIModelListToCodexManifest(body []byte) []byte {
 	for _, entry := range entries {
 		if id := strings.TrimSpace(entry.ID); id != "" {
 			model := map[string]any{"slug": id}
+			// Astra descriptors acquire their template in adjustAPIKeyCodexModelsManifest.
+			// For generated IDs without a template old clients still require a string.
+			if openai.GPT63ModelID(id) == "" {
+				model["base_instructions"] = ""
+			}
 			if isKimiK31Model(id) {
 				model["default_reasoning_level"] = "high"
 				model["supported_reasoning_levels"] = []map[string]string{

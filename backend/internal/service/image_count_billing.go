@@ -28,6 +28,22 @@ type geminiImageObservation struct {
 
 type geminiCandidateImages struct{ svg, raster int }
 
+// Only an embedded data URI can prove an inline/file mirror without
+// contacting a remote file service. Same MIME alone is not evidence.
+func geminiImageIdentity(mime, content string, file bool) (string, bool) {
+	if !file {
+		return content, true
+	}
+	if len(content) < 5 || !strings.EqualFold(content[:5], "data:") {
+		return content, false
+	}
+	head, raw, ok := strings.Cut(content, ",")
+	if ok && raw != "" && strings.EqualFold(head, "data:"+mime+";base64") {
+		return raw, true
+	}
+	return content, false
+}
+
 // Retain only bounded fingerprints, never provider images. Occurrences within
 // one candidate distinguish repeated images in a snapshot; repeated snapshots
 // and distinct incremental chunks share the same deduplication set.
@@ -54,7 +70,7 @@ func observeGeminiImageCount(c *gin.Context, body []byte) {
 			if index := candidate.Get("index"); index.Exists() {
 				candidateID = index.String()
 			}
-			var occurrences map[[32]byte]int
+			var occurrences [2]map[[32]byte]int
 			for _, part := range candidate.Get("content.parts").Array() {
 				if part.Get("thought").Bool() {
 					continue
@@ -84,12 +100,23 @@ func observeGeminiImageCount(c *gin.Context, body []byte) {
 						state = &geminiImageObservation{seen: make(map[[32]byte]struct{}), candidates: make(map[[32]byte]geminiCandidateImages)}
 						c.Set(geminiImageObservationKey, state)
 					}
-					if occurrences == nil {
-						occurrences = make(map[[32]byte]int)
+					file := key == "fileData" || key == "file_data"
+					payload, embedded := geminiImageIdentity(mime, content, file)
+					identityKind := mime
+					if !embedded {
+						// Provider snapshots may correct the MIME of the same remote file.
+						identityKind = "uri"
 					}
-					digest := sha256.Sum256([]byte(candidateID + "\x00" + content))
-					occurrences[digest]++
-					identity := sha256.Sum256(append(digest[:], []byte(strconv.Itoa(occurrences[digest]))...))
+					side := 0
+					if file {
+						side = 1
+					}
+					if occurrences[side] == nil {
+						occurrences[side] = make(map[[32]byte]int)
+					}
+					digest := sha256.Sum256([]byte(candidateID + "\x00" + identityKind + "\x00" + payload))
+					occurrences[side][digest]++
+					identity := sha256.Sum256(append(digest[:], []byte(strconv.Itoa(occurrences[side][digest]))...))
 					if _, exists := state.seen[identity]; !exists {
 						if len(state.seen) >= geminiImageObservationLimit {
 							state.overflow = true

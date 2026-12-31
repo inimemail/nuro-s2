@@ -65,9 +65,54 @@ const (
 	openAIAccountTestModelRoutingErrorMessage = "Upstream account cannot serve requested model; check model mapping or upstream group config"
 )
 
+// AccountTestExpectedImageKey carries the UI preview only as a safety check.
+// It cannot select an upstream model or authorize a test.
+const AccountTestExpectedImageKey = "account_test_expected_image"
+
+// Capture a single mapping snapshot for the entire admin picker. Background
+// tests and provider adapters use their own established routing rules.
+func NewOpenAIManualTestResolver(account *Account) func(string) (string, bool) {
+	mapping := account.readModelMapping(false)
+	pass := account.IsOpenAIPassthroughEnabled() && !account.IsShadow() && !account.IsImagePoolMode()
+	filter := account.IsOpenAIPassthroughModelFilterEnabled()
+	return func(raw string) (string, bool) {
+		id := strings.TrimSpace(raw)
+		if id == "" || strings.ContainsAny(id, "*?\r\n") {
+			return "", false
+		}
+		target := id
+		if (!pass || filter) && len(mapping) > 0 {
+			mapped, matched := resolveRequestedModelInMapping(mapping, id)
+			if !matched {
+				mapped, matched = resolveRequestedModelInMapping(mapping, normalizeRequestedModelForLookup(account.Platform, id))
+			}
+			if !matched {
+				return "", false
+			}
+			if !pass {
+				target = strings.TrimSpace(mapped)
+			}
+		}
+		if target == "" || strings.ContainsAny(target, "*?\r\n") || isRetiredOpenAISubscriptionModel(account, target) {
+			return "", false
+		}
+		image := isOpenAIImageModel(target) || isGeminiCompatibleImageModel(target)
+		if isGeminiCompatibleImageModel(target) && account.Type != AccountTypeAPIKey {
+			return "", false
+		}
+		if !image && account.IsOpenAIOAuthLike() && !account.IsShadow() && isClearlyForeignOpenAIOAuthTarget(target) {
+			return "", false
+		}
+		if account.IsImagePoolMode() && !image {
+			return "", false
+		}
+		return target, true
+	}
+}
+
 // isOpenAIImageModel checks if the model is an OpenAI image generation model (e.g. gpt-image-2).
 func isOpenAIImageModel(model string) bool {
-	return strings.HasPrefix(strings.ToLower(model), "gpt-image-")
+	return IsGPTImageGenerationModel(model)
 }
 
 // AccountTestService handles account testing operations
@@ -205,6 +250,10 @@ func createTestPayload(modelID string) (map[string]any, error) {
 // modelID is optional - if empty, defaults to claude.DefaultTestModel
 // mode is optional - "compact" routes OpenAI accounts to the /responses/compact probe path
 func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int64, modelID string, prompt string, mode string, media ...AccountTestMedia) error {
+	return s.testConnection(c, accountID, modelID, prompt, mode, true, media...)
+}
+
+func (s *AccountTestService) testConnection(c *gin.Context, accountID int64, modelID, prompt, mode string, manual bool, media ...AccountTestMedia) error {
 	ctx := c.Request.Context()
 	if _, exists := c.Get("account_test_id"); !exists {
 		c.Set("account_test_id", uuid.NewString())
@@ -294,7 +343,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		}
 	}
 	if account.IsOpenAI() {
-		return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode))
+		return s.testOpenAIAccountConnection(c, account, modelID, prompt, normalizeAccountTestMode(mode), manual)
 	}
 
 	if account.IsGrok() {
@@ -764,7 +813,7 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 const openAITextAccountTestTimeout = 3 * time.Minute
 
 // testOpenAIAccountConnection tests an OpenAI account's connection.
-func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
+func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string, manual ...bool) error {
 	ctx := c.Request.Context()
 	mode = normalizeAccountTestMode(mode)
 
@@ -776,7 +825,24 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Align test routing with gateway behavior. Native remote compaction v2 uses
 	// the ordinary /responses model and never applies legacy compact-only mapping.
-	testModelID = account.GetMappedModel(testModelID)
+	expected, hasPreview := c.Get(AccountTestExpectedImageKey)
+	// Only legacy probes without a UI preview may fall back to the default
+	// model. A missing selection must not silently start another test.
+	if len(manual) > 0 && manual[0] && (modelID != "" || hasPreview) {
+		target, ok := NewOpenAIManualTestResolver(account)(modelID)
+		if !ok {
+			return s.sendErrorAndEnd(c, "Model is not available for this account")
+		}
+		if hasPreview && mode == AccountTestModeDefault {
+			image := isOpenAIImageModel(target) || isGeminiCompatibleImageModel(target)
+			if expected != image {
+				return s.sendErrorAndEnd(c, "Model type changed. Reopen the account test and verify the selected model.")
+			}
+		}
+		testModelID = target
+	} else {
+		testModelID = account.GetMappedModel(testModelID)
+	}
 	if mode == AccountTestModeCompact || mode == AccountTestModeCompactLegacy {
 		if mode == AccountTestModeCompactLegacy {
 			fallback := ""
@@ -941,7 +1007,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 				return s.sendErrorAndEnd(c, "Agent Identity task recovery failed")
 			}
 			c.Request = c.Request.WithContext(markAgentIdentityTaskRecoveryTried(ctx))
-			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode)
+			return s.testOpenAIAccountConnection(c, account, modelID, prompt, mode, manual...)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
@@ -2301,7 +2367,7 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 	ginCtx.Request = (&http.Request{}).WithContext(ctx)
 	ginCtx.Set("account_test_source", "background")
 
-	testErr := s.TestAccountConnection(ginCtx, accountID, modelID, "", AccountTestModeDefault)
+	testErr := s.testConnection(ginCtx, accountID, modelID, "", AccountTestModeDefault, false)
 
 	finishedAt := time.Now()
 	body := w.Body.String()

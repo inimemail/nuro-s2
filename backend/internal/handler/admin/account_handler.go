@@ -814,11 +814,12 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 
 // TestAccountRequest represents the request body for testing an account
 type TestAccountRequest struct {
-	ModelID      string `json:"model_id"`
-	Prompt       string `json:"prompt"`
-	Mode         string `json:"mode"`
-	ImageDataURL string `json:"image_data_url"`
-	AudioDataURL string `json:"audio_data_url"`
+	ExpectedImage *bool  `json:"expected_image,omitempty"`
+	ModelID       string `json:"model_id"`
+	Prompt        string `json:"prompt"`
+	Mode          string `json:"mode"`
+	ImageDataURL  string `json:"image_data_url"`
+	AudioDataURL  string `json:"audio_data_url"`
 }
 
 type SyncFromCRSRequest struct {
@@ -849,6 +850,10 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		response.BadRequest(c, "Invalid account test request")
 		return
+	}
+
+	if req.ExpectedImage != nil {
+		c.Set(service.AccountTestExpectedImageKey, *req.ExpectedImage)
 	}
 
 	// Use AccountTestService to test the account with SSE streaming
@@ -2478,6 +2483,10 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 
 	// Handle OpenAI accounts
 	if account.IsOpenAI() {
+		if c.Query("view") == "manual" {
+			response.Success(c, manualOpenAITestModels(account))
+			return
+		}
 		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
 		if account.IsOpenAIPassthroughEnabled() {
 			response.Success(c, service.FilterRetiredOpenAIAccountModels(account, openai.DefaultModels))

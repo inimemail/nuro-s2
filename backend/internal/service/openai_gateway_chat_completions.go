@@ -199,7 +199,11 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 
 	// 1. Parse Chat Completions request
 	var chatReq apicompat.ChatCompletionsRequest
+	liteRequested := account.IsOpenAI() && c != nil && c.Request != nil && isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader))
 	if err := parseChatRequestForBridge(body, account.Platform, &chatReq); err != nil {
+		if liteRequested && !account.IsOpenAIPassthroughEnabled() {
+			return nil, writeLiteChatValidationError(c)
+		}
 		return nil, fmt.Errorf("parse chat completions request: %w", err)
 	}
 	originalModel := chatReq.Model
@@ -247,6 +251,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		responsesBody []byte
 		err           error
 	)
+	lite := liteRequested && chatBridgeSupportsLite(account, originalModel, upstreamModel)
 	if isResponsesShape {
 		responsesBody, err = sjson.SetBytes(body, "model", upstreamModel)
 		if err != nil {
@@ -265,7 +270,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 				responsesBody = stripped
 			}
 		}
-		responsesBody, normalizedServiceTier, err := normalizeResponsesBodyServiceTier(responsesBody)
+		var normalizedServiceTier string
+		responsesBody, normalizedServiceTier, err = normalizeResponsesBodyServiceTier(responsesBody)
 		if err != nil {
 			return nil, fmt.Errorf("normalize service_tier in responses-shape body: %w", err)
 		}
@@ -281,6 +287,21 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	} else {
 		// Normal path: convert Chat Completions → Responses.
 		// ChatCompletionsToResponses always sets Stream=true (upstream always streams).
+		if lite {
+			// Carry the effective effort through the normal model validation,
+			// after deriving the original Chat cache seed.
+			if nested := gjson.GetBytes(body, "reasoning"); nested.Type != gjson.Null {
+				if !nested.IsObject() {
+					return nil, writeLiteChatValidationError(c)
+				}
+				if effort := nested.Get("effort"); effort.Exists() {
+					if effort.Type != gjson.String || (chatReq.ReasoningEffort != "" && chatReq.ReasoningEffort != effort.String()) {
+						return nil, writeLiteChatValidationError(c)
+					}
+					chatReq.ReasoningEffort = effort.String()
+				}
+			}
+		}
 		chatReq.Model = upstreamModel
 		responsesReq, err = chatCompletionsToResponses(s.cfg, &chatReq)
 		if err != nil {
@@ -310,13 +331,31 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	}
 	logger.L().Debug("openai chat_completions: model mapping applied", logFields...)
 
+	if lite && !isResponsesShape {
+		// Ordinary Chat conversion only knows function tools. Restore Lite-specific
+		// declarations from the original field without changing the cache seed.
+		responsesBody, err = restoreLiteChatFields(body, responsesBody)
+		if err != nil {
+			return nil, writeLiteChatValidationError(c)
+		}
+	}
 	if account.IsOpenAIOAuthLike() {
 		var reqBody map[string]any
-		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
+		if err := decodeChatBridgeBody(responsesBody, &reqBody, lite); err != nil {
+			if lite {
+				return nil, writeLiteChatValidationError(c)
+			}
 			return nil, fmt.Errorf("unmarshal for codex transform: %w", err)
 		}
+		if lite {
+			if _, err := normalizeLiteChatRequest(reqBody); err != nil {
+				return nil, writeLiteChatValidationError(c)
+			}
+		}
 		isJSONObjectFormat := strings.EqualFold(strings.TrimSpace(gjson.GetBytes(responsesBody, "text.format.type").String()), "json_object")
+		preserveCallIDs := lite || (!account.IsOpenAIPassthroughEnabled() && chatBridgeCallIDsCollide(reqBody))
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
+			PreserveToolCallIDs:                 preserveCallIDs,
 			SkipDefaultInstructions:             !isResponsesShape,
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
 		})
@@ -341,6 +380,12 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		}
 	}
 
+	if lite && account.Type == AccountTypeAPIKey {
+		responsesBody, err = normalizeLiteBridgeFields(responsesBody)
+		if err != nil {
+			return nil, writeLiteChatValidationError(c)
+		}
+	}
 	promptCacheBoostGeneratedKey := false
 	promptCacheBoostKeyInjected := false
 	promptCacheBoostRetentionInjected := false
@@ -351,7 +396,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		}
 		if trimmedKey := strings.TrimSpace(promptCacheKey); trimmedKey != "" {
 			var reqBody map[string]any
-			if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
+			if err := decodeChatBridgeBody(responsesBody, &reqBody, lite); err != nil {
 				return nil, fmt.Errorf("unmarshal for prompt cache key injection: %w", err)
 			}
 			if existing, ok := reqBody["prompt_cache_key"].(string); !ok || strings.TrimSpace(existing) == "" {
@@ -365,7 +410,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		}
 		if s.isOpenAIPromptCacheBoostRetentionRuntimeEnabled(account) {
 			var reqBody map[string]any
-			if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
+			if err := decodeChatBridgeBody(responsesBody, &reqBody, lite); err != nil {
 				return nil, fmt.Errorf("unmarshal for prompt cache retention injection: %w", err)
 			}
 			if existing, ok := reqBody["prompt_cache_retention"].(string); !ok || strings.TrimSpace(existing) == "" {
@@ -423,6 +468,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	}
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(attemptCtx)
 	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, promptCacheKey, false)
+	if liteRequested && !lite && !account.IsOpenAIPassthroughEnabled() && upstreamReq != nil {
+		upstreamReq.Header.Del(responsesLiteHeader)
+	}
 	releaseUpstreamCtx()
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)
@@ -673,6 +721,35 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	return result, handleErr
 }
 
+// Legacy normalization can turn distinct calls (call_X and fc_X) into
+// the same ID. Check declarations on the already decoded Chat bridge input.
+// Outputs may use legacy spellings for the same call, so don't count them
+// as separate declarations.
+func chatBridgeCallIDsCollide(body map[string]any) bool {
+	input, _ := body["input"].([]any)
+	if len(input) < 2 {
+		return false
+	}
+	seen := make(map[string]string)
+	for _, raw := range input {
+		item, _ := raw.(map[string]any)
+		typ, _ := item["type"].(string)
+		if !isCodexToolCallInputType(typ) {
+			continue
+		}
+		id := firstNonEmptyString(item["call_id"], item["id"])
+		if id == "" {
+			continue
+		}
+		key := normalizeCodexCallID(id)
+		if previous, ok := seen[key]; ok && previous != id {
+			return true
+		}
+		seen[key] = id
+	}
+	return false
+}
+
 func normalizeResponsesRequestServiceTier(req *apicompat.ResponsesRequest) {
 	if req == nil {
 		return
@@ -732,7 +809,7 @@ func (s *OpenAIGatewayService) handleChatCompletionsErrorResponseWithoutAccountS
 	account *Account,
 	requestedModel ...string,
 ) (*OpenAIForwardResult, error) {
-	return s.handleCompatErrorResponseInternal(resp, c, account, writeChatCompletionsError, false, requestedModel...)
+	return s.handleCompatErrorResponseInternal(resp, c, account, writeChatCompletionsError, false, false, requestedModel...)
 }
 
 // handleChatBufferedStreamingResponse reads all Responses SSE events from the

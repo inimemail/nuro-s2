@@ -147,6 +147,40 @@ describe('admin UsageView distribution metric toggles', () => {
     })
   })
 
+  it('cancels during spreadsheet loading and during paging, then allows a fresh download', async () => {
+    const wrapper = mount(UsageView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
+          UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+          UserBalanceHistoryModal: true, Pagination: true, Select: true,
+          DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+          ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
+        }
+      }
+    })
+    try {
+      const state = (wrapper.vm as any).$?.setupState
+      const first = state.exportToExcel()
+      state.cancelExport()
+      await first
+      expect(exportList).not.toHaveBeenCalled()
+      expect(saveAs).not.toHaveBeenCalled()
+      exportList.mockImplementationOnce(() => {
+        state.cancelExport()
+        return Promise.resolve({ items: [], total: 100 })
+      })
+      await state.exportToExcel()
+      expect(exportList).toHaveBeenCalledTimes(1)
+      expect(saveAs).not.toHaveBeenCalled()
+      exportList.mockResolvedValueOnce({ items: [], total: 0 })
+      await state.exportToExcel()
+      expect(saveAs).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('uses the initial filters and order for every export page and its filename', async () => {
     let resolveFirstPage!: (data: unknown) => void
     const firstPageRequested = new Promise<void>(resolve => {

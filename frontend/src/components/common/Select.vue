@@ -136,6 +136,7 @@ interface Props {
   labelKey?: string
   creatable?: boolean
   creatablePrefix?: string
+  uniqueCreate?: boolean
 }
 
 interface Emits {
@@ -253,7 +254,7 @@ const selectedLabel = computed(() => {
 const filteredOptions = computed(() => {
   let opts = props.options as any[]
   if (isSearchable.value && searchQuery.value) {
-    const query = searchQuery.value.toLowerCase()
+    const query = (props.uniqueCreate ? searchQuery.value.trim() : searchQuery.value).toLowerCase()
     opts = opts.filter((opt) => {
       // Match label
       if (getOptionLabel(opt).toLowerCase().includes(query)) return true
@@ -261,11 +262,17 @@ const filteredOptions = computed(() => {
       if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
       return false
     })
-    // In creatable mode, always prepend a fuzzy search option
-    if (props.creatable && searchQuery.value.trim()) {
-      const trimmed = searchQuery.value.trim()
-      const prefix = props.creatablePrefix || t('common.search')
-      opts = [{ [props.valueKey]: trimmed, [props.labelKey]: `${prefix} "${trimmed}"`, _creatable: true }, ...opts]
+    const trimmed = searchQuery.value.trim()
+    if (props.creatable && trimmed) {
+      // Enter selects the first match. An exact public ID must outrank
+      // aliases that merely mention that ID in their description.
+      const exact = props.uniqueCreate ? opts.findIndex(opt => getOptionValue(opt) === trimmed) : -1
+      if (exact > 0) {
+        opts.unshift(...opts.splice(exact, 1))
+      } else if (exact < 0) {
+        const prefix = props.creatablePrefix || t('common.search')
+        opts = [{ [props.valueKey]: trimmed, [props.labelKey]: `${prefix} "${trimmed}"`, _creatable: true }, ...opts]
+      }
     }
   }
   return opts

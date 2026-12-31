@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { alertPriorityLabel } from '../utils/emailSeverity'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import Select from '@/components/common/Select.vue'
@@ -20,7 +21,11 @@ const events = ref<AlertEvent[]>([])
 const hasMore = ref(true)
 let listVersion = 0
 let disposed = false
-onUnmounted(() => { disposed = true; listVersion++ })
+onUnmounted(() => {
+  closeDetail()
+  disposed = true
+  listVersion++
+})
 
 // Detail modal
 const showDetail = ref(false)
@@ -57,10 +62,10 @@ const timeRangeOptions = computed(() => [
 const severity = ref<string>('')
 const severityOptions = computed(() => [
   { value: '', label: t('common.all') },
-  { value: 'P0', label: 'P0' },
-  { value: 'P1', label: 'P1' },
-  { value: 'P2', label: 'P2' },
-  { value: 'P3', label: 'P3' }
+  { value: 'P0', label: alertPriorityLabel('P0', t) },
+  { value: 'P1', label: alertPriorityLabel('P1', t) },
+  { value: 'P2', label: alertPriorityLabel('P2', t) },
+  { value: 'P3', label: alertPriorityLabel('P3', t) }
 ])
 
 const status = ref<string>('')
@@ -200,13 +205,22 @@ function formatDimensionsSummary(event: AlertEvent): string {
   return parts.length ? parts.join(' ') : '-'
 }
 
+let detailGeneration = 0
+let historyGeneration = 0
 function closeDetail() {
+  detailGeneration++
+  historyGeneration++
+  detailActionLoading.value = false
   showDetail.value = false
   selected.value = null
   history.value = []
 }
 
 async function openDetail(row: AlertEvent) {
+  const generation = ++detailGeneration
+  historyGeneration++
+  history.value = []
+  detailActionLoading.value = false
   showDetail.value = true
   selected.value = row
   detailLoading.value = true
@@ -214,18 +228,20 @@ async function openDetail(row: AlertEvent) {
 
   try {
     const detail = await opsAPI.getAlertEvent(row.id)
+    if (generation !== detailGeneration) return
     selected.value = detail
   } catch (err: any) {
-    console.error('[OpsAlertEventsCard] Failed to load alert detail', err)
+    if (generation !== detailGeneration) return
     appStore.showError(err?.response?.data?.detail || t('admin.ops.alertEvents.detail.loadFailed'))
   } finally {
-    detailLoading.value = false
+    if (generation === detailGeneration) detailLoading.value = false
   }
 
   await loadHistory()
 }
 
 async function loadHistory() {
+  const request = ++historyGeneration
   const ev = selected.value
   if (!ev) {
     history.value = []
@@ -247,21 +263,23 @@ async function loadHistory() {
       status: ''
     })
 
+    if (request !== historyGeneration) return
     // Best-effort: narrow to same rule_id + dimensions
     history.value = items.filter((it) => {
       if (it.rule_id !== ev.rule_id) return false
       const p1 = getDimensionString(it, 'platform')
       const p2 = getDimensionString(ev, 'platform')
       if ((p1 || '') !== (p2 || '')) return false
+      if (getDimensionString(it, 'region') !== getDimensionString(ev, 'region')) return false
       const g1 = it.dimensions?.group_id
       const g2 = ev.dimensions?.group_id
       return (g1 ?? null) === (g2 ?? null)
     })
-  } catch (err: any) {
-    console.error('[OpsAlertEventsCard] Failed to load alert history', err)
+  } catch {
+    if (request !== historyGeneration) return
     history.value = []
   } finally {
-    historyLoading.value = false
+    if (request === historyGeneration) historyLoading.value = false
   }
 }
 
@@ -277,6 +295,7 @@ async function silenceAlert() {
   const ev = selected.value
   if (!ev) return
   if (detailActionLoading.value) return
+  const generation = detailGeneration
   detailActionLoading.value = true
   try {
     const platform = getDimensionString(ev, 'platform')
@@ -284,42 +303,65 @@ async function silenceAlert() {
     const groupId = typeof groupIdRaw === 'number' ? groupIdRaw : null
     const region = getDimensionString(ev, 'region') || null
 
-    await opsAPI.createAlertSilence({
+    const until = durationToUntilRFC3339(silenceDuration.value)
+    const receipt = await opsAPI.createAlertSilence({
       rule_id: ev.rule_id,
       platform: platform || '',
       group_id: groupId ?? undefined,
       region: region ?? undefined,
-      until: durationToUntilRFC3339(silenceDuration.value),
+      until,
       reason: `silence from UI (${silenceDuration.value})`
     })
 
-    appStore.showSuccess(t('admin.ops.alertEvents.detail.silenceSuccess'))
-  } catch (err: any) {
-    console.error('[OpsAlertEventsCard] Failed to silence alert', err)
-    appStore.showError(err?.response?.data?.detail || t('admin.ops.alertEvents.detail.silenceFailed'))
+    if (generation !== detailGeneration || selected.value?.id !== ev.id) return
+    // The server derives the scope, but the expiry must match this action.
+    const expiresAt = typeof receipt?.until === 'string' ? Date.parse(receipt.until) : NaN
+    if (receipt && receipt.rule_id === ev.rule_id &&
+      expiresAt > Date.now() && expiresAt === Date.parse(until) &&
+      typeof receipt.platform === 'string' &&
+      (receipt.group_id == null || (Number.isSafeInteger(receipt.group_id) && receipt.group_id > 0)) &&
+      (receipt.region == null || typeof receipt.region === 'string')) {
+      const scope = [
+        receipt.platform,
+        receipt.group_id ? t('admin.ops.alertEvents.detail.silenceGroup', { id: receipt.group_id }) : '',
+        receipt.region
+      ].filter(Boolean).join(' / ') || t('admin.ops.alertEvents.detail.silenceGlobal')
+      appStore.showSuccess(t('admin.ops.alertEvents.detail.silenceConfirmed', { scope, until: formatDateTime(receipt.until) }))
+    } else {
+      appStore.showError(t('admin.ops.alertEvents.detail.silenceUnconfirmed'))
+    }
+  } catch {
+    if (generation === detailGeneration) appStore.showError(t('admin.ops.alertEvents.detail.silenceFailed'))
   } finally {
-    detailActionLoading.value = false
+    if (generation === detailGeneration) detailActionLoading.value = false
   }
 }
 
 async function manualResolve() {
-  if (!selected.value) return
-  if (detailActionLoading.value) return
+  const event = selected.value
+  if (!event || detailActionLoading.value) return
+  const generation = detailGeneration
   detailActionLoading.value = true
   try {
-    await opsAPI.updateAlertEventStatus(selected.value.id, 'manual_resolved')
+    try {
+      await opsAPI.updateAlertEventStatus(event.id, 'manual_resolved')
+    } catch {
+      if (generation === detailGeneration) appStore.showError(t('admin.ops.alertEvents.detail.manualResolvedFailed'))
+      return
+    }
+    if (generation !== detailGeneration) return
+    selected.value = { ...event, status: 'manual_resolved' }
     appStore.showSuccess(t('admin.ops.alertEvents.detail.manualResolvedSuccess'))
 
-    // Refresh detail + first page to reflect new status
-    const detail = await opsAPI.getAlertEvent(selected.value.id)
-    selected.value = detail
+    // A confirmed update must not be reported as failed if a subsequent read fails.
+    const detail = await opsAPI.getAlertEvent(event.id).catch(() => null)
+    if (generation !== detailGeneration) return
+    if (detail?.id === event.id) selected.value = detail
+    else appStore.showError(t('admin.ops.alertEvents.detail.loadFailed'))
     await loadFirstPage()
-    await loadHistory()
-  } catch (err: any) {
-    console.error('[OpsAlertEventsCard] Failed to resolve alert', err)
-    appStore.showError(err?.response?.data?.detail || t('admin.ops.alertEvents.detail.manualResolvedFailed'))
+    if (generation === detailGeneration) await loadHistory()
   } finally {
-    detailActionLoading.value = false
+    if (generation === detailGeneration) detailActionLoading.value = false
   }
 }
 
@@ -368,19 +410,19 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
 
 <template>
   <div class="rounded-3xl bg-white p-6 shadow-sm ring-1 ring-gray-900/5 dark:bg-dark-800 dark:ring-dark-700">
-    <div class="mb-4 flex items-start justify-between gap-4">
+    <div class="mb-4 flex flex-wrap items-start justify-between gap-4">
       <div>
         <h3 class="text-sm font-bold text-gray-900 dark:text-white">{{ t('admin.ops.alertEvents.title') }}</h3>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.ops.alertEvents.description') }}</p>
       </div>
 
-      <div class="flex items-center gap-2">
-        <Select :model-value="timeRange" :options="timeRangeOptions" class="w-[120px]" @change="timeRange = String($event || '24h')" />
-        <Select :model-value="severity" :options="severityOptions" class="w-[88px]" @change="severity = String($event || '')" />
-        <Select :model-value="status" :options="statusOptions" class="w-[110px]" @change="status = String($event || '')" />
-        <Select :model-value="emailSent" :options="emailSentOptions" class="w-[110px]" @change="emailSent = String($event || '')" />
+      <div class="grid w-full min-w-0 grid-cols-2 items-center gap-2 sm:flex sm:w-auto sm:flex-wrap">
+        <Select :model-value="timeRange" :options="timeRangeOptions" class="w-full min-w-0 sm:w-[120px]" @change="timeRange = String($event || '24h')" />
+        <Select :model-value="severity" :options="severityOptions" class="w-full min-w-0 sm:w-[144px]" @change="severity = String($event || '')" />
+        <Select :model-value="status" :options="statusOptions" class="w-full min-w-0 sm:w-[110px]" @change="status = String($event || '')" />
+        <Select :model-value="emailSent" :options="emailSentOptions" class="w-full min-w-0 sm:w-[110px]" @change="emailSent = String($event || '')" />
         <button
-          class="flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-bold text-gray-700 transition-colors hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600"
+          class="col-span-2 flex items-center justify-center gap-1.5 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-bold text-gray-700 transition-colors hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-dark-700 dark:text-gray-300 dark:hover:bg-dark-600"
           :disabled="loading"
           @click="loadFirstPage"
         >
@@ -533,7 +575,7 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <span class="inline-flex items-center rounded-full px-2 py-1 text-[10px] font-bold" :class="severityBadgeClass(String(selected.severity || ''))">
-                  {{ selected.severity || '-' }}
+                  {{ alertPriorityLabel(selected.severity || '-', t) }}
                 </span>
                 <span class="inline-flex items-center rounded-full px-2 py-1 text-[10px] font-bold ring-1 ring-inset" :class="statusBadgeClass(selected.status)">
                   {{ formatStatusLabel(selected.status) }}
@@ -552,6 +594,7 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
                 <span class="text-[11px] font-bold text-gray-600 dark:text-gray-300">{{ t('admin.ops.alertEvents.detail.silence') }}</span>
                 <Select
                   :model-value="silenceDuration"
+                  :disabled="detailActionLoading"
                   :options="silenceDurationOptions"
                   class="w-[110px]"
                   @change="silenceDuration = String($event || '1h')"

@@ -166,7 +166,10 @@ func (m *opsRepoMock) UpdateAlertEventEmailSent(ctx context.Context, eventID int
 	return nil
 }
 
-func (m *opsRepoMock) CreateAlertSilence(ctx context.Context, input *OpsAlertSilence) (*OpsAlertSilence, error) {
+func (m *opsRepoMock) GetAlertRuleScope(context.Context, int64) (map[string]any, time.Time, error) {
+	return nil, time.Time{}, nil
+}
+func (m *opsRepoMock) CreateAlertSilence(ctx context.Context, input *OpsAlertSilence, ruleVersion time.Time) (*OpsAlertSilence, error) {
 	return input, nil
 }
 
